@@ -32,7 +32,6 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
   const root = useRef<HTMLDivElement>(null);
   const started = useRef(false);
   const dirty = useRef(false);
-  const touched = useRef(false);
 
   useEffect(() => {
     const el = root.current;
@@ -58,7 +57,6 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
         setDraft(updated);
         setText(updated.edited_text);
         dirty.current = false;
-        touched.current = false;
         setWarnings([]);
       } catch (e) {
         setError(message(e));
@@ -121,14 +119,13 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
       try {
         const switched = await p3.draftSetActions(draft.id, bundleForMode(mode));
         setDraft(switched);
-        if (!touched.current && canDraft) await fresh(switched, null);
       } catch (e) {
         setError(message(e));
         modeApplied.current = current;
         onModeChange?.(current);
       }
     })();
-  }, [mode, draft, canDraft, fresh, onModeChange]);
+  }, [mode, draft, onModeChange]);
 
   const regenerate = async () => {
     const d = draft ?? (await p3.draftOpen(evalId).catch(() => null));
@@ -195,7 +192,6 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Post your ${noun}, or assign a reply model in Settings to draft one.`}
           onChange={(e) => {
             dirty.current = true;
-            touched.current = true;
             setText(e.target.value);
           }}
           onBlur={save}
