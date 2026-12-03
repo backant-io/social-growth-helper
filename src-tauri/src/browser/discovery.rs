@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrowserKind {
+    /// App-owned Chrome for Testing under the data directory.
+    Managed,
     Chrome,
     Chromium,
     Brave,
@@ -39,7 +41,9 @@ impl Os {
 
 fn kind_for(path: &Path) -> BrowserKind {
     let s = path.to_string_lossy().to_lowercase();
-    if s.contains("brave") {
+    if s.contains("managed-chrome") || s.contains("chrome for testing") {
+        BrowserKind::Managed
+    } else if s.contains("brave") {
         BrowserKind::Brave
     } else if s.contains("chromium") {
         BrowserKind::Chromium

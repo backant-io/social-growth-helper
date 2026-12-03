@@ -219,11 +219,15 @@ export function BrowserPanel({
             </p>
           )}
           <Disclosure summary="Use a different browser">
+            <p className="mb-2 text-zinc-500">
+              By default the app downloads and updates its own Chrome for Testing
+              build. Override only for debugging.
+            </p>
             <div className="flex gap-2">
               <input
                 aria-label="Browser path override"
                 className={`${inputCls} flex-1`}
-                placeholder="Optional: path to a Chrome, Chromium or Brave binary"
+                placeholder="Optional override path (leave empty for managed Chrome)"
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
               />

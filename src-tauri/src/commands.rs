@@ -1,7 +1,8 @@
-use crate::browser::compat::{self, VersionCheck};
+use crate::browser::compat::{self, VersionCheck, VersionPolicy};
 use crate::browser::health::BrowserStatus;
-use crate::browser::discovery::{self, BrowserInstall};
+use crate::browser::discovery::{self, BrowserInstall, BrowserKind};
 use crate::browser::display::{self, DisplayServer};
+use crate::browser::managed;
 use crate::browser::service::{VisibleTweet, X_HOME_URL};
 use crate::browser::{ChromeLaunchConfig, WindowBounds};
 use crate::diagnostics::{self, DiagnosticsInput};
@@ -170,6 +171,39 @@ fn configured_browser_path(state: &AppState) -> AppResult<Option<PathBuf>> {
     Ok(repo::get_setting(&db, BROWSER_PATH_KEY)?.map(PathBuf::from))
 }
 
+fn version_policy_for(install: &BrowserInstall) -> VersionPolicy {
+    if install.from_override || install.kind != BrowserKind::Managed {
+        VersionPolicy::External
+    } else {
+        VersionPolicy::Managed
+    }
+}
+
+/// Prefer the Settings override; otherwise the app-owned Chrome for Testing under Application Support.
+async fn resolve_browser(state: &AppState) -> AppResult<BrowserInstall> {
+    let override_path = configured_browser_path(state)?;
+    if let Some(path) = override_path {
+        return Ok(discovery::discover_system(Some(&path))?);
+    }
+    let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await;
+    if idle {
+        let _ = managed::activate_staging_if_ready(&state.paths.managed_chrome_dir);
+    }
+    Ok(managed::ensure_installed(&state.http, &state.paths.managed_chrome_dir).await?)
+}
+
+fn peek_browser(state: &AppState) -> Result<BrowserInstall, crate::browser::BrowserError> {
+    let override_path = configured_browser_path(state).ok().flatten();
+    if let Some(path) = override_path {
+        return discovery::discover_system(Some(&path));
+    }
+    managed::resolve_install(&state.paths.managed_chrome_dir).ok_or_else(|| {
+        crate::browser::BrowserError::BinaryNotFound(
+            "Managed Chrome for Testing is not installed yet; it downloads on first open or shortly after launch.".into(),
+        )
+    })
+}
+
 #[derive(Serialize)]
 pub struct BrowserInfo {
     pub install: Option<BrowserInstall>,
@@ -184,14 +218,17 @@ pub struct BrowserInfo {
 #[tauri::command]
 pub async fn browser_info(state: State<'_, AppState>) -> AppResult<BrowserInfo> {
     let override_path = configured_browser_path(&state)?;
-    let (install, problem) = match discovery::discover_system(override_path.as_deref()) {
+    let (install, problem) = match peek_browser(&state) {
         Ok(i) => (Some(i), None),
         Err(e) => (None, Some(e.to_string())),
     };
     let version_check = match &install {
         Some(i) => {
             let path = i.path.clone();
-            tokio::task::spawn_blocking(move || compat::check_binary(&path)).await.ok()
+            let policy = version_policy_for(i);
+            tokio::task::spawn_blocking(move || compat::check_binary_with_policy(&path, policy))
+                .await
+                .ok()
         }
         None => None,
     };
@@ -229,8 +266,7 @@ pub async fn ensure_x_browser_open(app: &AppHandle, state: &AppState) -> AppResu
         state.browser_health.set_expected_open(true);
         return Ok(false);
     }
-    let override_path = configured_browser_path(state)?;
-    let install = discovery::discover_system(override_path.as_deref())?;
+    let install = resolve_browser(state).await?;
     let cfg = ChromeLaunchConfig {
         binary_path: install.path,
         profile_dir: state.paths.browser_profile_dir.clone(),
@@ -313,8 +349,7 @@ pub async fn ensure_publish_browser_ready(state: &AppState) -> AppResult<()> {
         let db = state.db.lock().unwrap();
         onboarding::require_acknowledged(&db)?;
     }
-    let override_path = configured_browser_path(state)?;
-    let install = discovery::discover_system(override_path.as_deref())?;
+    let install = resolve_browser(state).await?;
     let scout_running = state.browser.is_running().await;
 
     if scout_running {
@@ -495,12 +530,14 @@ pub fn reset_window_layout(state: State<'_, AppState>) -> AppResult<LayoutStatus
 /// Plain-text report for bug reports (SHL-14): environment facts and the recent log, redacted.
 #[tauri::command]
 pub async fn get_diagnostics(state: State<'_, AppState>) -> AppResult<String> {
-    let override_path = configured_browser_path(&state)?;
-    let install = discovery::discover_system(override_path.as_deref());
+    let install = peek_browser(&state);
     let (browser, browser_check) = match &install {
         Ok(i) => {
             let path = i.path.clone();
-            let check = tokio::task::spawn_blocking(move || compat::check_binary(&path)).await.ok();
+            let policy = version_policy_for(i);
+            let check = tokio::task::spawn_blocking(move || compat::check_binary_with_policy(&path, policy))
+                .await
+                .ok();
             let summary = match &check {
                 Some(c) => c.warning.clone().unwrap_or_else(|| format!("ok ({})", c.version.clone().unwrap_or_default())),
                 None => "not checked".into(),

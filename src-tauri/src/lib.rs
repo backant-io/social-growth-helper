@@ -96,6 +96,33 @@ pub fn run() {
                 browser::launcher::reclaim_stale_chrome(&publish_profile_dir).await;
             });
             browser::health::spawn_crash_watcher(app.handle());
+            // Download/repair managed Chrome for Testing, then periodically stage Stable updates
+            // without swapping the binary under a live Scout/Publish session.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(state) = handle.try_state::<AppState>() else { return };
+                    let root = state.paths.managed_chrome_dir.clone();
+                    let http = state.http.clone();
+                    match browser::managed::ensure_installed(&http, &root).await {
+                        Ok(install) => log::info!("managed Chrome ready at {}", install.path.display()),
+                        Err(e) => log::warn!("managed Chrome install deferred: {e}"),
+                    }
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+                    interval.tick().await;
+                    loop {
+                        interval.tick().await;
+                        let Some(state) = handle.try_state::<AppState>() else { break };
+                        let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await;
+                        match browser::managed::check_and_stage_update(&state.http, &state.paths.managed_chrome_dir, idle).await
+                        {
+                            Ok(browser::managed::UpdateDecision::Keep) => {}
+                            Ok(decision) => log::info!("managed Chrome update check: {decision:?}"),
+                            Err(e) => log::warn!("managed Chrome update check failed: {e}"),
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
