@@ -11,6 +11,7 @@ pub mod display;
 pub mod health;
 pub mod http;
 pub mod launcher;
+pub mod managed;
 pub mod mock;
 pub mod service;
 
@@ -75,7 +76,7 @@ pub struct AnalyticsPageCapture {
 pub enum BrowserError {
     #[error("forbidden CDP method attempted: {0}")]
     ForbiddenCdpMethod(String),
-    #[error("no supported browser found. Install Google Chrome (Chromium or Brave also work) or set a browser path in Settings. {0}")]
+    #[error("no managed browser ready. The app downloads Chrome for Testing into its data folder on first use; check the network or set a browser path in Settings. {0}")]
     BinaryNotFound(String),
     #[error("cdp error {code}: {message}")]
     CdpProtocol { code: i64, message: String },

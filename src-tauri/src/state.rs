@@ -17,6 +17,8 @@ pub struct AppPaths {
     pub backup_dir: PathBuf,
     pub browser_profile_dir: PathBuf,
     pub publish_browser_profile_dir: PathBuf,
+    /// Chrome for Testing install root (`managed-chrome/current`, `staging`).
+    pub managed_chrome_dir: PathBuf,
     pub log_dir: PathBuf,
 }
 
@@ -37,6 +39,7 @@ impl AppPaths {
             log_dir: data_dir.join("logs"),
             browser_profile_dir: profiles.join("x-default"),
             publish_browser_profile_dir: profiles.join("x-publish"),
+            managed_chrome_dir: data_dir.join("managed-chrome"),
             data_dir,
         }
     }
@@ -104,5 +107,6 @@ mod tests {
         assert_eq!(p.log_dir, PathBuf::from("/d/social-growth-helper/logs"));
         assert_eq!(p.browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-default"));
         assert_eq!(p.publish_browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-publish"));
+        assert_eq!(p.managed_chrome_dir, PathBuf::from("/d/social-growth-helper/managed-chrome"));
     }
 }

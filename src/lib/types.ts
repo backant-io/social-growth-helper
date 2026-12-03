@@ -46,7 +46,7 @@ export interface SecretsStatus {
 
 export interface BrowserInstall {
   path: string;
-  kind: "chrome" | "chromium" | "brave" | "custom";
+  kind: "managed" | "chrome" | "chromium" | "brave" | "custom";
   from_override: boolean;
 }
 

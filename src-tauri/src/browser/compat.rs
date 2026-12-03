@@ -27,6 +27,14 @@ pub enum CompatStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionPolicy {
+    /// App-owned Chrome for Testing — never tell the user to update system Chrome.
+    Managed,
+    /// Manual override path (system Chrome / Chromium / Brave).
+    External,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct VersionCheck {
     pub version: Option<String>,
@@ -49,21 +57,41 @@ pub fn parse_version(output: &str) -> Option<ChromeVersion> {
 }
 
 pub fn assess(version: Option<ChromeVersion>) -> VersionCheck {
+    assess_with_policy(version, VersionPolicy::Managed)
+}
+
+pub fn assess_with_policy(version: Option<ChromeVersion>, policy: VersionPolicy) -> VersionCheck {
     let min = MIN_TESTED_CHROME_MAJOR;
     let Some(v) = version else {
+        let warning = match policy {
+            VersionPolicy::Managed => Some(format!(
+                "Could not read the managed browser version. The app is tested with Chrome {min} or newer and will repair or reinstall its Chrome for Testing build if needed."
+            )),
+            VersionPolicy::External => Some(format!(
+                "Could not read the browser version. The app is tested with Chrome {min} or newer; if the X window misbehaves, point Settings at a newer Chrome or clear the override to use the managed browser."
+            )),
+        };
         return VersionCheck {
             version: None,
             major: None,
             min_tested_major: min,
             status: CompatStatus::Unknown,
-            warning: Some(format!(
-                "Could not read the browser version. The app is tested with Chrome {min} or newer; if the X window misbehaves, update Chrome."
-            )),
+            warning,
         };
     };
     if let Some((_, _, why)) = KNOWN_INCOMPATIBLE.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&v.major)) {
+        let warning = match policy {
+            VersionPolicy::Managed => format!(
+                "Managed Chrome {} is known to be incompatible: {why}. The app will move to a different Chrome for Testing build.",
+                v.full
+            ),
+            VersionPolicy::External => format!(
+                "Chrome {} is known to be incompatible: {why}. Clear the browser override or pick another binary.",
+                v.full
+            ),
+        };
         return VersionCheck {
-            warning: Some(format!("Chrome {} is known to be incompatible: {why}. Update or switch browser.", v.full)),
+            warning: Some(warning),
             version: Some(v.full),
             major: Some(v.major),
             min_tested_major: min,
@@ -71,11 +99,18 @@ pub fn assess(version: Option<ChromeVersion>) -> VersionCheck {
         };
     }
     if v.major < min {
-        return VersionCheck {
-            warning: Some(format!(
-                "Chrome {} is older than the minimum tested version ({min}). Update Chrome before relying on the X window.",
+        let warning = match policy {
+            VersionPolicy::Managed => format!(
+                "Managed Chrome {} is older than the minimum tested version ({min}). The app will update its Chrome for Testing build.",
                 v.full
-            )),
+            ),
+            VersionPolicy::External => format!(
+                "Chrome {} is older than the minimum tested version ({min}). Clear the override to use the managed browser, or point Settings at Chrome {min}+.",
+                v.full
+            ),
+        };
+        return VersionCheck {
+            warning: Some(warning),
             version: Some(v.full),
             major: Some(v.major),
             min_tested_major: min,
@@ -112,7 +147,11 @@ pub fn detect(binary: &Path) -> Option<ChromeVersion> {
 }
 
 pub fn check_binary(binary: &Path) -> VersionCheck {
-    assess(detect(binary))
+    check_binary_with_policy(binary, VersionPolicy::Managed)
+}
+
+pub fn check_binary_with_policy(binary: &Path, policy: VersionPolicy) -> VersionCheck {
+    assess_with_policy(detect(binary), policy)
 }
 
 #[cfg(test)]
@@ -141,6 +180,7 @@ mod tests {
         assert_eq!(c.status, CompatStatus::TooOld);
         let w = c.warning.unwrap();
         assert!(w.contains("120.0.6099.109") && w.contains(&MIN_TESTED_CHROME_MAJOR.to_string()));
+        assert!(w.contains("Managed Chrome") && w.contains("update its Chrome for Testing"));
     }
 
     #[test]
@@ -156,6 +196,14 @@ mod tests {
         let c = assess(None);
         assert_eq!(c.status, CompatStatus::Unknown);
         assert!(c.warning.is_some() && c.version.is_none());
+        let w = c.warning.unwrap();
+        assert!(w.contains("managed browser") && !w.contains("update Chrome."));
+    }
+
+    #[test]
+    fn external_policy_still_mentions_override() {
+        let c = assess_with_policy(None, VersionPolicy::External);
+        assert!(c.warning.unwrap().contains("override"));
     }
 
     #[test]
