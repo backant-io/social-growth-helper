@@ -325,21 +325,29 @@ try {{
     )
 }
 
+/// Events that count as the user working in the X window (SCT-14). Hover is deliberately absent: Chrome fires
+/// trusted `mousemove`/`mouseover` whenever the cursor rests over the window and the page scrolls under it, so
+/// counting them paused Scout for as long as the mouse was over the window.
+pub const USER_ACTIVITY_EVENTS: &[&str] = &["mousedown", "keydown", "wheel", "touchstart"];
+
 /// Installs (once per page load) a listener that remembers when the user last touched the page and returns
-/// the milliseconds since then (SCT-14). While `busy` is set the app's own input is ignored.
+/// the milliseconds since then (SCT-14). The app's own input is ignored while `busy` is set and for a short
+/// grace period afterwards, because a CDP wheel can be delivered late when the window is occluded.
 pub fn user_idle_js() -> String {
-    r#"(() => {
+    format!(
+        r#"(() => {{
 const k = '__sghActivity';
-if (!window[k]) {
-  const st = { last: 0, busy: false };
+if (!window[k]) {{
+  const st = {{ last: 0, busy: false, quietUntil: 0 }};
   window[k] = st;
-  for (const t of ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart']) {
-    window.addEventListener(t, (e) => { if (e.isTrusted && !st.busy) st.last = Date.now(); }, { capture: true, passive: true });
-  }
-}
+  for (const t of {events}) {{
+    window.addEventListener(t, (e) => {{ if (e.isTrusted && !st.busy && Date.now() >= st.quietUntil) st.last = Date.now(); }}, {{ capture: true, passive: true }});
+  }}
+}}
 return window[k].last === 0 ? 1000000000 : Date.now() - window[k].last;
-})()"#
-        .to_string()
+}})()"#,
+        events = json!(USER_ACTIVITY_EVENTS)
+    )
 }
 
 /// Marks the app's own scrolling so it is not mistaken for the user.
@@ -357,7 +365,33 @@ return true;
 }
 
 pub fn set_busy_js(busy: bool) -> String {
-    format!("(() => {{ const s = window['__sghActivity']; if (s) {{ s.busy = {busy}; if ({busy}) s.last = s.last; }} return true; }})()")
+    format!("(() => {{ const s = window['__sghActivity']; if (s) {{ s.busy = {busy}; if (!{busy}) s.quietUntil = Date.now() + 1500; }} return true; }})()")
+}
+
+/// Viewport centre in CSS pixels, so app scrolls land inside the (narrow) X window. Read-only.
+pub fn viewport_center_js() -> String {
+    "(() => ({ x: Math.round((window.innerWidth || 560) / 2), y: Math.round((window.innerHeight || 900) / 2) }))()".to_string()
+}
+
+/// Window scroll position and page height, to tell a scroll that moved from one that did nothing. Read-only.
+pub fn scroll_pos_js() -> String {
+    "(() => ({ y: Math.round(window.scrollY || 0), h: Math.round(document.documentElement.scrollHeight || 0) }))()".to_string()
+}
+
+/// Closes a blocking overlay X sometimes puts over the timeline (a sheet or dialog with a close button).
+/// Clicks only an explicit close / dismiss control; never anything that posts, follows or likes.
+pub fn dismiss_overlay_js() -> String {
+    r#"(() => {
+const dlg = document.querySelector('[role="dialog"], [data-testid="sheetDialog"]');
+if (!dlg) return false;
+const re = /^(close|dismiss|not now|no thanks|schließen|nicht jetzt|cerrar|ahora no|fermer|pas maintenant)$/i;
+const b = [...dlg.querySelectorAll('[data-testid="app-bar-close"], [aria-label], [role="button"], button')]
+  .find(el => re.test(((el.getAttribute('aria-label') || el.innerText || '') + '').trim()) && el.getBoundingClientRect().width > 0);
+if (!b) return false;
+b.click();
+return true;
+})()"#
+        .to_string()
 }
 
 /// Reads the target post's text and the live state of its four no-text actions. Read-only.
@@ -636,6 +670,31 @@ mod tests {
         assert!(js.contains("isTrusted") && js.contains("busy"));
         assert!(!js.contains("dispatchEvent"));
         assert!(set_busy_js(true).contains("busy = true"));
+        assert!(set_busy_js(false).contains("quietUntil"), "late-delivered app scrolls get a grace period");
+    }
+
+    #[test]
+    fn hovering_the_x_window_is_not_user_activity() {
+        let js = user_idle_js();
+        for hover in ["mousemove", "mouseover", "mouseenter", "pointermove", "pointerover", "focus", "blur", "visibilitychange"] {
+            assert!(!USER_ACTIVITY_EVENTS.contains(&hover), "{hover} must not pause Scout");
+            assert!(!js.contains(&format!("'{hover}'")) && !js.contains(&format!("\"{hover}\"")), "{hover} must not be listened for");
+        }
+        for deliberate in ["mousedown", "keydown", "wheel", "touchstart"] {
+            assert!(js.contains(&format!("\"{deliberate}\"")), "{deliberate} still pauses Scout");
+        }
+    }
+
+    #[test]
+    fn recovery_scripts_click_only_retry_or_close_controls() {
+        for js in [viewport_center_js(), scroll_pos_js()] {
+            assert!(!js.contains(".click(") && !js.contains("dispatchEvent"));
+        }
+        let d = dismiss_overlay_js();
+        assert!(d.contains("role=\"dialog\"") && d.contains("close"));
+        for banned in ["tweetButton", "like", "follow", "retweet", "dispatchEvent", "fetch("] {
+            assert!(!d.contains(banned), "overlay dismiss must not touch {banned}");
+        }
     }
 
     #[test]

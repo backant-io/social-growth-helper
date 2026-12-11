@@ -13,6 +13,7 @@ pub struct MockDriver {
     eval_fail: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     wheel_failures: Arc<Mutex<u32>>,
     wheel_timeout_failures: Arc<Mutex<u32>>,
+    wheel_custom_failures: Arc<Mutex<(u32, String)>>,
     screenshot: Arc<Mutex<Vec<u8>>>,
     pub bounds: Arc<Mutex<WindowBounds>>,
     pub cookies: Arc<Mutex<Vec<Value>>>,
@@ -31,6 +32,7 @@ impl MockDriver {
             eval_fail: None,
             wheel_failures: Arc::default(),
             wheel_timeout_failures: Arc::default(),
+            wheel_custom_failures: Arc::default(),
             screenshot: Arc::new(Mutex::new(vec![0x89, 0x50])),
             bounds: Arc::new(Mutex::new(WindowBounds { left: 0, top: 0, width: 560, height: 900 })),
             cookies: Arc::default(),
@@ -62,6 +64,11 @@ impl MockDriver {
     /// The next `n` wheel scrolls fail with a CDP `Input.dispatchMouseEvent` timeout (unfocused window).
     pub fn fail_next_wheels_with_timeout(&self, n: u32) {
         *self.wheel_timeout_failures.lock().unwrap() = n;
+    }
+
+    /// The next `n` wheel scrolls fail with `BrowserError::Other(message)`, for differently worded CDP errors.
+    pub fn fail_next_wheels_with_message(&self, n: u32, message: &str) {
+        *self.wheel_custom_failures.lock().unwrap() = (n, message.to_string());
     }
 
     /// Simulates Chrome disappearing: the driver stops reporting itself as running.
@@ -138,6 +145,13 @@ impl BrowserDriver for MockDriver {
             if *timeouts > 0 {
                 *timeouts -= 1;
                 return Err(BrowserError::Timeout("CDP Input.dispatchMouseEvent".into()));
+            }
+        }
+        {
+            let mut custom = self.wheel_custom_failures.lock().unwrap();
+            if custom.0 > 0 {
+                custom.0 -= 1;
+                return Err(BrowserError::Other(custom.1.clone()));
             }
         }
         let mut left = self.wheel_failures.lock().unwrap();

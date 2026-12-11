@@ -54,6 +54,18 @@ pub fn rubric_with_preferences(rubric: &str, prefs: &Preferences) -> String {
     format!("{}\n{}", rubric.trim_end(), preference_context(prefs))
 }
 
+/// Tells the model where the queue cut-off sits. Without it models score cautiously around 50-65 and a
+/// threshold of 72 leaves the queue empty even on a good feed.
+pub fn calibration_note(threshold: f64) -> String {
+    format!(
+        "Calibration: posts scoring {t:.0} or more go to the user's reply queue. Use the full 0-100 range: give {t:.0}+ to roughly the best \
+         10-20% of ordinary feed posts (a real reply opportunity worth the user's time now), 50-{below:.0} to posts that are fine but not worth it, \
+         and under 40 to spam, ads, ragebait or off-niche noise.",
+        t = threshold,
+        below = (threshold - 1.0).max(50.0)
+    )
+}
+
 /// Thumbnails of the batch in the order `image_index` refers to.
 pub fn batch_images(batch: &[Candidate]) -> Vec<String> {
     batch.iter().filter_map(|c| c.image.clone()).collect()
@@ -85,6 +97,8 @@ fn fenced_posts(batch: &[Candidate]) -> String {
                 "bookmarks": c.metrics.bookmarks,
                 "views": c.metrics.views,
                 "velocity_per_min": (c.velocity * 10.0).round() / 10.0,
+                "views_per_min": (c.metrics.views > 0).then(|| ((c.metrics.views as f64 / c.age_minutes.max(5) as f64) * 10.0).round() / 10.0),
+                "views_per_follower": c.author_followers.filter(|f| *f > 0 && c.metrics.views > 0).map(|f| ((c.metrics.views as f64 / f as f64) * 100.0).round() / 100.0),
                 "outlier_score": c.outlier.outlier_score,
                 "breakout_flags": c.outlier.breakout_flags,
                 "reach_multiple": c.outlier.reach_multiple,
@@ -170,11 +184,13 @@ pub fn apply_outlier_and_preferences(mut s: Score, c: &Candidate, prefs: &Prefer
 pub fn heuristic_score(c: &Candidate, prefs: &Preferences) -> Score {
     let text = c.post.text.to_lowercase();
     let hits = prefs.niche_topics.iter().filter(|t| !t.is_empty() && text.contains(&t.to_lowercase())).count().min(2);
-    let momentum = (c.velocity.max(0.0) + 1.0).log10() * 14.0;
-    let fresh = if c.age_minutes <= 30 { 10.0 } else if c.age_minutes <= 120 { 5.0 } else { 0.0 };
+    let momentum = ((c.velocity.max(0.0) + 1.0).log10() * 14.0).min(20.0);
+    let views_per_min = c.metrics.views as f64 / c.age_minutes.max(5) as f64;
+    let reach = ((views_per_min + 1.0).log10() * 4.0).min(8.0);
+    let fresh = if c.age_minutes <= 30 { 10.0 } else if c.age_minutes <= 120 { 6.0 } else if c.age_minutes <= 360 { 2.0 } else { 0.0 };
     let question = if c.post.text.contains('?') { 6.0 } else { 0.0 };
-    let outlier_part = c.outlier.outlier_score * 0.52;
-    let score = (16.0 + outlier_part + momentum + fresh + question + hits as f64 * 9.0).clamp(0.0, 100.0);
+    let outlier_part = c.outlier.outlier_score * 0.6;
+    let score = (20.0 + outlier_part + momentum + reach + fresh + question + hits as f64 * 10.0).clamp(0.0, 100.0);
     let id = c.post.id.clone().unwrap_or_default();
     let reason = if c.outlier.why.is_empty() {
         format!(
@@ -294,6 +310,48 @@ mod tests {
         assert!(hot.score > cold.score);
         assert!(hot.reasoning.starts_with("Local heuristic"));
         assert!((0.0..=100.0).contains(&hot.score));
+    }
+
+    fn cand_with(id: &str, text: &str, metrics: Metrics, age_minutes: i64, followers: Option<i64>) -> Candidate {
+        let post = ScrapedPost { id: Some(id.into()), handle: Some("a".into()), text: text.into(), ..Default::default() };
+        let outlier = super::super::outlier::evaluate_outlier(&super::super::outlier::OutlierSignals {
+            metrics: &metrics,
+            age_minutes,
+            author_followers: followers,
+            author_verified: false,
+            is_repost: false,
+            has_media: false,
+            text,
+            has_context: false,
+        });
+        let velocity = super::super::model::velocity(&metrics, age_minutes * 60);
+        Candidate { post, metrics, age_minutes, velocity, author_followers: followers, outlier, image: None }
+    }
+
+    #[test]
+    fn heuristic_lets_a_real_breakout_clear_the_default_threshold_and_keeps_noise_out() {
+        let prefs = Preferences::default();
+        let breakout = cand_with("1", "How do you decide when to split a monolith?", Metrics { likes: 110, reposts: 22, replies: 14, bookmarks: 35, views: 3_200 }, 35, Some(700));
+        let feed_only = cand_with("2", "Why local-first tools feel twice as fast?", Metrics { likes: 80, reposts: 16, replies: 10, bookmarks: 28, views: 3_500 }, 40, None);
+        let dull = cand_with("3", "morning", Metrics { likes: 3, views: 200, ..Default::default() }, 200, None);
+        let t = super::super::repo::DEFAULT_THRESHOLD;
+        assert!(heuristic_score(&breakout, &prefs).score >= t, "breakout {}", heuristic_score(&breakout, &prefs).score);
+        assert!(heuristic_score(&feed_only, &prefs).score >= t, "feed-only breakout {}", heuristic_score(&feed_only, &prefs).score);
+        assert!(heuristic_score(&dull, &prefs).score < 50.0, "dull {}", heuristic_score(&dull, &prefs).score);
+    }
+
+    #[test]
+    fn prompt_carries_view_velocity_and_follower_ratio() {
+        let c = cand_with("1", "q?", Metrics { likes: 10, views: 1_000, ..Default::default() }, 10, Some(500));
+        let (_, user) = build_scoring_prompt("r", &[c]);
+        assert!(user.contains("\"views_per_min\": 100.0"), "{user}");
+        assert!(user.contains("\"views_per_follower\": 2.0"), "{user}");
+    }
+
+    #[test]
+    fn calibration_names_the_threshold() {
+        let n = calibration_note(72.0);
+        assert!(n.contains("72 or more") && n.contains("50-71"));
     }
 
     #[test]
