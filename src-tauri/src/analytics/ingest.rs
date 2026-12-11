@@ -310,6 +310,7 @@ pub fn ingest_post_metrics(conn: &Connection, profile_id: &str, item: &TrackedPo
     store_post_snapshot(conn, profile_id, m, &item.draft_kind, Some(&item.draft_id), Some(age))?;
     pacing::mark_synced(conn, profile_id, &item.platform_post_id, age, now)?;
     let _ = crate::formats::winrate::recompute_personal_win_rates(conn, profile_id);
+    let _ = crate::replyvoice::repo::recompute_hits(conn, profile_id);
     health::mark_updated(conn)?;
     Ok(true)
 }
@@ -358,6 +359,7 @@ pub fn ingest_profile_page(conn: &Connection, profile_id: &str, dom: &serde_json
     }
     if stored > 0 {
         let _ = crate::formats::winrate::recompute_personal_win_rates(conn, profile_id);
+        let _ = crate::replyvoice::repo::recompute_hits(conn, profile_id);
         health::mark_updated(conn)?;
     }
     Ok(stored)

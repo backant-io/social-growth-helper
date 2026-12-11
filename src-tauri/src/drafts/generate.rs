@@ -123,6 +123,8 @@ pub struct GenRequest<'a> {
 pub struct Variant {
     pub text: String,
     pub tone: String,
+    /// Name of the reply format the model says it followed; empty when none.
+    pub format: String,
 }
 
 pub struct Generated {
@@ -179,7 +181,7 @@ fn render_formats(formats: &[ReplyShape]) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "\n\nReply formats that have worked (structure only, in [brackets] where specifics go). Shape each variant after one of them, choosing the one that fits this post and varying the format across variants. Fill every slot with specifics from the post, never reuse wording from the format itself:\n{body}"
+        "\n\nReply formats that have worked (structure only, in [brackets] where specifics go). Shape each variant after one of them, choosing the one that fits this post and varying the format across variants. Fill every slot with specifics from the post, never reuse wording from the format itself. Put the format's name in each variant's \"format\" field (empty when none fits):\n{body}"
     )
 }
 
@@ -214,7 +216,8 @@ fn prompt_parts(r: &GenRequest, retry: bool) -> PromptParts {
     let constraints = format!(
         "Write 3 distinct reply variants (for example sharp insight, lived experience / tactical add-on, witty punch) that earn real replies from the author or thread readers. \
          Each is at most {max} characters, {hashtags}, {emoji}. Never write empty generic praise (like 'great post', 'love this', '100% agree', 'so true', 'thanks for sharing'). Add a specific take, detail, or question.\n\
-         Return only JSON: {{\"variants\":[{{\"tone\":\"witty\",\"text\":\"...\"}}]}}",
+         Return only JSON: {{\"variants\":[{{\"tone\":\"witty\",{tag}\"text\":\"...\"}}]}}",
+        tag = if formats.is_empty() { "" } else { "\"format\":\"format name or empty\"," },
         max = r.style.effective_max(r.max_chars),
         hashtags = hashtag_rule(r.style.hashtag_policy),
         emoji = emoji_rule(r.style.emoji_policy),
@@ -339,7 +342,8 @@ pub fn parse_variants(text: &str, r: &GenRequest) -> Vec<Variant> {
             && !out.iter().any(|o| o.text.eq_ignore_ascii_case(&t));
         if ok {
             let tone = item.get("tone").and_then(|t| t.as_str()).unwrap_or("").chars().take(24).collect();
-            out.push(Variant { text: t, tone });
+            let format = item.get("format").and_then(|f| f.as_str()).unwrap_or("").trim().chars().take(60).collect();
+            out.push(Variant { text: t, tone, format });
         }
         if out.len() == 3 {
             break;
@@ -463,6 +467,18 @@ mod tests {
             &r,
         );
         assert_eq!(out.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), vec!["short and fine", "second ok one"]);
+    }
+
+    #[test]
+    fn variants_report_the_reply_format_they_followed_only_when_formats_are_offered() {
+        let style = StyleContext::default();
+        let (plain, _) = build_prompt(&req(&style));
+        assert!(!plain.contains("\"format\""));
+        let shaped = StyleContext { reply_formats: vec![ReplyShape { name: "Add the number".into(), pattern: "Add [figure]".into(), when_to_use: String::new() }], ..Default::default() };
+        let (system, _) = build_prompt(&req(&shaped));
+        assert!(system.contains("\"format\":\"format name or empty\"") && system.contains("each variant's \"format\" field"));
+        let out = parse_variants(r#"{"variants":[{"tone":"a","format":" Add the number ","text":"one"},{"tone":"b","text":"two"}]}"#, &req(&shaped));
+        assert_eq!(out.iter().map(|v| v.format.as_str()).collect::<Vec<_>>(), vec!["Add the number", ""]);
     }
 
     fn shot(text: &str) -> StyleShot {

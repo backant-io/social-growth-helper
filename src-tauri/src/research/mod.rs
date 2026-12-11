@@ -4,6 +4,7 @@
 //! phrases the patterns, and anything that repeats a captured post is dropped.
 
 pub mod commands;
+pub mod learned;
 
 use crate::error::{AppError, AppResult};
 use crate::formats::llm::{JsonRequest, LlmError, StructuredLlm, TASK_FORMAT_EXTRACTION};
@@ -281,6 +282,9 @@ pub struct ResearchRun {
     /// Indices of `comment_metas` already added to the reply voice.
     #[serde(default)]
     pub added: Vec<usize>,
+    /// What the run weighed besides captured posts: own measured posts and replies, and earlier runs.
+    #[serde(default)]
+    pub learned_from: learned::LearnedFrom,
 }
 
 const SYSTEM: &str = "You study posts on X that out-performed in one niche and describe what is working at the META level, so the user can write original posts and replies in the same shapes. \
@@ -289,7 +293,7 @@ Describe structures, never content: no names, handles, brands, quotes, numbers o
 Comment structures must add something (a concrete detail, a trade-off, one specific question, a sharper restatement), never praise or agreement alone, never ask for follows or likes. \
 Base every claim on the trait counts you are given; do not invent statistics.";
 
-fn build_user(terms: &[String], sample_size: usize, top: &[Sample], buckets: &[Bucket]) -> String {
+fn build_user(terms: &[String], sample_size: usize, top: &[Sample], buckets: &[Bucket], history: &str) -> String {
     let examples: Vec<serde_json::Value> = top
         .iter()
         .take(MAX_EXAMPLES)
@@ -301,7 +305,7 @@ fn build_user(terms: &[String], sample_size: usize, top: &[Sample], buckets: &[B
         .collect();
     let niche = if terms.is_empty() { "the user's feed".to_string() } else { terms.join(", ") };
     format!(
-        "Niche: {niche}\nPosts compared: {sample_size}; top performers: {}.\nTrait counts (top vs rest): {}\n\nTop performers:\n{FENCE_OPEN}\n{}\n{FENCE_CLOSE}\n\n\
+        "Niche: {niche}\nPosts compared: {sample_size}; top performers: {}.\nTrait counts (top vs rest): {}\n\nTop performers:\n{FENCE_OPEN}\n{}\n{FENCE_CLOSE}{history}\n\n\
 Return only JSON: {{\"formats\":[{{\"name\":\"2-5 words\",\"structure\":\"the post shape in one or two sentences with [slots]\",\"why\":\"one sentence tied to the trait counts\"}}],\
 \"comment_metas\":[{{\"name\":\"2-5 words\",\"pattern\":\"the reply shape with [slots]\",\"when_to_use\":\"the kind of post it suits\",\"why_it_works\":\"one short sentence\"}}],\
 \"avoid\":[\"one short sentence each\"]}} with at most {MAX_FORMATS} formats, {MAX_METAS} comment_metas and {MAX_AVOID} avoid lines.",
@@ -391,11 +395,11 @@ pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredL
     if topic.chars().count() > TOPIC_LIMIT {
         return Err(AppError::Validation(format!("Keep the topic under {TOPIC_LIMIT} characters.")));
     }
-    let (terms, samples) = {
+    let (terms, samples, known) = {
         let conn = db.lock().unwrap();
         let terms = topic_terms(&conn, profile_id, topic);
         let samples = gather(&conn, profile_id, &terms)?;
-        (terms, samples)
+        (terms, samples, learned::load(&conn, profile_id)?)
     };
     if samples.len() < MIN_POSTS {
         return Err(AppError::Validation(format!(
@@ -407,13 +411,16 @@ pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredL
     let (top, buckets) = buckets(&samples);
     let system = format!("{SYSTEM}\n\n{UNTRUSTED_RULES}");
     let text = llm
-        .complete_json(JsonRequest { task: TASK_FORMAT_EXTRACTION, system, user: build_user(&terms, samples.len(), &top, &buckets), slots: None })
+        .complete_json(JsonRequest { task: TASK_FORMAT_EXTRACTION, system, user: build_user(&terms, samples.len(), &top, &buckets, &learned::prompt_section(&known)), slots: None })
         .await
         .map_err(|e| match e {
             LlmError::NoModel(_) => AppError::Validation("Choose a model for format extraction in Settings first.".into()),
             other => AppError::Other(other.to_string()),
         })?;
-    let (formats, comment_metas, avoid) = parse(&text, &samples);
+    let (mut formats, mut comment_metas, avoid) = parse(&text, &samples);
+    let retired: Vec<String> = known.retired_names().iter().map(|n| n.trim().to_lowercase()).collect();
+    formats.retain(|f| !retired.contains(&f.name.trim().to_lowercase()));
+    comment_metas.retain(|m| !retired.contains(&m.name.trim().to_lowercase()));
     if formats.is_empty() && comment_metas.is_empty() {
         return Err(AppError::Other("The model returned nothing usable. Try again.".into()));
     }
@@ -428,6 +435,7 @@ pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredL
         comment_metas,
         avoid,
         added: vec![],
+        learned_from: known.learned_from(),
     };
     save(&db.lock().unwrap(), profile_id, &run)?;
     Ok(run)
@@ -447,6 +455,18 @@ pub fn add_meta(conn: &Connection, profile_id: &str, run_id: &str, index: usize)
     }
     save(conn, profile_id, &run)?;
     Ok(run)
+}
+
+/// Retires a reply structure (or restores it) and returns the refreshed view of what was learned.
+pub fn retire_meta(conn: &Connection, profile_id: &str, id: &str, retired: bool) -> AppResult<learned::Learned> {
+    voice::set_retired(conn, profile_id, id, retired)?;
+    learned::load(conn, profile_id)
+}
+
+/// Retires a template by archiving it (hidden from Compose), or restores it.
+pub fn retire_template(conn: &Connection, profile_id: &str, id: &str, retired: bool) -> AppResult<learned::Learned> {
+    crate::formats::repo::set_format_status(conn, profile_id, id, if retired { "archived" } else { "active" })?;
+    learned::load(conn, profile_id)
 }
 
 #[cfg(test)]
@@ -562,6 +582,71 @@ mod tests {
         let voice = voice::list(&conn, &p).unwrap();
         assert_eq!(voice.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Add the missing number"]);
         assert!(add_meta(&conn, &p, &run.id, 9).is_err());
+    }
+
+    #[tokio::test]
+    async fn later_runs_weigh_earlier_runs_and_never_bring_back_retired_structures() {
+        let (db, p) = db();
+        {
+            let conn = db.lock().unwrap();
+            for i in 0..10 {
+                insert(&conn, &p, &format!("{i}"), &format!("Rust compile times are the real tax on small teams, take {i}"), i);
+            }
+        }
+        let llm = ScriptedLlm::with(vec![Ok(ANSWER), Ok(ANSWER)]);
+        let first = run(&db, &p, &llm, "rust").await.unwrap();
+        assert!(!llm.requests.lock().unwrap()[0].user.contains("already learned"), "nothing learned yet");
+        assert_eq!(first.learned_from, learned::LearnedFrom::default());
+
+        let meta_id = {
+            let conn = db.lock().unwrap();
+            add_meta(&conn, &p, &first.id, 0).unwrap();
+            let id = voice::list(&conn, &p).unwrap()[0].id.clone();
+            let l = retire_meta(&conn, &p, &id, true).unwrap();
+            assert!(l.metas[0].retired);
+            assert_eq!(l.runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![first.id.as_str()]);
+            id
+        };
+        let second = run(&db, &p, &llm, "rust").await.unwrap();
+        let user = llm.requests.lock().unwrap()[1].user.clone();
+        assert!(user.contains("already learned") && user.contains("Earlier research named: \"Number-led lesson\""));
+        assert!(user.contains("never propose these or close variants: \"Add the missing number\""));
+        assert!(second.comment_metas.is_empty(), "the retired structure is dropped from the new run");
+        assert_eq!(second.learned_from.prior_runs, 1);
+
+        let conn = db.lock().unwrap();
+        assert!(!retire_meta(&conn, &p, &meta_id, false).unwrap().metas[0].retired);
+        assert_eq!(learned::load(&conn, &p).unwrap().runs.len(), 2);
+    }
+
+    #[test]
+    fn retiring_a_template_archives_it_and_restoring_brings_it_back() {
+        let (db, p) = db();
+        let conn = db.lock().unwrap();
+        let bp = crate::formats::blueprint::FormatBlueprint {
+            name: "Question list".into(),
+            archetype: "list".into(),
+            hook_formula: "h".into(),
+            structural_pattern: "p".into(),
+            skeleton: "{q}".into(),
+            slots: vec![],
+            media_hint: "text_only".into(),
+        };
+        let f = crate::formats::repo::insert_format(&conn, &p, &bp, "manual", None, None).unwrap();
+        for i in 0..3 {
+            conn.execute(
+                "INSERT INTO ogc_drafts (id, profile_id, viral_format_id, topic_seed, initial_text, edited_text, model_used, status, published_post_id, created_at) VALUES (?1,?2,?3,'t','x','x','m','published',?1,'2026-01-01T00:00:00Z')",
+                params![format!("d{i}"), p, f.id],
+            )
+            .unwrap();
+        }
+        conn.execute("UPDATE viral_formats SET personal_win_rate = 0.0 WHERE id = ?1", [&f.id]).unwrap();
+        let l = learned::load(&conn, &p).unwrap();
+        assert_eq!((l.templates[0].uses, l.templates[0].suggest_retire, l.templates[0].retired), (3, true, false));
+        let l = retire_template(&conn, &p, &f.id, true).unwrap();
+        assert!(l.templates[0].retired && !l.templates[0].suggest_retire);
+        assert_eq!(crate::formats::repo::get_format(&conn, &p, &f.id).unwrap().unwrap().status, "archived");
+        assert!(!retire_template(&conn, &p, &f.id, false).unwrap().templates[0].retired);
     }
 
     #[tokio::test]

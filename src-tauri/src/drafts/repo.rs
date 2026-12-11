@@ -211,21 +211,24 @@ fn require_editable(conn: &Connection, draft_id: &str) -> AppResult<()> {
 /// Stores generated variants, selects the first when the draft has no text yet.
 pub fn add_variants(conn: &Connection, draft_id: &str, variants: &[Variant], model: &str) -> AppResult<Vec<String>> {
     let now = now_rfc3339();
+    let (empty, profile_id): (bool, String) = conn.query_row("SELECT edited_text = '', profile_id FROM reply_drafts WHERE id = ?1", [draft_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let mut ids = vec![];
+    let mut formats = vec![];
     for v in variants {
         let id = new_id();
+        let format_id = crate::replyvoice::repo::id_by_name(conn, &profile_id, &v.format)?;
         conn.execute(
-            "INSERT INTO draft_variants (id, draft_id, text, tone, model_used, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, draft_id, v.text, v.tone, model, now],
+            "INSERT INTO draft_variants (id, draft_id, text, tone, model_used, created_at, reply_format_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, draft_id, v.text, v.tone, model, now, format_id],
         )?;
         ids.push(id);
+        formats.push(format_id);
     }
-    let empty: bool = conn.query_row("SELECT edited_text = '' FROM reply_drafts WHERE id = ?1", [draft_id], |r| r.get(0))?;
     if empty {
         if let Some(first) = variants.first() {
             conn.execute(
-                "UPDATE reply_drafts SET initial_text = ?2, edited_text = ?2, edit_distance = 0, tone_tag = ?3, model_used = ?4 WHERE id = ?1",
-                params![draft_id, first.text, first.tone, model],
+                "UPDATE reply_drafts SET initial_text = ?2, edited_text = ?2, edit_distance = 0, tone_tag = ?3, model_used = ?4, reply_format_id = ?5 WHERE id = ?1",
+                params![draft_id, first.text, first.tone, model, formats[0]],
             )?;
         }
     }
@@ -234,15 +237,15 @@ pub fn add_variants(conn: &Connection, draft_id: &str, variants: &[Variant], mod
 
 pub fn select_variant(conn: &Connection, draft_id: &str, variant_id: &str) -> AppResult<()> {
     require_editable(conn, draft_id)?;
-    let (text, tone, model): (String, Option<String>, String) = conn
-        .query_row("SELECT text, tone, model_used FROM draft_variants WHERE id = ?1 AND draft_id = ?2", params![variant_id, draft_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    let (text, tone, model, format_id): (String, Option<String>, String, Option<String>) = conn
+        .query_row("SELECT text, tone, model_used, reply_format_id FROM draft_variants WHERE id = ?1 AND draft_id = ?2", params![variant_id, draft_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .optional()?
         .ok_or_else(|| AppError::Validation("variant not found".into()))?;
     conn.execute(
-        "UPDATE reply_drafts SET initial_text = ?2, edited_text = ?2, edit_distance = 0, tone_tag = ?3, model_used = ?4 WHERE id = ?1",
-        params![draft_id, text, tone, model],
+        "UPDATE reply_drafts SET initial_text = ?2, edited_text = ?2, edit_distance = 0, tone_tag = ?3, model_used = ?4, reply_format_id = ?5 WHERE id = ?1",
+        params![draft_id, text, tone, model, format_id],
     )?;
     Ok(())
 }
@@ -447,13 +450,35 @@ mod tests {
     fn variants_select_edit_and_distance() {
         let (conn, profile, e) = setup();
         let d = create_for_evaluation(&conn, &profile, &e).unwrap();
-        add_variants(&conn, &d, &[Variant { text: "hello there".into(), tone: "witty".into() }, Variant { text: "yo".into(), tone: "dry".into() }], "m1").unwrap();
+        add_variants(&conn, &d, &[Variant { text: "hello there".into(), tone: "witty".into(), format: String::new() }, Variant { text: "yo".into(), tone: "dry".into(), format: String::new() }], "m1").unwrap();
         let v = get_view(&conn, &d).unwrap();
         assert_eq!((v.initial_text.as_str(), v.variants.len(), v.model_used.as_str()), ("hello there", 2, "m1"));
         assert_eq!(save_edit(&conn, &d, "hello there!").unwrap(), 1);
         select_variant(&conn, &d, &v.variants[1].id).unwrap();
         let v = get_view(&conn, &d).unwrap();
         assert_eq!((v.edited_text.as_str(), v.edit_distance, v.tone_tag.as_deref()), ("yo", 0, Some("dry")));
+    }
+
+    #[test]
+    fn variants_remember_the_reply_format_and_the_chosen_one_sticks_to_the_draft() {
+        let (conn, profile, e) = setup();
+        let f = crate::replyvoice::repo::insert_if_new(
+            &conn,
+            &profile,
+            &crate::replyvoice::repo::NewFormat { name: "Add the number".into(), pattern: "Add [figure]".into(), when_to_use: String::new(), why_it_works: String::new(), source_replies: 0, avg_likes: 0.0 },
+        )
+        .unwrap()
+        .unwrap();
+        let d = create_for_evaluation(&conn, &profile, &e).unwrap();
+        let v = |text: &str, format: &str| Variant { text: text.into(), tone: "t".into(), format: format.into() };
+        add_variants(&conn, &d, &[v("first", "add the NUMBER"), v("second", "made up"), v("third", "")], "m").unwrap();
+        let format_of = || conn.query_row("SELECT reply_format_id FROM reply_drafts WHERE id = ?1", [&d], |r| r.get::<_, Option<String>>(0)).unwrap();
+        assert_eq!(format_of(), Some(f.id.clone()));
+        let ids = get_view(&conn, &d).unwrap().variants;
+        select_variant(&conn, &d, &ids[1].id).unwrap();
+        assert_eq!(format_of(), None, "an unknown name is not attributed");
+        select_variant(&conn, &d, &ids[0].id).unwrap();
+        assert_eq!(format_of(), Some(f.id));
     }
 
     #[test]

@@ -93,6 +93,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "growth_hacking",
         sql: include_str!("migrations/0016_growth_hacking.sql"),
     },
+    Migration {
+        version: 17,
+        name: "growth_learning",
+        sql: include_str!("migrations/0017_growth_learning.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

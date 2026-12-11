@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { btnGhost, btnPrimary, input, muted } from "../../components/ui";
-import { researchApi, type ResearchApi, type ResearchRun } from "../../lib/researchApi";
+import { researchApi, type Learned, type LearnedFrom, type MetaStat, type ResearchApi, type ResearchRun, type TemplateStat } from "../../lib/researchApi";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const row = "border-t border-zinc-200 py-3 dark:border-zinc-800";
@@ -21,12 +21,168 @@ export function sampleLine(run: ResearchRun, now = Date.now()): string {
   return `From ${run.sample_size} captured posts${niche} · top ${run.top_size} compared with the rest · updated ${ago(run.created_at, now)}`;
 }
 
+const times = (n: number) => `${n} ${n === 1 ? "time" : "times"}`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** One muted line: how replies drafted with this structure did. */
+export function metaSignal(m: MetaStat): string {
+  if (m.hit_rate !== null) {
+    const used = m.uses > m.measured ? ` · used ${times(m.uses)}` : "";
+    return `${m.hits} of ${m.measured} measured replies beat your usual${used}${m.suggest_retire ? " · consider retiring" : ""}`;
+  }
+  if (m.uses > 0) return `Used ${times(m.uses)} · too early to tell`;
+  return "Not used in a sent reply yet";
+}
+
+/** One muted line: how posts from this template did. */
+export function templateSignal(t: TemplateStat): string {
+  if (t.win_rate !== null) {
+    return `${Math.round(t.win_rate * 100)}% of posts beat your usual · used ${times(t.uses)}${t.suggest_retire ? " · consider retiring" : ""}`;
+  }
+  return `Used ${times(t.uses)} · waiting for 24h stats`;
+}
+
+/** What a run weighed besides captured posts, or null when it had nothing yet. */
+export function weighedLine(lf: LearnedFrom | undefined): string | null {
+  if (!lf) return null;
+  const parts = [
+    lf.own_posts > 0 ? `${lf.own_posts} of your posts` : null,
+    lf.measured_replies > 0 ? plural(lf.measured_replies, "measured reply", "measured replies") : null,
+    lf.prior_runs > 0 ? plural(lf.prior_runs, "earlier run") : null,
+  ].filter((p): p is string => p !== null);
+  if (parts.length === 0) return null;
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return `Also weighed ${list}`;
+}
+
+function StatRow({ name, signal, action, busy, onAction }: { name: string; signal: string; action: string; busy: boolean; onAction: () => void }) {
+  return (
+    <li className={`${row} flex items-start justify-between gap-3`}>
+      <div className="min-w-0">
+        <p className="text-sm font-medium">{name}</p>
+        <p className={`mt-0.5 text-xs ${muted}`}>{signal}</p>
+      </div>
+      <button type="button" className={btnGhost} disabled={busy} onClick={onAction}>
+        {action}
+      </button>
+    </li>
+  );
+}
+
+/** What landed for the user: own-post patterns, reply-structure hit rates and template win rates, with Retire. */
+export function WhatLanded({
+  learned,
+  currentRunId,
+  busy,
+  onRetireMeta,
+  onRetireTemplate,
+  now,
+}: {
+  learned: Learned;
+  currentRunId?: string;
+  busy: string | null;
+  onRetireMeta: (id: string, retired: boolean) => void;
+  onRetireTemplate: (id: string, retired: boolean) => void;
+  now?: number;
+}) {
+  const metas = learned.metas.filter((m) => !m.retired);
+  const templates = learned.templates.filter((t) => !t.retired);
+  const retiredMetas = learned.metas.filter((m) => m.retired);
+  const retiredTemplates = learned.templates.filter((t) => t.retired);
+  const retiredCount = retiredMetas.length + retiredTemplates.length;
+  const earlier = learned.runs.filter((r) => r.id !== currentRunId);
+  if (learned.patterns.length === 0 && metas.length === 0 && templates.length === 0 && retiredCount === 0 && earlier.length === 0) return null;
+  return (
+    <section aria-label="What landed" className="space-y-4" data-testid="research-landed">
+      <div>
+        <h3 className={heading}>What landed</h3>
+        <p className={`text-xs ${muted}`}>
+          {learned.own_posts > 0 ? `${learned.early ? "Early read from" : "From"} ${learned.own_posts} of your posts with 24h stats. ` : ""}
+          Research weighs this on its next run.
+        </p>
+      </div>
+      {learned.patterns.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {learned.patterns.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+      {metas.length > 0 && (
+        <div>
+          <p className={`pb-2 text-xs ${muted}`}>Reply structures</p>
+          <ul className="border-b border-zinc-200 dark:border-zinc-800">
+            {metas.map((m) => (
+              <StatRow key={m.id} name={m.name} signal={metaSignal(m)} action={busy === m.id ? "Retiring..." : "Retire"} busy={busy !== null} onAction={() => onRetireMeta(m.id, true)} />
+            ))}
+          </ul>
+        </div>
+      )}
+      {templates.length > 0 && (
+        <div>
+          <p className={`pb-2 text-xs ${muted}`}>Templates</p>
+          <ul className="border-b border-zinc-200 dark:border-zinc-800">
+            {templates.map((t) => (
+              <StatRow key={t.id} name={t.name} signal={templateSignal(t)} action={busy === t.id ? "Retiring..." : "Retire"} busy={busy !== null} onAction={() => onRetireTemplate(t.id, true)} />
+            ))}
+          </ul>
+        </div>
+      )}
+      {retiredCount > 0 && (
+        <details>
+          <summary className={`cursor-pointer list-none text-sm ${muted}`}>▸ Retired ({retiredCount})</summary>
+          <ul className="mt-2 space-y-1 text-sm">
+            {retiredMetas.map((m) => (
+              <li key={m.id} className="flex items-center justify-between gap-3">
+                <span className={`min-w-0 truncate ${muted}`}>{m.name}</span>
+                <button type="button" className={btnGhost} disabled={busy !== null} onClick={() => onRetireMeta(m.id, false)}>
+                  Restore
+                </button>
+              </li>
+            ))}
+            {retiredTemplates.map((t) => (
+              <li key={t.id} className="flex items-center justify-between gap-3">
+                <span className={`min-w-0 truncate ${muted}`}>{t.name}</span>
+                <button type="button" className={btnGhost} disabled={busy !== null} onClick={() => onRetireTemplate(t.id, false)}>
+                  Restore
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {earlier.length > 0 && (
+        <details>
+          <summary className={`cursor-pointer list-none text-sm ${muted}`}>▸ Earlier runs ({earlier.length})</summary>
+          <ul className="mt-2 space-y-1 text-sm">
+            {earlier.map((r) => (
+              <li key={r.id} className="min-w-0">
+                <span className={muted}>
+                  {ago(r.created_at, now)} · {plural(r.sample_size, "post")}
+                  {r.formats.length > 0 ? " · " : ""}
+                </span>
+                {r.formats.join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
 /** Presentational part: the stored run as flat hairline rows. */
 export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRun; busy: number | null; onAddMeta: (index: number) => void; now?: number }) {
   return (
     <div className="space-y-6">
       <p className={`text-xs ${muted}`} data-testid="research-sample">
         {sampleLine(run, now)}
+        {weighedLine(run.learned_from) && (
+          <>
+            <br />
+            {weighedLine(run.learned_from)}
+          </>
+        )}
       </p>
 
       {run.formats.length > 0 && (
@@ -88,6 +244,8 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
   const [topic, setTopic] = useState("");
   const [running, setRunning] = useState(false);
   const [adding, setAdding] = useState<number | null>(null);
+  const [learned, setLearned] = useState<Learned | null>(null);
+  const [retiring, setRetiring] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -100,6 +258,10 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
         setTopic((t) => t || r.terms.join(", "));
       })
       .catch((e) => alive && setError(message(e)));
+    api
+      .learned()
+      .then((l) => alive && setLearned(l))
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -110,6 +272,7 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
     setError(null);
     try {
       setRun(await api.run(topic));
+      setLearned(await api.learned());
     } catch (e) {
       setError(message(e));
     } finally {
@@ -123,10 +286,23 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
     setError(null);
     try {
       setRun(await api.addMeta(run.id, index));
+      setLearned(await api.learned());
     } catch (e) {
       setError(message(e));
     } finally {
       setAdding(null);
+    }
+  };
+
+  const retire = async (kind: "meta" | "template", id: string, retired: boolean) => {
+    setRetiring(id);
+    setError(null);
+    try {
+      setLearned(await (kind === "meta" ? api.retireMeta(id, retired) : api.retireTemplate(id, retired)));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setRetiring(null);
     }
   };
 
@@ -161,6 +337,15 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
         <ResearchResults run={run} busy={adding} onAddMeta={(i) => void addMeta(i)} />
       ) : (
         !error && <p className={`text-sm ${muted}`}>Compares posts Scout already captured in your niches. Nothing is read from X when you run it.</p>
+      )}
+      {learned && (
+        <WhatLanded
+          learned={learned}
+          currentRunId={run?.id}
+          busy={retiring}
+          onRetireMeta={(id, r) => void retire("meta", id, r)}
+          onRetireTemplate={(id, r) => void retire("template", id, r)}
+        />
       )}
     </div>
   );
