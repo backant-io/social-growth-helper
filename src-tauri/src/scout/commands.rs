@@ -47,7 +47,12 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
     if matches!(params.feed_source.as_str(), "watchlist" | "both") && crate::phase3::get_watchlist(&state.db.lock().unwrap()).is_empty() {
         return Err(AppError::Validation("Add accounts to your watchlist in Settings first.".into()));
     }
-    crate::commands::ensure_x_browser_open(&app, &state).await?;
+    let background = crate::commands::scout_runs_in_background(&state.db.lock().unwrap());
+    if background {
+        crate::commands::ensure_scout_browser_ready(&state).await?;
+    } else {
+        crate::commands::ensure_x_browser_open(&app, &state).await?;
+    }
     let stop = Arc::new(StopSignal::new());
     let pause = Arc::new(AtomicBool::new(false));
     let (done_tx, done_rx) = watch::channel(false);
@@ -75,11 +80,11 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
             done_tx,
         });
         let sink = ScoutEventSink { inner: TauriSink(handle.clone()), guard: guard.clone() };
-        let relauncher = AppRelauncher(handle.clone());
+        let relauncher = AppRelauncher { app: handle.clone(), background };
         let _job = state.jobs.register("Scout session");
         let env = ScoutEnv {
             db: &state.db,
-            browser: &state.browser,
+            browser: if background { &state.scout_browser } else { &state.browser },
             completion: p3.completion(),
             kill: &p3.kill,
             sink: &sink,
@@ -218,17 +223,24 @@ pub fn scout_set_threshold(app: AppHandle, state: State<'_, AppState>, threshold
     Ok(v)
 }
 
-/// Reopens the managed X window for a running session, unless the user closed it on purpose.
-struct AppRelauncher(AppHandle);
+/// Reopens the browser a running session reads in. The invisible Scout browser is always reopened; the visible
+/// X window only when the user did not close it on purpose.
+struct AppRelauncher {
+    app: AppHandle,
+    background: bool,
+}
 
 #[async_trait::async_trait]
 impl super::session::BrowserRelauncher for AppRelauncher {
     async fn relaunch(&self) -> Result<(), String> {
-        let state = self.0.state::<AppState>();
+        let state = self.app.state::<AppState>();
+        if self.background {
+            return crate::commands::ensure_scout_browser_ready(&state).await.map_err(|e| e.to_string());
+        }
         if !state.browser_health.expects_open() {
             return Err("the X window was closed on purpose".into());
         }
-        crate::commands::ensure_x_browser_open(&self.0, &state).await.map(|_| ()).map_err(|e| e.to_string())
+        crate::commands::ensure_x_browser_open(&self.app, &state).await.map(|_| ()).map_err(|e| e.to_string())
     }
 }
 

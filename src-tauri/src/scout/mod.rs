@@ -1,4 +1,4 @@
-//! Scout: reads the user's own X feed in the visible window, scores posts for reply potential and fills
+//! Scout: reads the user's own X feed (in an invisible browser by default, or the visible X window), scores posts for reply potential and fills
 //! the reply queue. Read-only against X; it can never act (see `crate::guard`).
 
 pub mod commands;

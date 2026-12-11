@@ -185,7 +185,7 @@ async fn resolve_browser(state: &AppState) -> AppResult<BrowserInstall> {
     if let Some(path) = override_path {
         return Ok(discovery::discover_system(Some(&path))?);
     }
-    let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await;
+    let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await && !state.scout_browser.is_running().await;
     if idle {
         let _ = managed::activate_staging_if_ready(&state.paths.managed_chrome_dir);
     }
@@ -393,6 +393,41 @@ pub async fn ensure_publish_browser_ready(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
+/// `app_settings` key: `"1"` makes Scout scroll in the visible X window instead of the invisible Scout browser.
+pub const SCOUT_VISIBLE_KEY: &str = "scout_visible_browser";
+
+/// Scout reads the feed in its own invisible browser unless the user opted back into the visible window.
+pub fn scout_runs_in_background(conn: &rusqlite::Connection) -> bool {
+    repo::get_setting(conn, SCOUT_VISIBLE_KEY).ok().flatten().as_deref() != Some("1")
+}
+
+/// Ensures the invisible Scout Chrome instance is running and carries the login from the visible X profile
+/// (`x-default`): live cookies when that window is open, otherwise its profile files when they are newer.
+pub async fn ensure_scout_browser_ready(state: &AppState) -> AppResult<()> {
+    {
+        let db = state.db.lock().unwrap();
+        onboarding::require_acknowledged(&db)?;
+    }
+    let cookies = if state.browser.is_running().await { state.browser.export_cookies().await.unwrap_or_default() } else { vec![] };
+    if !state.scout_browser.is_running().await {
+        let install = resolve_browser(state).await?;
+        sync_profile_state_if_newer(&state.paths.browser_profile_dir, &state.paths.scout_browser_profile_dir);
+        let cfg = ChromeLaunchConfig {
+            binary_path: install.path,
+            profile_dir: state.paths.scout_browser_profile_dir.clone(),
+            start_url: X_HOME_URL.to_string(),
+            width: 1280,
+            height: 900,
+            invisible: true,
+        };
+        state.scout_browser.launch(cfg).await?;
+    }
+    if !cookies.is_empty() {
+        state.scout_browser.import_cookies(&cookies).await?;
+    }
+    Ok(())
+}
+
 /// Opens the dedicated X Chrome window. Blocked until the rules of engagement are acknowledged, because
 /// the next step is logging in and working inside X.
 #[tauri::command]
@@ -580,7 +615,8 @@ pub async fn browser_status(state: State<'_, AppState>) -> AppResult<BrowserStat
 
 /// Raises the X window so the user can solve a check or log in (challenge takeover).
 #[tauri::command]
-pub async fn browser_focus_x(state: State<'_, AppState>) -> AppResult<()> {
+pub async fn browser_focus_x(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    ensure_x_browser_open(&app, &state).await?;
     Ok(state.browser.bring_to_front().await?)
 }
 
@@ -649,6 +685,7 @@ pub fn begin_shutdown(app: &AppHandle) {
         let st = handle.state::<AppState>();
         st.browser.shutdown().await;
         st.publish_browser.shutdown().await;
+        st.scout_browser.shutdown().await;
         handle.exit(0);
     });
 }
@@ -1285,6 +1322,16 @@ pub async fn style_run_bench(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn scout_reads_in_the_background_unless_the_visible_window_is_chosen() {
+        let (conn, _) = crate::drafts::repo::testutil::db();
+        assert!(scout_runs_in_background(&conn), "background is the default");
+        repo::set_setting(&conn, SCOUT_VISIBLE_KEY, "1").unwrap();
+        assert!(!scout_runs_in_background(&conn));
+        repo::set_setting(&conn, SCOUT_VISIBLE_KEY, "0").unwrap();
+        assert!(scout_runs_in_background(&conn));
+    }
 
     #[test]
     fn only_plain_web_links_can_be_opened() {

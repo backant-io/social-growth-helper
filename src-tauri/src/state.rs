@@ -17,6 +17,8 @@ pub struct AppPaths {
     pub backup_dir: PathBuf,
     pub browser_profile_dir: PathBuf,
     pub publish_browser_profile_dir: PathBuf,
+    /// Invisible Chrome profile Scout reads the feed in by default, seeded from `x-default`.
+    pub scout_browser_profile_dir: PathBuf,
     /// Chrome for Testing install root (`managed-chrome/current`, `staging`).
     pub managed_chrome_dir: PathBuf,
     pub log_dir: PathBuf,
@@ -39,6 +41,7 @@ impl AppPaths {
             log_dir: data_dir.join("logs"),
             browser_profile_dir: profiles.join("x-default"),
             publish_browser_profile_dir: profiles.join("x-publish"),
+            scout_browser_profile_dir: profiles.join("x-scout"),
             managed_chrome_dir: data_dir.join("managed-chrome"),
             data_dir,
         }
@@ -55,6 +58,9 @@ pub struct AppState {
     /// Separate invisible Chrome instance (`--headless=new`) used for publishing replies/actions,
     /// kept synced with cookies/profile state from `browser`.
     pub publish_browser: Arc<BrowserService>,
+    /// Invisible Chrome instance Scout scrolls in by default, so the visible X window is only for login and
+    /// "View on X" and hovering or using it never affects a running session.
+    pub scout_browser: Arc<BrowserService>,
     pub browser_health: BrowserHealth,
     pub llm_router: Arc<LlmRouter>,
     pub http: reqwest::Client,
@@ -72,6 +78,7 @@ impl AppState {
         let secrets = Arc::new(SecretsService::system());
         let browser = Arc::new(BrowserService::new(Box::new(ChromeCdpDriver::new())));
         let publish_browser = Arc::new(BrowserService::new(Box::new(ChromeCdpDriver::new())));
+        let scout_browser = Arc::new(BrowserService::new(Box::new(ChromeCdpDriver::new())));
         let llm_router = Arc::new(LlmRouter::new());
         {
             let conn = db.lock().unwrap();
@@ -85,6 +92,7 @@ impl AppState {
             secrets,
             browser,
             publish_browser,
+            scout_browser,
             browser_health: BrowserHealth::new(),
             llm_router,
             http: reqwest::Client::new(),
@@ -107,6 +115,7 @@ mod tests {
         assert_eq!(p.log_dir, PathBuf::from("/d/social-growth-helper/logs"));
         assert_eq!(p.browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-default"));
         assert_eq!(p.publish_browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-publish"));
+        assert_eq!(p.scout_browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-scout"));
         assert_eq!(p.managed_chrome_dir, PathBuf::from("/d/social-growth-helper/managed-chrome"));
     }
 }

@@ -71,6 +71,7 @@ pub fn run() {
             let state = init_state()?;
             let profile_dir = state.paths.browser_profile_dir.clone();
             let publish_profile_dir = state.paths.publish_browser_profile_dir.clone();
+            let scout_profile_dir = state.paths.scout_browser_profile_dir.clone();
             let kill_engaged = {
                 let db = state.db.lock().unwrap();
                 let _ = scout::repo::close_orphans(&db);
@@ -94,6 +95,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 browser::launcher::reclaim_stale_chrome(&profile_dir).await;
                 browser::launcher::reclaim_stale_chrome(&publish_profile_dir).await;
+                browser::launcher::reclaim_stale_chrome(&scout_profile_dir).await;
             });
             browser::health::spawn_crash_watcher(app.handle());
             // Download/repair managed Chrome for Testing, then periodically stage Stable updates
@@ -113,7 +115,7 @@ pub fn run() {
                     loop {
                         interval.tick().await;
                         let Some(state) = handle.try_state::<AppState>() else { break };
-                        let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await;
+                        let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await && !state.scout_browser.is_running().await;
                         match browser::managed::check_and_stage_update(&state.http, &state.paths.managed_chrome_dir, idle).await
                         {
                             Ok(browser::managed::UpdateDecision::Keep) => {}
