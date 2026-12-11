@@ -312,17 +312,42 @@ fn file_mtime(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).ok()?.modified().ok()
 }
 
+/// Cookie database path relative to a profile root. Chrome on macOS and Windows keeps it in `Default/Network/`
+/// (network data migration); Linux still uses `Default/Cookies`.
+fn cookie_db_rel(profile: &Path) -> PathBuf {
+    let network = Path::new("Default").join("Network").join("Cookies");
+    if profile.join(&network).is_file() {
+        network
+    } else {
+        Path::new("Default").join("Cookies")
+    }
+}
+
+/// Records which `x-default` cookie database a seeded profile was copied from. The seeded browser rewrites its own
+/// cookie file constantly, so comparing the two files' mtimes cannot tell whether the login changed since.
+const COOKIE_SEED_MARKER: &str = ".sgh-cookie-seed";
+
+fn mtime_stamp(p: &Path) -> Option<String> {
+    let t = file_mtime(p)?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(t.as_nanos().to_string())
+}
+
+/// Whether `dst_profile` lacks the cookies of `src_profile` or was seeded from an older copy of them.
+fn profile_seed_stale(src_profile: &Path, dst_profile: &Path) -> bool {
+    let cookies_rel = cookie_db_rel(src_profile);
+    if !dst_profile.join(&cookies_rel).exists() {
+        return true;
+    }
+    let Some(stamp) = mtime_stamp(&src_profile.join(&cookies_rel)) else { return false };
+    std::fs::read_to_string(dst_profile.join(COOKIE_SEED_MARKER)).ok().as_deref() != Some(stamp.as_str())
+}
+
 fn sync_profile_state_if_newer(src_profile: &Path, dst_profile: &Path) -> bool {
-    if !src_profile.exists() {
+    if !src_profile.exists() || !profile_seed_stale(src_profile, dst_profile) {
         return false;
     }
-    let src_cookies = src_profile.join("Default").join("Cookies");
-    let dst_cookies = dst_profile.join("Default").join("Cookies");
-    let needs_seed = !dst_profile.exists() || !dst_cookies.exists();
-    let src_newer = matches!((file_mtime(&src_cookies), file_mtime(&dst_cookies)), (Some(s), Some(d)) if s > d);
-    if !needs_seed && !src_newer {
-        return false;
-    }
+    let cookies_rel = cookie_db_rel(src_profile);
+    let dst_cookies = dst_profile.join(&cookies_rel);
     let _ = std::fs::create_dir_all(dst_profile.join("Default"));
     for root_file in ["Local State"] {
         let s = src_profile.join(root_file);
@@ -330,14 +355,21 @@ fn sync_profile_state_if_newer(src_profile: &Path, dst_profile: &Path) -> bool {
             let _ = std::fs::copy(&s, dst_profile.join(root_file));
         }
     }
-    for def_file in ["Cookies", "Cookies-journal", "Preferences"] {
-        let s = src_profile.join("Default").join(def_file);
+    if let Some(dir) = dst_cookies.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let journal_rel = cookies_rel.with_file_name("Cookies-journal");
+    for rel in [cookies_rel.as_path(), journal_rel.as_path(), Path::new("Default/Preferences")] {
+        let s = src_profile.join(rel);
         if s.is_file() {
-            let _ = std::fs::copy(&s, dst_profile.join("Default").join(def_file));
+            let _ = std::fs::copy(&s, dst_profile.join(rel));
         }
     }
     for def_dir in ["Local Storage", "Session Storage"] {
         let _ = copy_dir_skipping_locks(&src_profile.join("Default").join(def_dir), &dst_profile.join("Default").join(def_dir));
+    }
+    if let Some(stamp) = mtime_stamp(&src_profile.join(&cookies_rel)) {
+        let _ = std::fs::write(dst_profile.join(COOKIE_SEED_MARKER), stamp);
     }
     true
 }
@@ -370,10 +402,7 @@ pub async fn ensure_publish_browser_ready(state: &AppState) -> AppResult<()> {
             state.publish_browser.import_cookies(&cookies).await?;
         }
     } else {
-        let src_cookies = state.paths.browser_profile_dir.join("Default").join("Cookies");
-        let dst_cookies = state.paths.publish_browser_profile_dir.join("Default").join("Cookies");
-        let src_newer = !dst_cookies.exists()
-            || matches!((file_mtime(&src_cookies), file_mtime(&dst_cookies)), (Some(s), Some(d)) if s > d);
+        let src_newer = profile_seed_stale(&state.paths.browser_profile_dir, &state.paths.publish_browser_profile_dir);
         if src_newer && state.publish_browser.is_running().await {
             let _ = state.publish_browser.close().await;
         }
@@ -424,7 +453,14 @@ pub async fn ensure_scout_browser_ready(state: &AppState) -> AppResult<()> {
         let db = state.db.lock().unwrap();
         onboarding::require_acknowledged(&db)?;
     }
-    let cookies = if state.browser.is_running().await { state.browser.export_cookies().await.unwrap_or_default() } else { vec![] };
+    let visible_running = state.browser.is_running().await;
+    let cookies = if visible_running { state.browser.export_cookies().await.unwrap_or_default() } else { vec![] };
+    if !visible_running
+        && state.scout_browser.is_running().await
+        && profile_seed_stale(&state.paths.browser_profile_dir, &state.paths.scout_browser_profile_dir)
+    {
+        let _ = state.scout_browser.close().await;
+    }
     if !state.scout_browser.is_running().await {
         let install = resolve_browser(state).await?;
         sync_profile_state_if_newer(&state.paths.browser_profile_dir, &state.paths.scout_browser_profile_dir);
@@ -1448,6 +1484,76 @@ mod tests {
 
         // Second sync without newer Cookies should be a no-op.
         assert!(!sync_profile_state_if_newer(&src, &dst));
+    }
+
+    #[test]
+    fn sync_profile_state_seeds_cookies_from_the_network_folder() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("x-default");
+        let dst = dir.path().join("x-scout");
+        std::fs::create_dir_all(src.join("Default").join("Network")).unwrap();
+        std::fs::write(src.join("Default").join("Network").join("Cookies"), b"auth_token").unwrap();
+        std::fs::write(src.join("Default").join("Network").join("Cookies-journal"), b"j").unwrap();
+
+        assert!(sync_profile_state_if_newer(&src, &dst));
+        assert_eq!(std::fs::read(dst.join("Default").join("Network").join("Cookies")).unwrap(), b"auth_token");
+        assert_eq!(std::fs::read(dst.join("Default").join("Network").join("Cookies-journal")).unwrap(), b"j");
+        assert!(!sync_profile_state_if_newer(&src, &dst), "an up-to-date seed is not copied again");
+
+        // The seeded browser rewrites its own cookie file; that alone must not trigger a copy.
+        std::fs::write(dst.join("Default").join("Network").join("Cookies"), b"refreshed").unwrap();
+        assert!(!sync_profile_state_if_newer(&src, &dst));
+    }
+
+    #[test]
+    fn a_profile_launched_without_the_login_is_seeded_even_though_its_cookies_are_newer() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("x-default");
+        let dst = dir.path().join("x-scout");
+        std::fs::create_dir_all(src.join("Default").join("Network")).unwrap();
+        std::fs::write(src.join("Default").join("Network").join("Cookies"), b"auth_token").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::create_dir_all(dst.join("Default").join("Network")).unwrap();
+        std::fs::write(dst.join("Default").join("Network").join("Cookies"), b"empty").unwrap();
+
+        assert!(sync_profile_state_if_newer(&src, &dst));
+        assert_eq!(std::fs::read(dst.join("Default").join("Network").join("Cookies")).unwrap(), b"auth_token");
+    }
+
+    #[test]
+    fn a_new_login_in_the_x_window_is_seeded_again() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("x-default");
+        let dst = dir.path().join("x-scout");
+        let src_cookies = src.join("Default").join("Network").join("Cookies");
+        std::fs::create_dir_all(src_cookies.parent().unwrap()).unwrap();
+        std::fs::write(&src_cookies, b"old").unwrap();
+        assert!(sync_profile_state_if_newer(&src, &dst));
+        std::fs::write(dst.join("Default").join("Network").join("Cookies"), b"scout-written").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&src_cookies, b"new").unwrap();
+
+        assert!(sync_profile_state_if_newer(&src, &dst));
+        assert_eq!(std::fs::read(dst.join("Default").join("Network").join("Cookies")).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn a_running_scout_browser_without_the_current_login_is_relaunched_seeded() {
+        let dir = tempdir().unwrap();
+        let (state, _visible, scout) = scout_test_state(dir.path());
+        let src_cookies = state.paths.browser_profile_dir.join("Default").join("Network").join("Cookies");
+        std::fs::create_dir_all(src_cookies.parent().unwrap()).unwrap();
+        std::fs::write(&src_cookies, b"auth_token").unwrap();
+        ensure_scout_browser_ready(&state).await.unwrap();
+        ensure_scout_browser_ready(&state).await.unwrap();
+        assert_eq!(scout.launches.lock().unwrap().len(), 1, "an up-to-date Scout browser keeps running");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&src_cookies, b"new_login").unwrap();
+        ensure_scout_browser_ready(&state).await.unwrap();
+        assert_eq!(scout.launches.lock().unwrap().len(), 2);
+        let seeded = state.paths.scout_browser_profile_dir.join("Default").join("Network").join("Cookies");
+        assert_eq!(std::fs::read(seeded).unwrap(), b"new_login");
     }
 
     #[test]
