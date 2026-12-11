@@ -36,7 +36,9 @@ pub fn build_chrome_args(cfg: &ChromeLaunchConfig, debug_port: u16) -> Vec<Strin
             "--no-first-run".to_string(),
             "--no-default-browser-check".to_string(),
             format!("--window-size={},{}", cfg.width, cfg.height),
-            cfg.start_url.clone(),
+            // x.com answers 403 to the `HeadlessChrome` user agent, so the driver applies a clean one before
+            // navigating to `start_url`.
+            "about:blank".to_string(),
         ];
     }
     vec![
@@ -477,7 +479,8 @@ mod tests {
         assert!(args.contains(&"--hide-scrollbars".to_string()));
         assert!(args.contains(&"--mute-audio".to_string()));
         assert!(!args.iter().any(|a| a.starts_with("--app=")));
-        assert!(args.contains(&"https://x.com/home".to_string()));
+        assert!(args.contains(&"about:blank".to_string()));
+        assert!(!args.iter().any(|a| a.contains("x.com")), "the first request must not carry the headless user agent");
     }
 
     #[test]

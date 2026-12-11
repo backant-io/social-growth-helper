@@ -312,14 +312,33 @@ fn file_mtime(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).ok()?.modified().ok()
 }
 
+/// Chrome keeps cookies in `Default/Network/Cookies`; `Default/Cookies` is the pre-migration location and,
+/// when both exist, a stale leftover (for example from system Chrome, whose keychain key Chrome for Testing
+/// cannot use).
+fn cookie_store(profile: &Path) -> Option<PathBuf> {
+    let network = profile.join("Default").join("Network").join("Cookies");
+    let legacy = profile.join("Default").join("Cookies");
+    if network.is_file() {
+        Some(network)
+    } else if legacy.is_file() {
+        Some(legacy)
+    } else {
+        None
+    }
+}
+
 fn sync_profile_state_if_newer(src_profile: &Path, dst_profile: &Path) -> bool {
     if !src_profile.exists() {
         return false;
     }
-    let src_cookies = src_profile.join("Default").join("Cookies");
-    let dst_cookies = dst_profile.join("Default").join("Cookies");
-    let needs_seed = !dst_profile.exists() || !dst_cookies.exists();
-    let src_newer = matches!((file_mtime(&src_cookies), file_mtime(&dst_cookies)), (Some(s), Some(d)) if s > d);
+    let src_cookies = cookie_store(src_profile);
+    let dst_cookies = cookie_store(dst_profile);
+    let in_network = |p: &Option<PathBuf>| p.as_deref().is_some_and(|p| p.parent().is_some_and(|d| d.ends_with("Network")));
+    let needs_seed = !dst_profile.exists() || dst_cookies.is_none() || (in_network(&src_cookies) && !in_network(&dst_cookies));
+    let src_newer = matches!(
+        (src_cookies.as_deref().and_then(file_mtime), dst_cookies.as_deref().and_then(file_mtime)),
+        (Some(s), Some(d)) if s > d
+    );
     if !needs_seed && !src_newer {
         return false;
     }
@@ -330,7 +349,25 @@ fn sync_profile_state_if_newer(src_profile: &Path, dst_profile: &Path) -> bool {
             let _ = std::fs::copy(&s, dst_profile.join(root_file));
         }
     }
-    for def_file in ["Cookies", "Cookies-journal", "Preferences"] {
+    if let Some(src_cookies) = src_cookies.as_deref() {
+        let rel = src_cookies.strip_prefix(src_profile).expect("cookie store is inside the profile");
+        let dst_store = dst_profile.join(rel);
+        if let Some(parent) = dst_store.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::copy(src_cookies, &dst_store);
+        let journal = |p: &Path| p.with_file_name("Cookies-journal");
+        if journal(src_cookies).is_file() {
+            let _ = std::fs::copy(journal(src_cookies), journal(&dst_store));
+        } else {
+            let _ = std::fs::remove_file(journal(&dst_store));
+        }
+        if in_network(&Some(src_cookies.to_path_buf())) {
+            let _ = std::fs::remove_file(dst_profile.join("Default").join("Cookies"));
+            let _ = std::fs::remove_file(dst_profile.join("Default").join("Cookies-journal"));
+        }
+    }
+    for def_file in ["Preferences"] {
         let s = src_profile.join("Default").join(def_file);
         if s.is_file() {
             let _ = std::fs::copy(&s, dst_profile.join("Default").join(def_file));
@@ -1448,6 +1485,28 @@ mod tests {
 
         // Second sync without newer Cookies should be a no-op.
         assert!(!sync_profile_state_if_newer(&src, &dst));
+    }
+
+    #[test]
+    fn sync_profile_state_prefers_network_cookies_over_stale_legacy_file() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("x-default");
+        let dst = dir.path().join("x-scout");
+        std::fs::create_dir_all(src.join("Default").join("Network")).unwrap();
+        std::fs::write(src.join("Default").join("Cookies"), b"stale-system-chrome").unwrap();
+        std::fs::write(src.join("Default").join("Network").join("Cookies"), b"cft-login").unwrap();
+        std::fs::create_dir_all(dst.join("Default")).unwrap();
+        std::fs::write(dst.join("Default").join("Cookies"), b"stale-copy").unwrap();
+
+        assert!(sync_profile_state_if_newer(&src, &dst));
+        assert_eq!(std::fs::read(dst.join("Default").join("Network").join("Cookies")).unwrap(), b"cft-login");
+        assert!(!dst.join("Default").join("Cookies").exists(), "stale legacy store must not be migrated over the login");
+        assert!(!sync_profile_state_if_newer(&src, &dst));
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(src.join("Default").join("Network").join("Cookies"), b"cft-login-2").unwrap();
+        assert!(sync_profile_state_if_newer(&src, &dst), "a newer login in the visible profile is re-seeded");
+        assert_eq!(std::fs::read(dst.join("Default").join("Network").join("Cookies")).unwrap(), b"cft-login-2");
     }
 
     #[test]

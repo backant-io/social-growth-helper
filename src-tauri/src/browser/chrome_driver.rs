@@ -229,19 +229,13 @@ impl BrowserDriver for ChromeCdpDriver {
                 .ok_or_else(|| BrowserError::Other("attachToTarget returned no sessionId".into()))?
                 .to_string();
             if cfg.invisible {
-                if let Ok(v) = session.send("Browser.getVersion", json!({}), None).await {
-                    if let Some(ua) = v["userAgent"].as_str() {
-                        let clean_ua = ua.replace("HeadlessChrome/", "Chrome/");
-                        if clean_ua != ua {
-                            let _ = session
-                                .send(
-                                    "Emulation.setUserAgentOverride",
-                                    json!({ "userAgent": clean_ua }),
-                                    Some(&page_session),
-                                )
-                                .await;
-                        }
-                    }
+                let v = session.send("Browser.getVersion", json!({}), None).await?;
+                if let Some(over) = v["userAgent"].as_str().and_then(headless_user_agent_override) {
+                    session.send("Emulation.setUserAgentOverride", over, Some(&page_session)).await?;
+                }
+                let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
+                if let Some(err) = nav["errorText"].as_str() {
+                    return Err(BrowserError::Other(format!("navigation failed: {err}")));
                 }
             }
             Ok(Live { session, target_id, page_session, profile_dir: cfg.profile_dir.clone() })
@@ -711,10 +705,57 @@ fn collect_network_event(ev: &Value, sid: &str, filters: &[String], out: &mut Ve
     }
 }
 
+/// `Emulation.setUserAgentOverride` params that make headless Chrome look like the same desktop Chrome in both
+/// the `User-Agent` header and the client hints; `None` when the user agent is already clean.
+fn headless_user_agent_override(ua: &str) -> Option<Value> {
+    if !ua.contains("HeadlessChrome/") {
+        return None;
+    }
+    let clean = ua.replace("HeadlessChrome/", "Chrome/");
+    let full = clean.split("Chrome/").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
+    let major = full.split('.').next().unwrap_or("").to_string();
+    let (platform, platform_version, architecture) = if cfg!(target_os = "macos") {
+        ("macOS", "15.0.0", if cfg!(target_arch = "aarch64") { "arm" } else { "x86" })
+    } else if cfg!(target_os = "windows") {
+        ("Windows", "10.0.0", "x86")
+    } else {
+        ("Linux", "", "x86")
+    };
+    Some(json!({
+        "userAgent": clean,
+        "userAgentMetadata": {
+            "brands": [
+                { "brand": "Chromium", "version": major },
+                { "brand": "Google Chrome", "version": major },
+                { "brand": "Not_A Brand", "version": "24" },
+            ],
+            "fullVersion": full,
+            "platform": platform,
+            "platformVersion": platform_version,
+            "architecture": architecture,
+            "model": "",
+            "mobile": false,
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::cdp::test_server;
     use super::*;
+
+    #[test]
+    fn headless_user_agent_is_replaced_in_header_and_client_hints() {
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.59 Safari/537.36";
+        let over = headless_user_agent_override(ua).unwrap();
+        let clean = over["userAgent"].as_str().unwrap();
+        assert!(!clean.contains("Headless") && clean.contains("Chrome/159.0.8154.59"));
+        assert_eq!(over["userAgentMetadata"]["fullVersion"], "159.0.8154.59");
+        let brands = over["userAgentMetadata"]["brands"].as_array().unwrap();
+        assert!(brands.iter().all(|b| !b["brand"].as_str().unwrap().contains("Headless")));
+        assert!(brands.iter().any(|b| b["brand"] == "Google Chrome" && b["version"] == "159"));
+        assert!(headless_user_agent_override(clean).is_none());
+    }
 
     /// Builds a driver already attached to a fake CDP endpoint, as `launch` would leave it.
     async fn attached_driver(
