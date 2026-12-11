@@ -96,11 +96,13 @@ export interface ScoutStatus {
 }
 
 export interface SessionParams {
-  feed_source: "for_you" | "following" | "watchlist" | "both" | "all";
+  feed_source: "for_you" | "following" | "keywords" | "watchlist" | "both" | "all";
   max_duration_sec: number;
   max_posts: number;
   stop_after_queued: number | null;
   threshold: number;
+  /** Search terms for this session only; seeded from the niche topics. */
+  keywords?: string[];
 }
 
 export interface ScoutProgress {
@@ -110,6 +112,8 @@ export interface ScoutProgress {
   scored: number;
   elapsed_sec: number;
   target?: number | null;
+  /** Keyword sessions: the search being read. */
+  keyword?: string | null;
 }
 
 export interface VariantView {

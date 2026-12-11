@@ -238,3 +238,40 @@ export function sessionCounts(
   const found = live ? live.queued : sessionId ? queue.filter((q) => q.session_id === sessionId).length : 0;
   return { found, goal: live?.target ?? sessionTarget };
 }
+
+export type ScoutFeed = "for_you" | "following" | "keywords";
+
+export const MAX_KEYWORDS = 20;
+export const MAX_KEYWORD_CHARS = 80;
+
+/** The Start modal offers For You, Following and Keywords; older sessions (watchlist, both, all) reopen as For You. */
+export function toScoutFeed(source: string | null | undefined): ScoutFeed {
+  return source === "following" || source === "keywords" ? source : "for_you";
+}
+
+/** Adds typed keywords (comma or newline separated) to the session list, skipping blanks and case-insensitive repeats. */
+export function addKeywords(current: string[], typed: string): string[] {
+  const out = [...current];
+  for (const raw of typed.split(/[,\n]/)) {
+    const k = raw.trim().replace(/\s+/g, " ").slice(0, MAX_KEYWORD_CHARS);
+    if (!k || out.length >= MAX_KEYWORDS || out.some((o) => o.toLowerCase() === k.toLowerCase())) continue;
+    out.push(k);
+  }
+  return out;
+}
+
+export function sameKeywords(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((k, i) => k.toLowerCase() === b[i].toLowerCase());
+}
+
+/** What Start sends: keywords travel only with a keyword session. */
+export function sessionParams(feed: ScoutFeed, target: number, threshold: number, keywords: string[], seconds: number, maxPosts: number) {
+  return {
+    feed_source: feed,
+    max_duration_sec: seconds,
+    max_posts: maxPosts,
+    stop_after_queued: target,
+    threshold,
+    ...(feed === "keywords" ? { keywords } : {}),
+  };
+}
