@@ -199,7 +199,16 @@ pub struct AvailableBuild {
     pub binary_relative: String,
 }
 
+/// Serialises every read-modify-write of `managed-chrome/` (download, extract, promote) across the
+/// startup installer, the update loop and on-demand launches, so concurrent callers wait and then
+/// reuse the finished `current/` instead of racing on the same directories.
+static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn fetch_stable_build(client: &Client) -> Result<AvailableBuild, BrowserError> {
+    fetch_stable_build_from(client, LAST_KNOWN_GOOD_URL).await
+}
+
+async fn fetch_stable_build_from(client: &Client, catalog_url: &str) -> Result<AvailableBuild, BrowserError> {
     let platform = platform_id().ok_or_else(|| {
         BrowserError::BinaryNotFound(format!(
             "This OS/arch ({}/{}) has no Chrome for Testing build the app can manage.",
@@ -211,7 +220,7 @@ pub async fn fetch_stable_build(client: &Client) -> Result<AvailableBuild, Brows
         BrowserError::Other(format!("no binary layout mapped for platform {platform}"))
     })?;
     let body = client
-        .get(LAST_KNOWN_GOOD_URL)
+        .get(catalog_url)
         .timeout(Duration::from_secs(30))
         .send()
         .await
@@ -246,7 +255,12 @@ pub async fn fetch_stable_build(client: &Client) -> Result<AvailableBuild, Brows
 
 /// Ensures `current/` holds a usable Stable CfT binary at or above the minimum major.
 pub async fn ensure_installed(client: &Client, root: &Path) -> Result<BrowserInstall, BrowserError> {
-    activate_staging_if_ready(root)?;
+    ensure_installed_from(client, root, LAST_KNOWN_GOOD_URL).await
+}
+
+async fn ensure_installed_from(client: &Client, root: &Path, catalog_url: &str) -> Result<BrowserInstall, BrowserError> {
+    let _guard = INSTALL_LOCK.lock().await;
+    activate_staging_unlocked(root)?;
     if let Some(install) = resolve_install(root) {
         match compat::detect(&install.path) {
             // Unreadable `--version` still launches; the version gate surfaces a repair hint.
@@ -255,7 +269,7 @@ pub async fn ensure_installed(client: &Client, root: &Path) -> Result<BrowserIns
             Some(_) => { /* too old — fall through to Stable download */ }
         }
     }
-    let available = fetch_stable_build(client).await?;
+    let available = fetch_stable_build_from(client, catalog_url).await?;
     match decide_update(
         read_manifest(&current_dir(root)).as_ref().map(|m| m.version.as_str()),
         &available.version,
@@ -274,24 +288,74 @@ pub async fn ensure_installed(client: &Client, root: &Path) -> Result<BrowserIns
     }
 }
 
-/// Downloads into staging; when `activate_now` is true (or current is empty), promotes to current.
-pub async fn install_build(
+/// Downloads and extracts into a fresh per-attempt directory, then moves it to `staging/`; when
+/// `activate_now` is true (or current is empty), promotes it to `current/`. Callers hold [`INSTALL_LOCK`].
+async fn install_build(
     client: &Client,
     root: &Path,
     build: &AvailableBuild,
     activate_now: bool,
 ) -> Result<BrowserInstall, BrowserError> {
     std::fs::create_dir_all(root)?;
-    let staging = staging_dir(root);
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging)?;
-
-    let zip_path = root.join(format!("chrome-{}.zip", build.version));
-    download_file(client, &build.url, &zip_path).await?;
-    extract_zip(&zip_path, &staging)?;
+    remove_abandoned_attempts(root);
+    let attempt = root.join(format!("{ATTEMPT_PREFIX}{}", attempt_suffix()));
+    let zip_path = attempt.with_extension("zip");
+    let result = download_and_stage(client, root, build, &attempt, &zip_path).await;
     let _ = std::fs::remove_file(&zip_path);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&attempt);
+    }
+    result?;
 
-    let bin = staging.join(&build.binary_relative);
+    if activate_now || !resolve_binary(root).is_some_and(|p| p.is_file()) {
+        promote_staging(root)?;
+    }
+
+    resolve_install(root).ok_or_else(|| {
+        BrowserError::BinaryNotFound("Managed Chrome install finished but the binary was not found.".into())
+    })
+}
+
+/// Download/extract leftovers from a run that crashed mid-install start with this prefix inside the root.
+const ATTEMPT_PREFIX: &str = "attempt-";
+
+fn attempt_suffix() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
+}
+
+fn remove_abandoned_attempts(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(ATTEMPT_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+async fn download_and_stage(
+    client: &Client,
+    root: &Path,
+    build: &AvailableBuild,
+    attempt: &Path,
+    zip_path: &Path,
+) -> Result<(), BrowserError> {
+    std::fs::create_dir_all(attempt)?;
+    download_file(client, &build.url, zip_path).await?;
+    extract_zip(zip_path, attempt)?;
+
+    let bin = attempt.join(&build.binary_relative);
     if !bin.is_file() {
         return Err(BrowserError::BinaryNotFound(format!(
             "Extracted Chrome for Testing is missing {}.",
@@ -305,7 +369,7 @@ pub async fn install_build(
         perms.set_mode(perms.mode() | 0o755);
         std::fs::set_permissions(&bin, perms)?;
     }
-    clear_macos_quarantine(&staging);
+    clear_macos_quarantine(attempt);
 
     let manifest = ManagedManifest {
         version: build.version.clone(),
@@ -313,17 +377,12 @@ pub async fn install_build(
         platform: build.platform.clone(),
         binary_relative: build.binary_relative.clone(),
     };
-    write_manifest(&staging, &manifest)?;
+    write_manifest(attempt, &manifest)?;
 
-    let current = current_dir(root);
-    if activate_now || !resolve_binary(root).is_some_and(|p| p.is_file()) {
-        promote_staging(root)?;
-    }
-
-    resolve_install(root).ok_or_else(|| {
-        let _ = current;
-        BrowserError::BinaryNotFound("Managed Chrome install finished but the binary was not found.".into())
-    })
+    let staging = staging_dir(root);
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::rename(attempt, &staging)?;
+    Ok(())
 }
 
 async fn download_file(client: &Client, url: &str, dest: &Path) -> Result<(), BrowserError> {
@@ -364,15 +423,58 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), BrowserError> {
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // macOS app bundles depend on symlinks such as `Framework.framework/Versions/Current`; writing
+        // them as regular files leaves a bundle that cannot load its framework.
+        if entry.unix_mode().is_some_and(is_symlink_mode) {
+            let mut target = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut target)?;
+            if Path::new(&target).is_absolute() || escapes(&name, &target) {
+                return Err(BrowserError::Other(format!("Chrome zip symlink {name} points outside the archive")));
+            }
+            make_symlink(&target, &out_path)?;
+            continue;
+        }
         let mut out = File::create(&out_path)?;
         copy(&mut entry, &mut out)?;
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(mode))?;
+            std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(mode & 0o7777))?;
         }
     }
     Ok(())
+}
+
+fn is_symlink_mode(mode: u32) -> bool {
+    mode & 0o170000 == 0o120000
+}
+
+/// True when a relative symlink target climbs above the archive root from the link's own directory.
+fn escapes(link_name: &str, target: &str) -> bool {
+    let mut depth: i64 = link_name.trim_end_matches('/').split('/').filter(|c| !c.is_empty()).count() as i64 - 1;
+    for c in target.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => depth += 1,
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn make_symlink(target: &str, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn make_symlink(target: &str, link: &Path) -> std::io::Result<()> {
+    std::fs::write(link, target)
 }
 
 fn clear_macos_quarantine(dir: &Path) {
@@ -386,7 +488,7 @@ fn clear_macos_quarantine(dir: &Path) {
 }
 
 /// Promotes `staging/` to `current/` (replacing any previous current).
-pub fn promote_staging(root: &Path) -> Result<(), BrowserError> {
+fn promote_staging(root: &Path) -> Result<(), BrowserError> {
     let staging = staging_dir(root);
     let current = current_dir(root);
     if !manifest_path(&staging).is_file() {
@@ -412,7 +514,12 @@ pub fn promote_staging(root: &Path) -> Result<(), BrowserError> {
 }
 
 /// If staging has a complete newer install, promote it. Safe to call when browsers are idle.
-pub fn activate_staging_if_ready(root: &Path) -> Result<bool, BrowserError> {
+pub async fn activate_staging_if_ready(root: &Path) -> Result<bool, BrowserError> {
+    let _guard = INSTALL_LOCK.lock().await;
+    activate_staging_unlocked(root)
+}
+
+fn activate_staging_unlocked(root: &Path) -> Result<bool, BrowserError> {
     let staging = staging_dir(root);
     let Some(staged) = read_manifest(&staging) else {
         return Ok(false);
@@ -437,6 +544,7 @@ pub async fn check_and_stage_update(
     root: &Path,
     browsers_idle: bool,
 ) -> Result<UpdateDecision, BrowserError> {
+    let _guard = INSTALL_LOCK.lock().await;
     let available = fetch_stable_build(client).await?;
     let installed = read_manifest(&current_dir(root)).map(|m| m.version);
     let decision = decide_update(
@@ -456,7 +564,7 @@ pub async fn check_and_stage_update(
                 install_build(client, root, &available, false).await?;
             }
             if browsers_idle {
-                let _ = activate_staging_if_ready(root)?;
+                let _ = activate_staging_unlocked(root)?;
             }
             Ok(decision)
         }
@@ -532,8 +640,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn promote_staging_replaces_current() {
+    #[tokio::test]
+    async fn promote_staging_replaces_current() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("managed-chrome");
         let staging = staging_dir(&root);
@@ -562,9 +670,137 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(activate_staging_if_ready(&root).unwrap());
+        assert!(activate_staging_if_ready(&root).await.unwrap());
         assert_eq!(read_manifest(&current_dir(&root)).unwrap().version, "158.0.1.1");
         assert_eq!(fs::read(current_dir(&root).join("chrome-linux64/chrome")).unwrap(), b"new");
         assert!(!staging_dir(&root).exists());
+    }
+
+    fn zip_bytes(build: impl FnOnce(&mut zip::ZipWriter<&mut std::io::Cursor<Vec<u8>>>)) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            build(&mut z);
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    fn file_opts() -> zip::write::SimpleFileOptions {
+        zip::write::SimpleFileOptions::default().unix_permissions(0o755)
+    }
+
+    #[test]
+    fn symlink_escape_detection() {
+        assert!(!escapes("A.framework/Versions/Current", "158.0.1.1"));
+        assert!(!escapes("A.framework/Resources", "Versions/Current/Resources"));
+        assert!(!escapes("a/b/link", "../c"));
+        assert!(escapes("link", "../outside"));
+        assert!(escapes("a/link", "../../outside"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_zip_preserves_symlinks() {
+        let bytes = zip_bytes(|z| {
+            z.add_directory("A.framework/Versions/158.0.1.1/", file_opts()).unwrap();
+            z.start_file("A.framework/Versions/158.0.1.1/A", file_opts()).unwrap();
+            z.write_all(b"framework").unwrap();
+            z.add_symlink("A.framework/Versions/Current", "158.0.1.1", file_opts()).unwrap();
+            z.add_symlink("A.framework/A", "Versions/Current/A", file_opts()).unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("c.zip");
+        fs::write(&zip_path, bytes).unwrap();
+        let out = dir.path().join("out");
+        extract_zip(&zip_path, &out).unwrap();
+        let current = out.join("A.framework/Versions/Current");
+        assert!(fs::symlink_metadata(&current).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&current).unwrap(), PathBuf::from("158.0.1.1"));
+        assert_eq!(fs::read(out.join("A.framework/A")).unwrap(), b"framework");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_zip_rejects_symlinks_leaving_the_archive() {
+        let bytes = zip_bytes(|z| {
+            z.add_symlink("evil", "/etc/passwd", file_opts()).unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("c.zip");
+        fs::write(&zip_path, bytes).unwrap();
+        assert!(extract_zip(&zip_path, &dir.path().join("out")).is_err());
+    }
+
+    /// First launch: the startup installer, Scout Start and View on X all find no `current/` at once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_first_installs_share_one_download() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let Some(platform) = platform_id() else { return };
+        let relative = binary_relative(platform).unwrap();
+        let zip = Arc::new(zip_bytes(|z| {
+            z.start_file(relative, file_opts()).unwrap();
+            z.write_all(b"#!/bin/sh\necho 'Google Chrome for Testing 158.0.8127.107'\n").unwrap();
+            for i in 0..50 {
+                z.start_file(format!("pad/f{i}.bin"), file_opts()).unwrap();
+                z.write_all(&vec![i as u8; 32 * 1024]).unwrap();
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let catalog = serde_json::json!({
+            "channels": { "Stable": { "version": "158.0.8127.107", "downloads": { "chrome": [
+                { "platform": platform, "url": format!("http://127.0.0.1:{port}/chrome.zip") }
+            ] } } }
+        })
+        .to_string();
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let counter = downloads.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let (zip, catalog, counter) = (zip.clone(), catalog.clone(), counter.clone());
+                tokio::spawn(async move {
+                    let mut req = [0u8; 4096];
+                    let n = sock.read(&mut req).await.unwrap_or(0);
+                    let body: Vec<u8> = if String::from_utf8_lossy(&req[..n]).starts_with("GET /chrome.zip") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        zip.to_vec()
+                    } else {
+                        catalog.into_bytes()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("managed-chrome");
+        let client = Client::new();
+        let url = format!("http://127.0.0.1:{port}/catalog.json");
+        let (a, b, c) = tokio::join!(
+            ensure_installed_from(&client, &root, &url),
+            ensure_installed_from(&client, &root, &url),
+            ensure_installed_from(&client, &root, &url),
+        );
+        let expected = current_dir(&root).join(relative);
+        for r in [a, b, c] {
+            assert_eq!(r.unwrap().path, expected);
+        }
+        assert_eq!(downloads.load(Ordering::SeqCst), 1, "later callers reuse the finished current/");
+        let leftovers: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "current")
+            .collect();
+        assert!(leftovers.is_empty(), "no staging or attempt leftovers: {leftovers:?}");
     }
 }

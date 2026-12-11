@@ -187,7 +187,7 @@ async fn resolve_browser(state: &AppState) -> AppResult<BrowserInstall> {
     }
     let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await && !state.scout_browser.is_running().await;
     if idle {
-        let _ = managed::activate_staging_if_ready(&state.paths.managed_chrome_dir);
+        let _ = managed::activate_staging_if_ready(&state.paths.managed_chrome_dir).await;
     }
     Ok(managed::ensure_installed(&state.http, &state.paths.managed_chrome_dir).await?)
 }
