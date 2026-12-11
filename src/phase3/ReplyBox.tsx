@@ -15,13 +15,20 @@ interface Props {
   /** "quote" publishes the text as a quote post of the original; "reply" (default) posts it under the post. */
   mode?: ComposeMode;
   onModeChange?: (mode: ComposeMode) => void;
+  /** Opens the draft for posts outside the Scout queue (First hour). Defaults to the Scout evaluation's draft. */
+  openDraft?: () => Promise<DraftView>;
+  /** False leaves the box empty until the user asks for a draft. */
+  autoDraft?: boolean;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The reply that sits under a post card: pre-filled, editable in place, one control for a fresh version. */
-export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply", onModeChange }: Props) {
+export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply", onModeChange, openDraft, autoDraft = true }: Props) {
   const evalId = item.evaluation_id;
+  const openRef = useRef(openDraft);
+  openRef.current = openDraft;
+  const open = useCallback(() => (openRef.current ? openRef.current() : p3.draftOpen(evalId)), [evalId]);
   const [draft, setDraft] = useState<DraftView | null>(null);
   const [text, setText] = useState(item.draft_text ?? "");
   const [generating, setGenerating] = useState(false);
@@ -72,7 +79,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     started.current = true;
     void (async () => {
       try {
-        const d = await p3.draftOpen(evalId);
+        const d = await open();
         setDraft(d);
         const existing = (d.edited_text || item.draft_text || "").trim();
         if (existing) {
@@ -81,14 +88,14 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           const v = await p3.draftSelectVariant(d.id, d.variants[0].id);
           setDraft(v);
           setText(v.edited_text);
-        } else if (canDraft) {
+        } else if (canDraft && autoDraft) {
           await fresh(d, null);
         }
       } catch (e) {
         setError(message(e));
       }
     })();
-  }, [near, evalId, item.draft_text, canDraft, fresh]);
+  }, [near, open, item.draft_text, canDraft, autoDraft, fresh]);
 
   useEffect(() => {
     const off = listen<{ draft_id: string }>("publish:update", (payload) => {
@@ -128,7 +135,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
   }, [mode, draft, onModeChange]);
 
   const regenerate = async () => {
-    const d = draft ?? (await p3.draftOpen(evalId).catch(() => null));
+    const d = draft ?? (await open().catch(() => null));
     if (d) await fresh(d, "regenerate");
   };
 
@@ -144,7 +151,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     setError(null);
     setSending(true);
     try {
-      const d = draft ?? (await p3.draftOpen(evalId));
+      const d = draft ?? (await open());
       if (modeOfBundle(d.actions) !== mode) await p3.draftSetActions(d.id, bundleForMode(mode));
       const saved = await p3.draftSaveEdit(d.id, body);
       setDraft(saved);

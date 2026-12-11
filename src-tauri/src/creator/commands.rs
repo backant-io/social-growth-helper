@@ -103,5 +103,6 @@ pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, 
     let rx = p3.publish.submit_and_wait(approval);
     rx.await.map_err(|_| AppError::Other("the publish worker stopped".into()))?;
     let db = state.db.lock().unwrap();
+    let _ = crate::growth::first_hour::register_from_ogc(&db, &state.profile_id, &id);
     drafts::get(&db, &state.profile_id, &id)?.ok_or_else(|| AppError::Other("draft vanished".into()))
 }

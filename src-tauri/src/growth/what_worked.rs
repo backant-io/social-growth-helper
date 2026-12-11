@@ -1,0 +1,333 @@
+//! What worked: our own published posts with mature stats, normalized against our own median, the posts that
+//! worked and the ones that didn't, and up to three plain-sentence patterns. Reads SQLite only.
+
+use super::profiles::hook_kind;
+use crate::error::{AppError, AppResult};
+use crate::formats::detect::PostMetrics;
+use crate::formats::pipeline::{PostInput, PostSource};
+use crate::learning::outcomes::{median, parse_ts, MATURE_AGE_HOURS, MIN_BASELINE_ITEMS};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+const LIST_SIZE: usize = 5;
+const WORKED_AT: f64 = 1.2;
+const DIDNT_AT: f64 = 0.8;
+const EARLY_BELOW: usize = 10;
+const MIN_GROUP: usize = 2;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OwnPost {
+    pub platform_post_id: String,
+    pub text: String,
+    pub posted_at: Option<String>,
+    pub url: String,
+    pub template_id: Option<String>,
+    pub template_name: Option<String>,
+    /// First author the template was learned from, when it came from someone else's post.
+    pub template_from: Option<String>,
+    pub has_media: Option<bool>,
+    pub answered_first_hour: Option<bool>,
+    pub impressions: Option<i64>,
+    pub likes: i64,
+    pub replies: i64,
+    pub reposts: i64,
+    pub bookmarks: i64,
+    pub mature: bool,
+    pub score: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Pattern {
+    pub text: String,
+    /// The template a `Try this pattern` click should select, when the pattern is about one.
+    pub template_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WhatWorked {
+    pub total_posts: usize,
+    pub mature_posts: usize,
+    pub early: bool,
+    pub patterns: Vec<Pattern>,
+    pub worked: Vec<OwnPost>,
+    pub didnt: Vec<OwnPost>,
+    pub latest_capture: Option<String>,
+}
+
+fn json_str(raw: &Option<String>, key: &str) -> Option<String> {
+    raw.as_deref().and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok()).and_then(|v| v.get(key).and_then(|x| x.as_str()).map(str::to_string))
+}
+
+fn first_hour_answered(conn: &Connection, profile_id: &str, post_id: &str) -> AppResult<Option<bool>> {
+    let watched: Option<(String, String)> = conn
+        .query_row("SELECT id, published_at FROM own_watched_posts WHERE profile_id = ?1 AND platform_post_id = ?2", params![profile_id, post_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((wid, published_at)) = watched else { return Ok(None) };
+    let Some(start) = parse_ts(&published_at) else { return Ok(None) };
+    let mut st = conn.prepare(
+        "SELECT d.published_at FROM first_hour_replies r JOIN reply_drafts d ON d.observed_post_id = r.observed_post_id
+         WHERE r.watched_post_id = ?1 AND d.status = 'published' AND d.published_at IS NOT NULL",
+    )?;
+    let times: Vec<String> = st.query_map([wid], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(Some(times.iter().filter_map(|t| parse_ts(t)).any(|t| t - start <= super::first_hour::HOT_SECS)))
+}
+
+/// Every own post with stats, best snapshot each (mature first, then newest).
+pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OwnPost>, Option<String>)> {
+    let handle = crate::analytics::ingest::profile_handle(conn, profile_id)?.unwrap_or_default();
+    let mut st = conn.prepare(
+        "SELECT s.platform_post_id, s.draft_id, s.impressions, s.likes, s.replies, s.reposts, s.bookmarks, s.age_hours, s.raw_json, s.captured_at
+         FROM analytics_snapshots s
+         WHERE s.profile_id = ?1 AND s.scope = 'post' AND s.draft_kind IN ('ogc', 'external') AND s.platform_post_id IS NOT NULL
+         ORDER BY s.platform_post_id, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC",
+    )?;
+    type Row = (String, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<f64>, Option<String>, String);
+    let rows: Vec<Row> = st
+        .query_map(params![profile_id, MATURE_AGE_HOURS], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let latest = rows.iter().map(|r| r.9.clone()).max();
+    let mut out: Vec<OwnPost> = vec![];
+    for (post_id, draft_id, impressions, likes, replies, reposts, bookmarks, age, raw, _) in rows {
+        if out.last().is_some_and(|p| p.platform_post_id == post_id) {
+            continue;
+        }
+        let ogc: Option<(String, Option<String>, String, Option<String>)> = match &draft_id {
+            Some(d) => conn
+                .query_row("SELECT edited_text, viral_format_id, media_paths_json, published_at FROM ogc_drafts WHERE id = ?1", [d], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .optional()?,
+            None => None,
+        };
+        let text = ogc.as_ref().map(|o| o.0.clone()).or_else(|| json_str(&raw, "text")).unwrap_or_default();
+        if text.trim().is_empty() {
+            continue;
+        }
+        let template_id = ogc.as_ref().and_then(|o| o.1.clone());
+        let (template_name, template_from) = match &template_id {
+            Some(t) => conn
+                .query_row("SELECT name, sources_json FROM viral_formats WHERE id = ?1", [t], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .optional()?
+                .map(|(n, s)| {
+                    let from = serde_json::from_str::<serde_json::Value>(&s)
+                        .ok()
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|x| x.get("author").and_then(|a| a.as_str()).map(str::to_string))
+                        .find(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&handle));
+                    (Some(n), from)
+                })
+                .unwrap_or((None, None)),
+            None => (None, None),
+        };
+        let has_media = ogc.as_ref().map(|o| serde_json::from_str::<Vec<String>>(&o.2).map(|v| !v.is_empty()).unwrap_or(false));
+        let posted_at = ogc.as_ref().and_then(|o| o.3.clone()).or_else(|| json_str(&raw, "postedAt"));
+        out.push(OwnPost {
+            url: crate::drafts::repo::post_url(&handle, &post_id),
+            answered_first_hour: first_hour_answered(conn, profile_id, &post_id)?,
+            platform_post_id: post_id,
+            text,
+            posted_at,
+            template_id,
+            template_name,
+            template_from,
+            has_media,
+            impressions,
+            likes: likes.unwrap_or(0),
+            replies: replies.unwrap_or(0),
+            reposts: reposts.unwrap_or(0),
+            bookmarks: bookmarks.unwrap_or(0),
+            mature: age.is_some_and(|a| a >= MATURE_AGE_HOURS) && impressions.is_some(),
+            score: None,
+        });
+    }
+    let mut base: Vec<f64> = out.iter().filter(|p| p.mature).filter_map(|p| p.impressions.map(|v| v as f64)).collect();
+    if base.len() >= MIN_BASELINE_ITEMS {
+        if let Some(m) = median(&mut base).filter(|m| *m > 0.0) {
+            for p in out.iter_mut().filter(|p| p.mature) {
+                p.score = p.impressions.map(|v| ((v as f64 / m) * 10.0).round() / 10.0);
+            }
+        }
+    }
+    Ok((out, latest))
+}
+
+fn mean(v: &[f64]) -> Option<f64> {
+    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+}
+
+/// Mean score inside vs outside a group, when both sides have enough posts.
+fn split<F: Fn(&OwnPost) -> Option<bool>>(posts: &[&OwnPost], f: F, value: impl Fn(&OwnPost) -> f64) -> Option<(f64, f64)> {
+    let (mut a, mut b) = (vec![], vec![]);
+    for p in posts {
+        match f(p) {
+            Some(true) => a.push(value(p)),
+            Some(false) => b.push(value(p)),
+            None => {}
+        }
+    }
+    (a.len() >= MIN_GROUP && b.len() >= MIN_GROUP).then(|| (mean(&a).unwrap_or(0.0), mean(&b).unwrap_or(0.0)))
+}
+
+fn ratio(a: f64, b: f64) -> f64 {
+    if b <= 0.0 {
+        if a > 0.0 {
+            f64::INFINITY
+        } else {
+            1.0
+        }
+    } else {
+        a / b
+    }
+}
+
+fn x(v: f64) -> String {
+    format!("{:.1}x", v)
+}
+
+/// Deterministic buckets; a pattern needs a clear gap (30% or more) and enough posts on both sides.
+pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
+    let scored: Vec<&OwnPost> = posts.iter().filter(|p| p.score.is_some()).collect();
+    let score = |p: &OwnPost| p.score.unwrap_or(0.0);
+    let mut found: Vec<(f64, Pattern)> = vec![];
+    let strength = |r: f64| if r >= 1.0 { r } else { 1.0 / r.max(0.01) };
+    if let Some((a, b)) = split(&scored, |p| p.has_media, score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 { format!("Posts with media reached {} your usual.", x(a)) } else { "Text-only posts did better than posts with media.".into() };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
+    if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 { "Question hooks did better than statements.".into() } else { "Question hooks did worse than statements.".into() };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
+    if let Some((a, b)) = split(&scored, |p| Some(p.text.chars().count() < 120), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 { "Short posts (under 120 characters) did better.".into() } else { "Longer posts did better than short ones.".into() };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
+    if let Some((a, b)) = split(&scored, |p| p.answered_first_hour, |p| p.replies as f64) {
+        let r = ratio(a, b);
+        if r >= 1.3 {
+            found.push((r, Pattern { text: "Posts you replied to in the first hour got more replies.".into(), template_id: None }));
+        }
+    }
+    let mut by_template: std::collections::HashMap<(String, String), Vec<f64>> = std::collections::HashMap::new();
+    for p in &scored {
+        if let (Some(id), Some(name)) = (&p.template_id, &p.template_name) {
+            by_template.entry((id.clone(), name.clone())).or_default().push(score(p));
+        }
+    }
+    for ((id, name), v) in by_template {
+        if v.len() < MIN_GROUP {
+            continue;
+        }
+        let m = mean(&v).unwrap_or(1.0);
+        if m >= 1.3 {
+            found.push((m, Pattern { text: format!("Posts from \u{201c}{name}\u{201d} reached {} your usual.", x(m)), template_id: Some(id) }));
+        } else if m <= 0.77 {
+            found.push((1.0 / m.max(0.01), Pattern { text: format!("\u{201c}{name}\u{201d} posts did worse than your usual."), template_id: None }));
+        }
+    }
+    found.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.text.cmp(&b.1.text)));
+    found.into_iter().map(|(_, p)| p).take(3).collect()
+}
+
+pub fn view(conn: &Connection, profile_id: &str) -> AppResult<WhatWorked> {
+    let (posts, latest) = load(conn, profile_id)?;
+    let mature = posts.iter().filter(|p| p.mature).count();
+    let mut scored: Vec<OwnPost> = posts.iter().filter(|p| p.score.is_some()).cloned().collect();
+    scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    let worked: Vec<OwnPost> = scored.iter().filter(|p| p.score.unwrap_or(0.0) >= WORKED_AT).take(LIST_SIZE).cloned().collect();
+    let didnt: Vec<OwnPost> = scored.iter().rev().filter(|p| p.score.unwrap_or(1.0) <= DIDNT_AT).take(LIST_SIZE).cloned().collect();
+    Ok(WhatWorked { total_posts: posts.len(), mature_posts: mature, early: mature < EARLY_BELOW, patterns: patterns(&posts), worked, didnt, latest_capture: latest })
+}
+
+/// A template candidate from one of our own posts (`Make a template` / `Write a variation`).
+pub fn own_candidate(conn: &Connection, profile_id: &str, post_id: &str) -> AppResult<String> {
+    let (posts, _) = load(conn, profile_id)?;
+    let p = posts.into_iter().find(|p| p.platform_post_id == post_id).ok_or_else(|| AppError::Validation("that post has no stats yet".into()))?;
+    let handle = crate::analytics::ingest::profile_handle(conn, profile_id)?.ok_or_else(|| AppError::Validation("Your X handle is not known yet. Sync Analytics first.".into()))?;
+    let input = PostInput {
+        platform_post_id: p.platform_post_id,
+        author_handle: handle,
+        text: p.text,
+        metrics: PostMetrics { likes: p.likes.max(0) as u64, reposts: p.reposts.max(0) as u64, replies: p.replies.max(0) as u64, bookmarks: p.bookmarks.max(0) as u64, views: p.impressions.map(|v| v.max(0) as u64) },
+        posted_at: p.posted_at,
+        ..Default::default()
+    };
+    super::profiles::existing_or_new_candidate(conn, profile_id, &input, PostSource::Manual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drafts::repo::testutil::db;
+
+    fn snap(conn: &Connection, profile: &str, post: &str, draft: Option<&str>, impressions: i64, replies: i64, text: &str) {
+        conn.execute(
+            "INSERT INTO analytics_snapshots (id, profile_id, scope, platform_post_id, draft_kind, draft_id, captured_at, age_hours, impressions, likes, replies, reposts, bookmarks, raw_json)
+             VALUES (?1, ?2, 'post', ?3, ?4, ?5, '2026-12-10T10:00:00Z', 30, ?6, 1, ?7, 0, 0, ?8)",
+            params![format!("s{post}"), profile, post, if draft.is_some() { "ogc" } else { "external" }, draft, impressions, replies, serde_json::json!({ "text": text }).to_string()],
+        )
+        .unwrap();
+    }
+
+    fn post(score: f64, media: Option<bool>, text: &str) -> OwnPost {
+        OwnPost {
+            platform_post_id: text.into(),
+            text: text.into(),
+            posted_at: None,
+            url: String::new(),
+            template_id: None,
+            template_name: None,
+            template_from: None,
+            has_media: media,
+            answered_first_hour: None,
+            impressions: Some(100),
+            likes: 0,
+            replies: 0,
+            reposts: 0,
+            bookmarks: 0,
+            mature: true,
+            score: Some(score),
+        }
+    }
+
+    #[test]
+    fn needs_three_mature_posts_then_splits_worked_and_didnt() {
+        let (conn, profile) = db();
+        conn.execute("UPDATE profiles SET handle = 'pavel' WHERE id = ?1", [&profile]).unwrap();
+        snap(&conn, &profile, "1", None, 1000, 2, "first post");
+        snap(&conn, &profile, "2", None, 1000, 2, "second post");
+        let v = view(&conn, &profile).unwrap();
+        assert_eq!((v.mature_posts, v.worked.len(), v.didnt.len()), (2, 0, 0), "no baseline below 3 posts");
+        snap(&conn, &profile, "3", None, 3000, 9, "third post went well");
+        snap(&conn, &profile, "4", None, 200, 0, "fourth flopped");
+        let v = view(&conn, &profile).unwrap();
+        assert!(v.early);
+        assert_eq!(v.worked[0].platform_post_id, "3");
+        assert_eq!(v.worked[0].score, Some(3.0));
+        assert_eq!(v.didnt[0].platform_post_id, "4");
+        assert_eq!(v.worked[0].url, "https://x.com/pavel/status/3");
+        assert!(!own_candidate(&conn, &profile, "3").unwrap().is_empty());
+    }
+
+    #[test]
+    fn patterns_need_a_clear_gap_and_enough_posts() {
+        let posts = vec![post(2.4, Some(true), "a"), post(2.0, Some(true), "b"), post(0.8, Some(false), "c"), post(0.9, Some(false), "d")];
+        let p = patterns(&posts);
+        assert_eq!(p[0].text, "Posts with media reached 2.2x your usual.");
+        let flat = vec![post(1.0, Some(true), "a"), post(1.1, Some(true), "b"), post(1.0, Some(false), "c"), post(1.0, Some(false), "d")];
+        assert!(patterns(&flat).iter().all(|p| !p.text.contains("media")));
+        let lonely = vec![post(3.0, Some(true), "a"), post(1.0, Some(false), "c"), post(1.0, Some(false), "d")];
+        assert!(patterns(&lonely).iter().all(|p| !p.text.contains("media")), "one media post is not a pattern");
+    }
+}

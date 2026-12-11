@@ -1,0 +1,286 @@
+import { useEffect, useState, type CSSProperties } from "react";
+import { canEdit, fileName, hasPlaceholders, parsePaths, postLength, similarityNote } from "../../lib/creator";
+import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
+import { creatorApi } from "../../lib/creatorApi";
+import type { OgcDraft } from "../../lib/types";
+import { btn, btnPrimary, field, Modal, muted } from "../../components/ui";
+
+interface Props {
+  draft: OgcDraft;
+  threshold: number;
+  maxChars: number;
+  locked: boolean;
+  onChanged: (d: OgcDraft) => void;
+  onRemoved: (id: string) => void;
+  onWatchReplies?: () => void;
+}
+
+const iconBtn = "rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50";
+
+/** The calm outcome line under a draft: a short fact, at most one action (design 5.7). */
+export function outcomeLine(d: Pick<OgcDraft, "status" | "error_message">): { text: string; detail?: string; action?: "again" | "retry" } | null {
+  switch (d.status) {
+    case "publishing":
+      return { text: "Checking…" };
+    case "unconfirmed":
+      return { text: "Not confirmed yet", detail: "Check your X profile to see if it went out.", action: "again" };
+    case "failed":
+      return { text: "Didn't post", action: "retry" };
+    default:
+      return null;
+  }
+}
+
+/** One draft in the batch, in Scout's reply-box grammar: borderless text, icon actions, one high-contrast Post. */
+export function DraftRow({ draft, threshold, maxChars, locked, onChanged, onRemoved, onWatchReplies }: Props) {
+  const api = creatorApi();
+  const online = useOnlineStatus();
+  const [text, setText] = useState(draft.edited_text);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<OgcDraft | null>(null);
+  const [mediaOpen, setMediaOpen] = useState(false);
+  const [pathInput, setPathInput] = useState("");
+
+  useEffect(() => setText(draft.edited_text), [draft.edited_text]);
+
+  const editable = canEdit(draft.status);
+  const dirty = text !== draft.edited_text;
+  const length = postLength(text);
+  const over = length > maxChars;
+  const note = similarityNote(draft.similarity, threshold);
+  const outcome = outcomeLine(draft);
+
+  async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    setBusy(true);
+    setError(null);
+    try {
+      return await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(): Promise<OgcDraft | undefined> {
+    const d = await run(() => api.edit(draft.id, text));
+    if (d) onChanged(d);
+    return d;
+  }
+
+  async function startPublish() {
+    if (locked || over || !text.trim()) return;
+    const saved = dirty ? await save() : draft;
+    if (saved) setConfirming(saved);
+  }
+
+  async function attach() {
+    const paths = parsePaths(pathInput);
+    if (!paths.length) return;
+    const d = await run(() => api.setMedia(draft.id, [...draft.media_paths, ...paths]));
+    if (d) {
+      onChanged(d);
+      setPathInput("");
+      setMediaOpen(false);
+    }
+  }
+
+  async function removeMedia(path: string) {
+    const d = await run(() => api.setMedia(draft.id, draft.media_paths.filter((p) => p !== path)));
+    if (d) onChanged(d);
+  }
+
+  async function confirmPublish() {
+    if (!online || !confirming) return;
+    const target = confirming;
+    setConfirming(null);
+    const d = await run(() => api.publish(target.id, target.edited_text));
+    if (d) onChanged(d);
+  }
+
+  const warnings: string[] = [];
+  if (confirming) {
+    if (confirming.similarity !== null && confirming.similarity >= threshold) warnings.push(`${Math.round(confirming.similarity * 100)}% overlap with the source post.`);
+    if (hasPlaceholders(confirming.edited_text)) warnings.push("It still has {placeholders} to fill in.");
+  }
+
+  return (
+    <article className="py-4" data-draft-id={draft.id} aria-label="Draft">
+      <textarea
+        aria-label="Post text"
+        className="block w-full resize-none bg-transparent text-[15px] leading-[1.4] outline-none disabled:opacity-70"
+        style={{ fieldSizing: "content", minHeight: "3rem" } as CSSProperties}
+        value={text}
+        disabled={!editable || busy}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          if (dirty && !busy && text.trim()) void save();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void startPublish();
+          }
+        }}
+      />
+
+      {draft.media_paths.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-1.5 text-xs" aria-label="Attached media">
+          {draft.media_paths.map((p) => (
+            <li key={p} className="flex items-center gap-1 rounded-full border border-zinc-300 px-2 py-0.5 dark:border-zinc-700" title={p}>
+              {fileName(p)}
+              {editable && (
+                <button type="button" aria-label={`Remove ${fileName(p)}`} className="opacity-60 hover:opacity-100" disabled={busy} onClick={() => removeMedia(p)}>
+                  ×
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {editable && note.tone === "warn" && <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">{note.text}</p>}
+
+      {mediaOpen && editable && (
+        <form
+          className="mt-2 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void attach();
+          }}
+        >
+          <input aria-label="Media file path" className={`${field} font-mono text-xs`} value={pathInput} onChange={(e) => setPathInput(e.target.value)} placeholder="Drop files on the draft, or paste a file path" autoFocus />
+          <button type="submit" className={btn} disabled={busy || !pathInput.trim()}>
+            Attach
+          </button>
+        </form>
+      )}
+
+      {editable && (
+        <div className="mt-1 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <button type="button" className={`${iconBtn} px-2.5 text-xs font-medium`} disabled={busy} onClick={() => setMediaOpen((v) => !v)} aria-expanded={mediaOpen}>
+              + Media
+            </button>
+            <button
+              type="button"
+              aria-label="Discard draft"
+              title="Discard draft"
+              className={iconBtn}
+              disabled={busy}
+              onClick={async () => {
+                if (await run(async () => (await api.discard(draft.id), true))) onRemoved(draft.id);
+              }}
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+          <div className="flex items-center gap-3">
+            {(length > 240 || over) && <span className={`text-xs tabular-nums ${over ? "text-rose-600 dark:text-rose-400" : muted}`}>{length}/{maxChars}</span>}
+            <button
+              type="button"
+              className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950"
+              disabled={busy || !online || locked || !text.trim() || over}
+              title={offlineActionHint(online) ?? (locked ? "Finish setup first" : undefined)}
+              onClick={() => void startPublish()}
+            >
+              {outcome?.action === "retry" ? "Try again" : "Post"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {draft.status === "published" && (
+        <p className={`mt-2 text-sm ${muted}`}>
+          Posted
+          {draft.published_url && (
+            <>
+              {" · "}
+              <a className="underline" href={draft.published_url} target="_blank" rel="noreferrer">
+                View on X ↗
+              </a>
+            </>
+          )}
+          {onWatchReplies && (
+            <>
+              {" · "}
+              <button type="button" className="underline" onClick={onWatchReplies}>
+                Watch replies →
+              </button>
+            </>
+          )}
+        </p>
+      )}
+      {outcome && draft.status !== "failed" && (
+        <div className="mt-2 flex items-center justify-between gap-3 text-sm" aria-live="polite">
+          <span className={muted}>
+            {outcome.text}
+            {outcome.detail ? `. ${outcome.detail}` : ""}
+          </span>
+          {outcome.action === "again" && (
+            <button
+              type="button"
+              className={btn}
+              disabled={busy}
+              onClick={async () => {
+                const d = await run(() => api.reopen(draft.id));
+                if (d) onChanged(d);
+              }}
+            >
+              Post again
+            </button>
+          )}
+        </div>
+      )}
+      {draft.status === "failed" && (
+        <p className={`mt-2 text-sm ${muted}`} title={draft.error_message ?? undefined}>
+          Didn't post
+        </p>
+      )}
+      {error && <p className="mt-2 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+
+      {confirming && (
+        <Modal
+          title="Post this to X?"
+          onClose={() => setConfirming(null)}
+          actions={
+            <>
+              <button type="button" className={btn} onClick={() => setConfirming(null)}>
+                Back to editing
+              </button>
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={!online}
+                title={offlineActionHint(online)}
+                autoFocus
+                onClick={confirmPublish}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void confirmPublish();
+                }}
+              >
+                Post
+              </button>
+            </>
+          }
+        >
+          <blockquote className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm whitespace-pre-wrap dark:border-zinc-800 dark:bg-zinc-900">{confirming.edited_text}</blockquote>
+          {confirming.media_paths.length > 0 && (
+            <p className={`mt-2 text-xs ${muted}`}>
+              With {confirming.media_paths.length} {confirming.media_paths.length === 1 ? "attachment" : "attachments"}
+            </p>
+          )}
+          {warnings.map((w) => (
+            <p key={w} className="mt-2 text-sm text-amber-600 dark:text-amber-400">
+              {w}
+            </p>
+          ))}
+        </Modal>
+      )}
+    </article>
+  );
+}

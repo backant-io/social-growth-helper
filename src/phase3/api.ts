@@ -220,6 +220,10 @@ export const p3 = {
     if (!item) throw new Error("that post is no longer in the queue");
     return mockDraft(item);
   },
+  /** Browser preview only: a reply draft for a post that is not in the Scout queue (First hour). */
+  previewDraft(item: QueueItem): DraftView {
+    return { ...mockDraft(item), evaluation_id: null, actions: ["reply"] };
+  },
   async draftGet(draftId: string): Promise<DraftView> {
     if (inTauri()) return call("draft_get", { draftId });
     return { ...mem.drafts.get(draftId)! };

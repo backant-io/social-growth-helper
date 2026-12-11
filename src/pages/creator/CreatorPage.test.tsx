@@ -1,0 +1,85 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { FirstHourPost } from "../../lib/growth";
+import type { OgcDraft } from "../../lib/types";
+import { templateStat, untouched } from "./ComposeView";
+import { CreatorPage, GROWTH_VIEWS, liveStripPost } from "./CreatorPage";
+import { DraftRow, outcomeLine } from "./DraftRow";
+import { viralSignal } from "./ViralPostsView";
+
+const draft = (over: Partial<OgcDraft> = {}): OgcDraft => ({
+  id: "d1",
+  viral_format_id: null,
+  batch_id: "b",
+  topic_seed: "",
+  initial_text: "hello",
+  edited_text: "hello",
+  edit_distance: 0,
+  media_paths: [],
+  model_used: "m",
+  status: "variant",
+  similarity: null,
+  published_url: null,
+  error_message: null,
+  user_approved_at: null,
+  published_at: null,
+  created_at: "",
+  ...over,
+});
+
+describe("Creator shell", () => {
+  it("has two tabs and the agreed Growth hacking order with Research in the middle", () => {
+    const html = renderToStaticMarkup(<CreatorPage locked={false} />);
+    expect(html).toContain(">Compose<");
+    expect(html).toContain(">Growth hacking<");
+    expect(GROWTH_VIEWS.map((v) => v.label)).toEqual(["First hour", "Viral posts", "Research", "Profiles", "What worked"]);
+  });
+
+  it("shows the live strip only for a hot post with replies waiting", () => {
+    const p = (phase: FirstHourPost["phase"], waiting: number) => ({ post: { id: `${phase}${waiting}` }, phase, waiting, replies: [] }) as unknown as FirstHourPost;
+    expect(liveStripPost([p("cooling", 4), p("hot", 0)])).toBeNull();
+    expect(liveStripPost([p("hot", 1), p("hot", 3)])?.waiting).toBe(3);
+  });
+});
+
+describe("Compose", () => {
+  it("clears only untouched variants on a new batch", () => {
+    expect(untouched(draft())).toBe(true);
+    expect(untouched(draft({ edit_distance: 4 }))).toBe(false);
+    expect(untouched(draft({ status: "draft" }))).toBe(false);
+  });
+
+  it("labels template results honestly", () => {
+    expect(templateStat({ personal_win_rate: 0.42, observed_win_rate: 0.9, observation_count: 3 })).toBe("42% worked · 3x");
+    expect(templateStat({ personal_win_rate: null, observed_win_rate: 0.38, observation_count: 2 })).toBe("38% from viral posts · 2x");
+    expect(templateStat({ personal_win_rate: null, observed_win_rate: null, observation_count: 1 })).toBe("New · 1x");
+  });
+});
+
+describe("Draft row", () => {
+  it("uses calm publish outcomes with at most one action", () => {
+    expect(outcomeLine(draft({ status: "unconfirmed" }))).toEqual({ text: "Not confirmed yet", detail: "Check your X profile to see if it went out.", action: "again" });
+    expect(outcomeLine(draft({ status: "failed", error_message: "The Post button was clicked but X did not confirm." }))).toEqual({ text: "Didn't post", action: "retry" });
+    expect(outcomeLine(draft({ status: "publishing" }))).toEqual({ text: "Checking…" });
+    expect(outcomeLine(draft())).toBeNull();
+  });
+
+  it("no longer needs the visible X window to post", () => {
+    const html = renderToStaticMarkup(<DraftRow draft={draft()} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} />);
+    expect(html).not.toContain("Open the X window");
+    expect(html).toContain(">Post<");
+    expect(html).toContain("+ Media");
+  });
+
+  it("offers Watch replies once posted", () => {
+    const html = renderToStaticMarkup(<DraftRow draft={draft({ status: "published", published_url: "https://x.com/me/status/1" })} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} onWatchReplies={() => undefined} />);
+    expect(html).toContain("Posted");
+    expect(html).toContain("Watch replies →");
+  });
+});
+
+describe("Viral posts", () => {
+  it("puts why a post went viral on one signal line", () => {
+    expect(viralSignal({ metrics: { likes: 100, reposts: 0, replies: 0, bookmarks: 23, views: 45_000 }, author_followers: 1000, virality_score: 74 })).toBe("Virality 74 · 45x reach · 0.3% engagement · 23% saves");
+  });
+});

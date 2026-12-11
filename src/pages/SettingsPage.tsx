@@ -31,6 +31,7 @@ import { DataPanel } from "../learning/DataPanel";
 import { PreferencesPanel } from "../onboarding/PreferencesStep";
 import { Checklist } from "../phase3/Checklist";
 import { PublishSettings } from "../phase3/PublishSettings";
+import { CreatorSettingsPanel, FirstHourNotifications } from "./creator/CreatorSettingsPanel";
 
 interface Props {
   rules: RulesStatus | null;
@@ -673,6 +674,7 @@ export function SettingsPage({
       {tab === "general" && (
         <div className="space-y-8">
           <PreferencesPanel />
+          <FirstHourNotifications />
           <BrowserPanel rulesAcknowledged={rules?.acknowledged ?? false} />
         </div>
       )}
@@ -690,6 +692,9 @@ export function SettingsPage({
         <div className="space-y-8">
           <UsagePanel />
           <PublishSettings />
+          <Disclosure summary="Creator & Virality">
+            <CreatorSettingsPanel />
+          </Disclosure>
           <PromptsPanel />
           <LayoutPanel />
           <SecurityPanel />

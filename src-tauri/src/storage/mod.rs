@@ -88,6 +88,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "growth_research",
         sql: include_str!("migrations/0015_growth_research.sql"),
     },
+    Migration {
+        version: 16,
+        name: "growth_hacking",
+        sql: include_str!("migrations/0016_growth_hacking.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;
@@ -240,6 +245,7 @@ mod tests {
             "profile_preferences", "app_acknowledgements", "scout_sessions", "dashboard_layouts",
             "dashboard_widgets", "app_settings", "learning_runs", "learning_changelog",
             "format_candidates", "creator_watchlist", "reply_formats", "analytics_period_snapshots",
+            "own_watched_posts", "first_hour_replies", "profile_suggestions", "profile_insights", "profile_read_log",
         ] {
             let n: i64 = conn
                 .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1", [t], |r| r.get(0))

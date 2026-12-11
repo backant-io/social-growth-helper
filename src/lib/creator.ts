@@ -51,7 +51,7 @@ export function similarityNote(score: number | null, threshold: number): { tone:
   if (score === null) return { tone: "none", text: "No source to compare against." };
   const pct = Math.round(score * 100);
   return score >= threshold
-    ? { tone: "warn", text: `${pct}% overlap with the viral post it follows. Rewrite it in your own words before posting.` }
+    ? { tone: "warn", text: `${pct}% overlap with the source post. Rewrite in your own words.` }
     : { tone: "ok", text: `${pct}% overlap with the source post. Original enough.` };
 }
 

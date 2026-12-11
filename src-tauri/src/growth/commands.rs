@@ -1,0 +1,189 @@
+//! Tauri commands for Creator > Growth hacking. Opening a view reads SQLite only; browser reads and the Follow
+//! action happen on explicit clicks (or in the paced background worker).
+
+use super::{first_hour, get_settings, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
+use crate::drafts::repo::{self as drepo, DraftView};
+use crate::error::{AppError, AppResult};
+use crate::phase3::Phase3;
+use crate::publish::commands::engage_action;
+use crate::state::AppState;
+use crate::storage::repo::{get_preferences, save_preferences};
+use serde::Serialize;
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+pub fn growth_get_settings(state: State<'_, AppState>) -> GrowthSettings {
+    get_settings(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn growth_save_settings(state: State<'_, AppState>, settings: GrowthSettings) -> AppResult<GrowthSettings> {
+    save_settings(&state.db.lock().unwrap(), &settings)
+}
+
+// --- First hour ---
+
+#[tauri::command]
+pub fn growth_first_hour_list(state: State<'_, AppState>) -> AppResult<Vec<first_hour::FirstHourPost>> {
+    first_hour::list(&state.db.lock().unwrap(), &state.profile_id, now_unix())
+}
+
+/// The view is open: read whatever is due on the attended cadence (hot posts about every minute).
+#[tauri::command]
+pub async fn growth_first_hour_check(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<Vec<first_hour::FirstHourPost>> {
+    let due = {
+        let db = state.db.lock().unwrap();
+        first_hour::due(&db, &state.profile_id, now_unix(), true)?
+    };
+    if !due.is_empty() && !worker::should_yield(&p3) {
+        worker::check_posts(&app, &due).await;
+    }
+    first_hour::list(&state.db.lock().unwrap(), &state.profile_id, now_unix())
+}
+
+#[tauri::command]
+pub fn growth_first_hour_watch_link(state: State<'_, AppState>, url: String) -> AppResult<first_hour::WatchedPost> {
+    first_hour::watch_link(&state.db.lock().unwrap(), &state.profile_id, &url)
+}
+
+#[tauri::command]
+pub fn growth_first_hour_unwatch(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    first_hour::unwatch(&state.db.lock().unwrap(), &state.profile_id, &id)
+}
+
+#[tauri::command]
+pub fn growth_first_hour_open_draft(state: State<'_, AppState>, observed_id: String) -> AppResult<DraftView> {
+    let db = state.db.lock().unwrap();
+    let id = first_hour::open_draft(&db, &state.profile_id, &observed_id)?;
+    drepo::get_view(&db, &id)
+}
+
+#[tauri::command]
+pub fn growth_first_hour_skip(state: State<'_, AppState>, observed_id: String, skipped: bool) -> AppResult<()> {
+    first_hour::skip(&state.db.lock().unwrap(), &state.profile_id, &observed_id, skipped)
+}
+
+// --- Profiles ---
+
+#[tauri::command]
+pub fn growth_profiles(state: State<'_, AppState>) -> AppResult<profiles::ProfilesView> {
+    let db = state.db.lock().unwrap();
+    let s = get_settings(&db);
+    profiles::view(&db, &state.profile_id, &s, now_unix())
+}
+
+#[tauri::command]
+pub fn growth_add_niche(state: State<'_, AppState>, topic: String) -> AppResult<Vec<String>> {
+    let db = state.db.lock().unwrap();
+    let mut prefs = get_preferences(&db, &state.profile_id)?.unwrap_or_default();
+    let t = topic.trim().to_string();
+    if t.is_empty() {
+        return Err(AppError::Validation("type a niche first".into()));
+    }
+    if !prefs.niche_topics.iter().any(|n| n.eq_ignore_ascii_case(&t)) {
+        prefs.niche_topics.push(t);
+    }
+    Ok(save_preferences(&db, &state.profile_id, prefs)?.niche_topics)
+}
+
+#[tauri::command]
+pub fn growth_profile_watch(state: State<'_, AppState>, handle: String) -> AppResult<crate::formats::repo::WatchEntry> {
+    let db = state.db.lock().unwrap();
+    let s = get_settings(&db);
+    profiles::watch(&db, &state.profile_id, &handle, &s)
+}
+
+#[tauri::command]
+pub fn growth_profile_unwatch(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    crate::formats::repo::remove_watch(&state.db.lock().unwrap(), &state.profile_id, &id)
+}
+
+#[tauri::command]
+pub fn growth_profile_dismiss(state: State<'_, AppState>, handle: String) -> AppResult<()> {
+    profiles::remember(&state.db.lock().unwrap(), &state.profile_id, &handle, "dismissed")
+}
+
+#[derive(Serialize)]
+pub struct FollowResult {
+    pub ok: bool,
+    pub message: Option<String>,
+}
+
+/// One click, one account. Off by default; capped and spaced even when general pacing is off. `undo` unfollows.
+#[tauri::command]
+pub async fn growth_profile_follow(state: State<'_, AppState>, p3: State<'_, Phase3>, handle: String, undo: bool) -> AppResult<FollowResult> {
+    let now = now_unix();
+    let observed = {
+        let db = state.db.lock().unwrap();
+        let s = get_settings(&db);
+        if !undo {
+            if let Err(msg) = profiles::follow_allowed(&db, &s, now) {
+                return Ok(FollowResult { ok: false, message: Some(msg) });
+            }
+        }
+        profiles::post_for_follow(&db, &state.profile_id, &handle)?
+    };
+    let r = engage_action(state.clone(), p3, observed, "follow".into(), undo).await?;
+    if r.ok {
+        let db = state.db.lock().unwrap();
+        if undo {
+            profiles::remember(&db, &state.profile_id, &handle, "unfollowed")?;
+        } else {
+            profiles::record_follow(&db, now)?;
+            profiles::remember(&db, &state.profile_id, &handle, "followed")?;
+            let _ = profiles::watch(&db, &state.profile_id, &handle, &get_settings(&db));
+        }
+        return Ok(FollowResult { ok: true, message: None });
+    }
+    Ok(FollowResult { ok: false, message: Some(if undo { "Couldn't unfollow right now.".into() } else { "Couldn't follow right now.".into() }) })
+}
+
+/// The stored analysis for one account (no browser).
+#[tauri::command]
+pub fn growth_profile_analysis(state: State<'_, AppState>, handle: String) -> AppResult<profiles::Analysis> {
+    let db = state.db.lock().unwrap();
+    Ok(profiles::insight(&db, &state.profile_id, &handle)?.map(|i| profiles::analyze(&i)).unwrap_or_else(|| profiles::empty_analysis(&handle)))
+}
+
+#[derive(Serialize)]
+pub struct ReadResult {
+    pub analysis: Option<profiles::Analysis>,
+    pub message: Option<String>,
+}
+
+/// `Learn from` / `Refresh`: one clicked profile read inside the attended limits.
+#[tauri::command]
+pub async fn growth_profile_read(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, handle: String) -> AppResult<ReadResult> {
+    let handle = crate::phase3::clean_handles(std::slice::from_ref(&handle)).into_iter().next().ok_or_else(|| AppError::Validation("that is not an X handle".into()))?;
+    {
+        let db = state.db.lock().unwrap();
+        crate::onboarding::require_acknowledged(&db)?;
+        if let Err(msg) = profiles::attended_read_allowed(&db, &state.profile_id, now_unix())? {
+            return Ok(ReadResult { analysis: None, message: Some(msg) });
+        }
+    }
+    if worker::should_yield(&p3) {
+        return Ok(ReadResult { analysis: None, message: Some("Try again when Scout or publishing is done.".into()) });
+    }
+    match worker::read_and_store(&app, &handle, true).await {
+        Ok(i) => Ok(ReadResult { analysis: Some(profiles::analyze(&i)), message: None }),
+        Err(_) => Ok(ReadResult { analysis: None, message: Some("Couldn't reach X right now.".into()) }),
+    }
+}
+
+#[tauri::command]
+pub fn growth_profile_post_candidate(state: State<'_, AppState>, handle: String, post_id: String) -> AppResult<String> {
+    profiles::candidate_for_post(&state.db.lock().unwrap(), &state.profile_id, &handle, &post_id)
+}
+
+// --- What worked ---
+
+#[tauri::command]
+pub fn growth_what_worked(state: State<'_, AppState>) -> AppResult<what_worked::WhatWorked> {
+    what_worked::view(&state.db.lock().unwrap(), &state.profile_id)
+}
+
+#[tauri::command]
+pub fn growth_own_post_candidate(state: State<'_, AppState>, post_id: String) -> AppResult<String> {
+    what_worked::own_candidate(&state.db.lock().unwrap(), &state.profile_id, &post_id)
+}

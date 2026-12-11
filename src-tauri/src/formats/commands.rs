@@ -142,6 +142,11 @@ pub fn formats_watchlist(state: State<'_, AppState>) -> AppResult<Vec<WatchEntry
 #[tauri::command]
 pub fn formats_watch_add(state: State<'_, AppState>, handle: String, followers: Option<u64>) -> AppResult<WatchEntry> {
     let db = state.db.lock().unwrap();
+    let cap = crate::growth::get_settings(&db).watchlist_cap as i64;
+    let count: i64 = db.query_row("SELECT count(*) FROM creator_watchlist WHERE profile_id = ?1", [&state.profile_id], |r| r.get(0))?;
+    if count >= cap {
+        return Err(crate::error::AppError::Validation(format!("You're watching {cap} profiles. Remove one first.")));
+    }
     repo::add_watch(&db, &state.profile_id, &handle, followers)
 }
 
@@ -172,8 +177,9 @@ pub async fn formats_watch_scan(state: State<'_, AppState>, id: String) -> AppRe
             .ok_or_else(|| AppError::Validation("creator not found on the watchlist".into()))?;
         (entry, repo::get_thresholds(&db)?)
     };
+    crate::commands::ensure_publish_browser_ready(&state).await?;
     let _job = state.jobs.register("Scanning a watched creator");
-    let scan_res = scan::scan_profile_with_followers(&state.browser, &entry.handle).await?;
+    let scan_res = scan::scan_profile_with_followers(&state.publish_browser, &entry.handle).await?;
     let followers = scan_res.followers.or(entry.followers);
 
     let db = state.db.lock().unwrap();

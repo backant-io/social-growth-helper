@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod layout;
 pub mod creator;
 pub mod formats;
+pub mod growth;
 pub mod lifecycle;
 pub mod llm;
 pub mod logging;
@@ -87,6 +88,7 @@ pub fn run() {
             app.manage(p3);
             publish::commands::spawn_worker(app.handle());
             analytics::worker::spawn(app.handle());
+            growth::worker::spawn(app.handle());
             if let Err(e) = tray::install(app.handle()) {
                 log::warn!("tray unavailable: {e}");
             }
@@ -286,6 +288,25 @@ pub fn run() {
             creator::commands::creator_discard,
             creator::commands::creator_reopen,
             creator::commands::creator_publish,
+            growth::commands::growth_get_settings,
+            growth::commands::growth_save_settings,
+            growth::commands::growth_first_hour_list,
+            growth::commands::growth_first_hour_check,
+            growth::commands::growth_first_hour_watch_link,
+            growth::commands::growth_first_hour_unwatch,
+            growth::commands::growth_first_hour_open_draft,
+            growth::commands::growth_first_hour_skip,
+            growth::commands::growth_profiles,
+            growth::commands::growth_add_niche,
+            growth::commands::growth_profile_watch,
+            growth::commands::growth_profile_unwatch,
+            growth::commands::growth_profile_dismiss,
+            growth::commands::growth_profile_follow,
+            growth::commands::growth_profile_analysis,
+            growth::commands::growth_profile_read,
+            growth::commands::growth_profile_post_candidate,
+            growth::commands::growth_what_worked,
+            growth::commands::growth_own_post_candidate,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Social Growth Helper");

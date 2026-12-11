@@ -48,6 +48,7 @@ const MAX_TRACKED_NOTIFICATIONS: usize = 64;
 pub fn notification_section(kind: &str) -> &'static str {
     match kind {
         "scout_done" => "scout",
+        "first_hour" => "creator",
         _ => "activity",
     }
 }
@@ -126,6 +127,8 @@ pub fn should_notify(s: &NotificationSettings, kind: &str) -> bool {
             "publish_done" => s.publish_done,
             "publish_failed" => s.publish_failed,
             "attention" => s.attention,
+            // Off unless the user turned on First hour notifications in Growth settings.
+            "first_hour" => true,
             _ => false,
         }
 }
@@ -278,7 +281,18 @@ pub fn retention_set(state: State<'_, AppState>, days: u64) -> AppResult<u64> {
     Ok(days)
 }
 
+/// Scout's watchlist plus the accounts watched in Creator > Growth hacking > Profiles (one shared list).
 pub fn get_watchlist(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut all: Vec<String> = get_setting(conn, WATCHLIST_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    if let Ok(mut st) = conn.prepare("SELECT handle FROM creator_watchlist ORDER BY added_at") {
+        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+            all.extend(rows.flatten());
+        }
+    }
+    clean_handles(&all)
+}
+
+fn scout_only_watchlist(conn: &rusqlite::Connection) -> Vec<String> {
     get_setting(conn, WATCHLIST_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
@@ -298,7 +312,7 @@ pub fn clean_handles(raw: &[String]) -> Vec<String> {
 
 #[tauri::command]
 pub fn watchlist_get(state: State<'_, AppState>) -> Vec<String> {
-    get_watchlist(&state.db.lock().unwrap())
+    scout_only_watchlist(&state.db.lock().unwrap())
 }
 
 #[tauri::command]
