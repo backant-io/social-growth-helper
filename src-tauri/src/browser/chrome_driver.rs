@@ -26,6 +26,9 @@ struct Live {
     target_id: String,
     page_session: String,
     profile_dir: std::path::PathBuf,
+    /// Headless only: `Emulation.setUserAgentOverride` params. The override is per CDP session, so every tab
+    /// this browser opens must apply it before its first request.
+    ua_override: Option<Value>,
 }
 
 #[derive(Default)]
@@ -228,23 +231,19 @@ impl BrowserDriver for ChromeCdpDriver {
                 .as_str()
                 .ok_or_else(|| BrowserError::Other("attachToTarget returned no sessionId".into()))?
                 .to_string();
+            let mut ua_override = None;
             if cfg.invisible {
-                if let Ok(v) = session.send("Browser.getVersion", json!({}), None).await {
-                    if let Some(ua) = v["userAgent"].as_str() {
-                        let clean_ua = ua.replace("HeadlessChrome/", "Chrome/");
-                        if clean_ua != ua {
-                            let _ = session
-                                .send(
-                                    "Emulation.setUserAgentOverride",
-                                    json!({ "userAgent": clean_ua }),
-                                    Some(&page_session),
-                                )
-                                .await;
-                        }
-                    }
+                let v = session.send("Browser.getVersion", json!({}), None).await?;
+                ua_override = v["userAgent"].as_str().and_then(headless_user_agent_override);
+                if let Some(over) = &ua_override {
+                    session.send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session)).await?;
+                }
+                let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
+                if let Some(err) = nav["errorText"].as_str() {
+                    return Err(BrowserError::Other(format!("navigation failed: {err}")));
                 }
             }
-            Ok(Live { session, target_id, page_session, profile_dir: cfg.profile_dir.clone() })
+            Ok(Live { session, target_id, page_session, profile_dir: cfg.profile_dir.clone(), ua_override })
         }
         .await;
 
@@ -484,7 +483,7 @@ impl BrowserDriver for ChromeCdpDriver {
             .ok_or_else(|| BrowserError::Other("Target.createTarget returned no targetId".into()))?
             .to_string();
 
-        let outcome = self.run_analytics_tab(&l.session, &tab_target_id, req).await;
+        let outcome = self.run_analytics_tab(&l.session, &tab_target_id, l.ua_override.as_ref(), req).await;
         let _ = l.session.send("Target.closeTarget", json!({ "targetId": tab_target_id }), None).await;
         outcome
     }
@@ -528,6 +527,7 @@ impl ChromeCdpDriver {
         &self,
         session: &CleanCdpSession,
         tab_target_id: &str,
+        ua_override: Option<&Value>,
         req: AnalyticsPageRequest,
     ) -> Result<AnalyticsPageCapture, BrowserError> {
         let attached = session
@@ -537,6 +537,9 @@ impl ChromeCdpDriver {
             .as_str()
             .ok_or_else(|| BrowserError::Other("attachToTarget on analytics tab returned no sessionId".into()))?
             .to_string();
+        if let Some(over) = ua_override {
+            session.send("Emulation.setUserAgentOverride", over.clone(), Some(&sid)).await?;
+        }
 
         let mut events_rx = session.subscribe_events();
         let filters: Vec<String> = req.network_url_filters.iter().map(|f| f.to_lowercase()).collect();
@@ -711,10 +714,57 @@ fn collect_network_event(ev: &Value, sid: &str, filters: &[String], out: &mut Ve
     }
 }
 
+/// `Emulation.setUserAgentOverride` params that make headless Chrome look like the same desktop Chrome in both
+/// the `User-Agent` header and the client hints; `None` when the user agent is already clean.
+fn headless_user_agent_override(ua: &str) -> Option<Value> {
+    if !ua.contains("HeadlessChrome/") {
+        return None;
+    }
+    let clean = ua.replace("HeadlessChrome/", "Chrome/");
+    let full = clean.split("Chrome/").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
+    let major = full.split('.').next().unwrap_or("").to_string();
+    let (platform, platform_version, architecture) = if cfg!(target_os = "macos") {
+        ("macOS", "15.0.0", if cfg!(target_arch = "aarch64") { "arm" } else { "x86" })
+    } else if cfg!(target_os = "windows") {
+        ("Windows", "10.0.0", "x86")
+    } else {
+        ("Linux", "", "x86")
+    };
+    Some(json!({
+        "userAgent": clean,
+        "userAgentMetadata": {
+            "brands": [
+                { "brand": "Chromium", "version": major },
+                { "brand": "Google Chrome", "version": major },
+                { "brand": "Not_A Brand", "version": "24" },
+            ],
+            "fullVersion": full,
+            "platform": platform,
+            "platformVersion": platform_version,
+            "architecture": architecture,
+            "model": "",
+            "mobile": false,
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::cdp::test_server;
     use super::*;
+
+    #[test]
+    fn headless_user_agent_is_replaced_in_header_and_client_hints() {
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.59 Safari/537.36";
+        let over = headless_user_agent_override(ua).unwrap();
+        let clean = over["userAgent"].as_str().unwrap();
+        assert!(!clean.contains("Headless") && clean.contains("Chrome/159.0.8154.59"));
+        assert_eq!(over["userAgentMetadata"]["fullVersion"], "159.0.8154.59");
+        let brands = over["userAgentMetadata"]["brands"].as_array().unwrap();
+        assert!(brands.iter().all(|b| !b["brand"].as_str().unwrap().contains("Headless")));
+        assert!(brands.iter().any(|b| b["brand"] == "Google Chrome" && b["version"] == "159"));
+        assert!(headless_user_agent_override(clean).is_none());
+    }
 
     /// Builds a driver already attached to a fake CDP endpoint, as `launch` would leave it.
     async fn attached_driver(
@@ -728,6 +778,7 @@ mod tests {
             target_id: "T1".into(),
             page_session: "S1".into(),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
+            ua_override: None,
         });
         (driver, fake.received)
     }
@@ -930,6 +981,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn headless_background_tab_gets_the_clean_user_agent_before_it_navigates() {
+        let (mut d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
+            "Target.createTarget" => json!({ "result": { "targetId": "TAB_R" } }),
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_R" } }),
+            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_R" } } } }),
+            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 5 } }),
+            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "complete" } } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+        let over = headless_user_agent_override("Mozilla/5.0 HeadlessChrome/159.0.8154.59 Safari/537.36").unwrap();
+        d.live.as_mut().unwrap().ua_override = Some(over.clone());
+
+        d.capture_analytics_page(AnalyticsPageRequest { url: "https://x.com/a/status/1".into(), dom_script: "[]".into(), ..Default::default() })
+            .await
+            .unwrap();
+
+        let sent = rec.lock().unwrap().clone();
+        let pos = |m: &str| sent.iter().position(|r| r["method"] == m && r["sessionId"] == "S_R").unwrap();
+        assert!(pos("Emulation.setUserAgentOverride") < pos("Page.navigate"), "the first request of the tab carries the clean user agent");
+        assert_eq!(sent[pos("Emulation.setUserAgentOverride")]["params"], over);
+    }
+
+    #[tokio::test]
+    async fn visible_browser_tabs_keep_chrome_s_own_user_agent() {
+        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
+            "Target.createTarget" => json!({ "result": { "targetId": "TAB_R" } }),
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_R" } }),
+            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_R" } } } }),
+            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 5 } }),
+            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "complete" } } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+        d.capture_analytics_page(AnalyticsPageRequest { url: "https://x.com/a/status/1".into(), dom_script: "[]".into(), ..Default::default() })
+            .await
+            .unwrap();
+        assert!(!methods(&rec).iter().any(|m| m == "Emulation.setUserAgentOverride"));
+    }
+
+    #[tokio::test]
     async fn analytics_capture_clicks_range_locator_when_not_already_selected() {
         let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
             "Target.createTarget" => json!({ "result": { "targetId": "TAB_ANL" } }),
@@ -992,6 +1084,7 @@ mod tests {
             target_id: "T1".into(),
             page_session: "S1".into(),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
+            ua_override: None,
         });
 
         d.wheel_scroll_with_timeout(640.0, 500.0, 850.0, Duration::from_millis(60)).await.unwrap();
