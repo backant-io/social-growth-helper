@@ -21,6 +21,7 @@ pub mod onboarding;
 pub mod phase3;
 pub mod publish;
 pub mod replyvoice;
+pub mod research;
 pub mod scout;
 pub mod secrets;
 pub mod selectors;
@@ -247,6 +248,9 @@ pub fn run() {
             replyvoice::commands::reply_format_set_enabled,
             replyvoice::commands::reply_format_delete,
             replyvoice::commands::reply_formats_fetch,
+            research::commands::research_last,
+            research::commands::research_run,
+            research::commands::research_add_meta,
             publish::commands::publish_draft,
             publish::commands::engage_action,
             publish::commands::get_action_state,

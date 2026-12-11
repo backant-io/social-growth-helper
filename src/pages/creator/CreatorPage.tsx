@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
-import { btn, btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted, Notice, Page, PageHeader } from "../../components/ui";
+import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, LoadingBlock, muted, Notice, Page, PageHeader } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { api, inTauri } from "../../lib/api";
 import { candidateInsights, percent, xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { CreatorSettings, FormatCandidate, FormatRecord, OgcDraft } from "../../lib/types";
 import { DraftCard } from "./DraftCard";
+import { ResearchView } from "./ResearchView";
 import { SourcesPanel } from "./SourcesPanel";
 
 const VISIBLE_POSTS = 4;
@@ -328,6 +329,10 @@ export function CreatorPage({ locked, onGoToSettings }: { locked: boolean; onGoT
           )}
         </section>
       )}
+
+      <Disclosure summary="Research">
+        <ResearchView locked={locked} onGoToSettings={onGoToSettings} />
+      </Disclosure>
 
       <details open={sourcesOpen} onToggle={(e) => setSourcesOpen((e.target as HTMLDetailsElement).open)} className="group border-t border-zinc-200 pt-4 dark:border-zinc-800">
         <summary className="eyebrow flex cursor-pointer list-none items-center justify-between hover:text-zinc-950 dark:hover:text-zinc-50">
