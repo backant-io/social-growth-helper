@@ -111,6 +111,9 @@ pub struct FeedRead {
     pub me: Option<String>,
     #[serde(default)]
     pub posts: Vec<ScrapedPost>,
+    /// X rendered its "No results" state (search pages).
+    #[serde(default)]
+    pub empty: bool,
 }
 
 /// Splits "1,2 Mio." style suffixes off a number token. Returns the multiplier and how many words it used.

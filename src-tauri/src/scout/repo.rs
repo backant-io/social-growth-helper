@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_THRESHOLD: f64 = 72.0;
 pub const QUEUE_TTL_SECS: i64 = 24 * 3600;
-pub const FEED_SOURCES: &[&str] = &["for_you", "following", "watchlist", "both", "all"];
+pub const FEED_SOURCES: &[&str] = &["for_you", "following", "watchlist", "both", "all", "keywords"];
 pub const DISMISS_REASONS: &[&str] = &["off_topic", "low_quality", "not_my_voice", "already_replied", "too_late", "other"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,13 +18,35 @@ pub struct SessionParams {
     pub max_posts: i64,
     pub stop_after_queued: Option<i64>,
     pub threshold: f64,
+    /// Search terms for a `keywords` session. Seeded from the niche topics and editable for one session only;
+    /// they never change `profile_preferences`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
 }
 
 impl SessionParams {
+    /// Cleans the keyword list; sources other than `keywords` carry none.
+    pub fn normalized(mut self) -> Self {
+        self.keywords = if self.feed_source == "keywords" { super::search::normalize_keywords(&self.keywords) } else { vec![] };
+        self
+    }
+
     /// Manual duration and post amount are required, with sane bounds (SCT-01, SCT-22).
     pub fn validate(&self) -> AppResult<()> {
+        use super::search::{MAX_KEYWORDS, MAX_KEYWORD_CHARS};
         if !FEED_SOURCES.contains(&self.feed_source.as_str()) {
-            return Err(AppError::Validation("feed source must be For You, Following, Watchlist, both (For You + Watchlist) or all".into()));
+            return Err(AppError::Validation("feed source must be For You, Following, Keywords, Watchlist, both (For You + Watchlist) or all".into()));
+        }
+        if self.feed_source == "keywords" {
+            if self.keywords.iter().all(|k| k.trim().is_empty()) {
+                return Err(AppError::Validation("Add at least one keyword to search.".into()));
+            }
+            if self.keywords.len() > MAX_KEYWORDS {
+                return Err(AppError::Validation(format!("Use at most {MAX_KEYWORDS} keywords per session.")));
+            }
+            if self.keywords.iter().any(|k| k.chars().count() > MAX_KEYWORD_CHARS) {
+                return Err(AppError::Validation(format!("Keep each keyword under {MAX_KEYWORD_CHARS} characters.")));
+            }
         }
         if !(30..=4 * 3600).contains(&self.max_duration_sec) {
             return Err(AppError::Validation("duration must be between 30 seconds and 4 hours".into()));
@@ -402,7 +424,31 @@ mod tests {
     use crate::drafts::repo::testutil::*;
 
     fn params_ok() -> SessionParams {
-        SessionParams { feed_source: "for_you".into(), max_duration_sec: 600, max_posts: 50, stop_after_queued: None, threshold: 72.0 }
+        SessionParams { feed_source: "for_you".into(), max_duration_sec: 600, max_posts: 50, stop_after_queued: None, threshold: 72.0, keywords: vec![] }
+    }
+
+    #[test]
+    fn keyword_sessions_need_clean_keywords_and_other_sources_drop_them() {
+        let kw = |list: &[&str]| SessionParams { feed_source: "keywords".into(), keywords: list.iter().map(|s| s.to_string()).collect(), ..params_ok() }.normalized();
+        assert!(kw(&[]).validate().is_err());
+        assert!(kw(&["  ", ""]).validate().is_err());
+        assert!(kw(&["rust", "Rust ", "tauri"]).validate().is_ok());
+        assert_eq!(kw(&["rust", "Rust ", "tauri"]).keywords, vec!["rust".to_string(), "tauri".to_string()]);
+        assert!(kw(&[&"x".repeat(81)]).validate().is_err());
+        let many: Vec<String> = (0..21).map(|i| format!("k{i}")).collect();
+        assert!(kw(&many.iter().map(String::as_str).collect::<Vec<_>>()).validate().is_err());
+        let fy = SessionParams { keywords: vec!["rust".into()], ..params_ok() }.normalized();
+        assert!(fy.keywords.is_empty());
+    }
+
+    #[test]
+    fn stored_params_without_keywords_still_load() {
+        let (conn, _) = db();
+        set_setting(&conn, "scout_last_params", r#"{"feed_source":"for_you","max_duration_sec":600,"max_posts":50,"stop_after_queued":20,"threshold":72.0}"#).unwrap();
+        assert!(last_params(&conn).unwrap().expect("old shape").keywords.is_empty());
+        let p = SessionParams { feed_source: "keywords".into(), keywords: vec!["rust".into()], ..params_ok() };
+        save_last_params(&conn, &p).unwrap();
+        assert_eq!(last_params(&conn).unwrap().unwrap().keywords, vec!["rust".to_string()]);
     }
 
     #[test]
@@ -430,7 +476,7 @@ mod tests {
     fn last_used_budget_is_remembered() {
         let (conn, _) = db();
         assert!(last_params(&conn).unwrap().is_none());
-        let p = SessionParams { feed_source: "both".into(), max_duration_sec: 900, max_posts: 200, stop_after_queued: Some(5), threshold: 65.0 };
+        let p = SessionParams { feed_source: "both".into(), max_duration_sec: 900, max_posts: 200, stop_after_queued: Some(5), threshold: 65.0, keywords: vec![] };
         save_last_params(&conn, &p).unwrap();
         let got = last_params(&conn).unwrap().expect("stored");
         assert_eq!((got.feed_source.as_str(), got.max_duration_sec, got.max_posts, got.stop_after_queued), ("both", 900, 200, Some(5)));

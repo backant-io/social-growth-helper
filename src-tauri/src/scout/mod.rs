@@ -8,4 +8,5 @@ pub mod outlier;
 pub mod recover;
 pub mod repo;
 pub mod score;
+pub mod search;
 pub mod session;

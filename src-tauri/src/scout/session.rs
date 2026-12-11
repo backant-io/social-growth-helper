@@ -4,6 +4,7 @@ use super::filter::{classify, FilterConfig, FilterCounts, DEFAULT_MAX_AGE_SECS};
 use super::model::{parse_metrics_label, parse_rfc3339_unix, velocity, FeedRead, Metrics, ScrapedPost};
 use super::outlier::{evaluate_outlier, OutlierSignals};
 use super::repo::{self, SessionParams};
+use super::search::{self, Lane};
 use super::score::{apply_outlier_and_preferences, build_scoring_prompt, calibration_note, heuristic_score, parse_scores, rubric_with_preferences, Candidate, Score, BATCH_SIZE};
 use crate::drafts::edit::DEFAULT_MAX_CHARS;
 use crate::drafts::generate::{self as draft_gen, GenRequest, Instruction};
@@ -126,6 +127,16 @@ pub struct SessionSummary {
     /// Over-performing posts newly stored as viral-format candidates during this session (OGC-06).
     #[serde(default)]
     pub format_candidates: i64,
+    /// Per-keyword results of a keyword session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<KeywordStat>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct KeywordStat {
+    pub keyword: String,
+    pub read: i64,
+    pub queued: i64,
 }
 
 /// Feeds every organic post the scout reads into continuous viral detection (OGC-06). It runs before the scout's
@@ -501,16 +512,25 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         crate::formats::repo::get_thresholds(&db).unwrap_or_default()
     };
 
+    let search_mode = params.feed_source == "keywords";
     let (prefs, rubric, rubric_version) = {
         let db = env.db.lock().unwrap();
-        let prefs = get_preferences(&db, env.profile_id).ok().flatten().unwrap_or_default();
+        let mut prefs = get_preferences(&db, env.profile_id).ok().flatten().unwrap_or_default();
+        if search_mode {
+            // Session keywords are the niche for this run, so an added topic is not scored as off-niche.
+            prefs.niche_topics = params.keywords.clone();
+        }
         let (v, text) = repo::ensure_default_rubric(&db, env.profile_id).unwrap_or_else(|_| (0, super::score::DEFAULT_RUBRIC.to_string()));
         let rubric = format!("{}\n{}", rubric_with_preferences(&text, &prefs), calibration_note(params.threshold));
         (prefs, rubric, v)
     };
 
     let watchlist = get_watchlist(&env.db.lock().unwrap());
-    let targets = targets(&params.feed_source, &watchlist);
+    let mut lanes: Vec<Lane> = if search_mode { search::lanes(&params.keywords) } else { vec![] };
+    let targets: Vec<String> = if search_mode { lanes.iter().map(|l| l.url.clone()).collect() } else { targets(&params.feed_source, &watchlist) };
+    let mut keyword_stats: Vec<KeywordStat> = params.keywords.iter().map(|k| KeywordStat { keyword: k.clone(), ..Default::default() }).collect();
+    let (mut lane_evaluated, mut lane_scrolls, mut found_since_dry) = (0usize, 0u32, 0usize);
+    let mut rechecks_left = search::DRY_RECHECKS;
     let following_in_play = uses_following(&params.feed_source);
     let per_target = ((params.max_posts as usize).div_ceil(targets.len().max(1))).max(5);
     let queued_quota = params.stop_after_queued.filter(|_| targets.len() > 1).map(|n| ((n + targets.len() as i64 - 1) / targets.len() as i64).max(1));
@@ -550,6 +570,9 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         }
         if params.stop_after_queued.is_some_and(|n| queued >= n) {
             break "queue_goal".into();
+        }
+        if targets.is_empty() {
+            break "feed_exhausted".into();
         }
 
         let Some(read) = env
@@ -595,6 +618,8 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             avoid_accounts: prefs.avoid_accounts.clone(),
             languages: prefs.languages.clone(),
         };
+        let read_empty = read.empty;
+        let queued_before = queued;
         let mut new_ids = 0;
         let mut candidates: Vec<Candidate> = vec![];
         for post in read.posts {
@@ -644,6 +669,10 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                 has_context: post.context_text().is_some(),
             });
             candidates.push(Candidate { post, metrics, age_minutes: age_secs / 60, velocity: v, author_followers, outlier, image: None });
+            if search_mode {
+                lane_evaluated += 1;
+                found_since_dry += 1;
+            }
         }
         if max_age_secs == DEFAULT_MAX_AGE_SECS && queued == 0 && filtered.stale >= WIDEN_AGE_AFTER_STALE {
             max_age_secs = WIDE_MAX_AGE_SECS;
@@ -733,6 +762,11 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             continue 'main;
         }
 
+        let lane = lanes.get(target_idx);
+        if let Some(stat) = lane.and_then(|l| keyword_stats.iter_mut().find(|s| s.keyword == l.keyword)) {
+            stat.read += new_ids as i64;
+            stat.queued += queued - queued_before;
+        }
         let scanned = seen_in_session.len() as i64;
         {
             let db = env.db.lock().unwrap();
@@ -740,18 +774,24 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         }
         env.sink.emit(
             "scout:progress",
-            json!({ "session_id": session_id, "scanned": scanned, "queued": queued, "target": params.stop_after_queued, "scored": scored, "elapsed_sec": started.elapsed().as_secs(), "filtered": filtered }),
+            json!({
+                "session_id": session_id, "scanned": scanned, "queued": queued, "target": params.stop_after_queued, "scored": scored,
+                "elapsed_sec": started.elapsed().as_secs(), "filtered": filtered,
+                "keyword": lane.map(|l| l.keyword.clone()), "search_tab": lane.map(|l| l.tab.as_str()),
+            }),
         );
 
         if new_ids == 0 {
-            // Only count an empty scroll when the previous iteration actually scrolled.
-            if last_scroll_ok {
+            // Only count an empty scroll when the previous iteration actually scrolled, and, on a search lane
+            // revisited from the top, only once it is past the cards read on its earlier turn.
+            if last_scroll_ok && lane.is_none_or(|l| lane_scrolls >= l.depth) {
                 empty_scrolls += 1;
             }
         } else {
             empty_scrolls = 0;
         }
-        if empty_scrolls == RECOVER_AFTER_EMPTY_SCROLLS {
+        // A search that stops yielding has run out of results, so search lanes rotate instead of recovering.
+        if !search_mode && empty_scrolls == RECOVER_AFTER_EMPTY_SCROLLS {
             if recover_stall(env, session_id, &targets[target_idx], following_in_play, &mut model_recoveries).await {
                 reloaded_this_target = true;
             }
@@ -759,7 +799,69 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                 continue 'main;
             }
         }
-        if empty_scrolls == RELOAD_AFTER_EMPTY_SCROLLS && !reloaded_this_target {
+
+        if search_mode && !params.stop_after_queued.is_some_and(|n| queued >= n) {
+            let dry = (read_empty && new_ids == 0) || empty_scrolls >= search::LANE_EMPTY_SCROLLS;
+            let turn_over = lane_evaluated >= search::SLICE_EVALUATED || queued - target_queued_start >= search::SLICE_QUEUED || target_new >= search::SLICE_READ;
+            if dry || turn_over {
+                let idx = target_idx;
+                lanes[idx].depth = lanes[idx].depth.max(lane_scrolls);
+                lanes[idx].depleted |= dry;
+                let next = match search::next_active(&lanes, idx) {
+                    Some(n) => n,
+                    None => {
+                        if found_since_dry > 0 {
+                            rechecks_left = search::DRY_RECHECKS;
+                        }
+                        if rechecks_left == 0 {
+                            break 'main "keywords_checked".into();
+                        }
+                        rechecks_left -= 1;
+                        found_since_dry = 0;
+                        env.sink.emit("scout:waiting", json!({ "session_id": session_id, "keywords_recheck": search::DRY_RECHECKS - rechecks_left }));
+                        let wait = if env.pause_ms.1 > 0 { jitter(search::RECHECK_PAUSE_MS) } else { 0 };
+                        if !env.sleep(Duration::from_millis(wait)).await {
+                            continue 'main;
+                        }
+                        search::reopen_latest(&mut lanes);
+                        match search::next_active(&lanes, idx) {
+                            Some(n) => n,
+                            None => break 'main "keywords_checked".into(),
+                        }
+                    }
+                };
+                (target_new, lane_evaluated) = (0, 0);
+                target_queued_start = queued;
+                if next != idx || dry {
+                    target_idx = next;
+                    (empty_scrolls, lane_scrolls) = (0, 0);
+                    let switch = if env.pause_ms.1 > 0 { jitter(search::SWITCH_PAUSE_MS) } else { 0 };
+                    if !env.sleep(Duration::from_millis(switch)).await {
+                        continue 'main;
+                    }
+                    let Some(visited) = env
+                        .cancellable(async {
+                            let d = env.browser.lock().await;
+                            visit(&*d, &targets[target_idx], false).await
+                        })
+                        .await
+                    else {
+                        continue 'main;
+                    };
+                    if let Err(e) = visited {
+                        if soft_fail(env, session_id, &mut soft_errors, "open the next search", &e.to_string(), &targets[target_idx], false).await {
+                            continue;
+                        }
+                        break 'main "browser_error".into();
+                    }
+                    if !env.sleep(Duration::from_millis(jitter(env.pause_ms).max(env.pause_ms.0))).await {
+                        continue 'main;
+                    }
+                    continue;
+                }
+            }
+        }
+        if !search_mode && empty_scrolls == RELOAD_AFTER_EMPTY_SCROLLS && !reloaded_this_target {
             reloaded_this_target = true;
             let Some(visited) = env
                 .cancellable(async {
@@ -782,7 +884,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             continue;
         }
         let quota_met = queued_quota.is_some_and(|q| queued - target_queued_start >= q);
-        let target_done = empty_scrolls >= EXHAUSTED_AFTER_EMPTY_SCROLLS || (targets.len() > 1 && (target_new >= per_target || quota_met));
+        let target_done = !search_mode && (empty_scrolls >= EXHAUSTED_AFTER_EMPTY_SCROLLS || (targets.len() > 1 && (target_new >= per_target || quota_met)));
         if target_done {
             if target_idx + 1 >= targets.len() {
                 // Home timelines keep producing posts: cool down, start the round again, and only give up after
@@ -858,6 +960,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             break 'main "browser_error".into();
         }
         last_scroll_ok = true;
+        lane_scrolls += 1;
         if soft_errors.any() {
             log::info!("scout {session_id}: recovered from a browser error and kept scrolling");
             soft_errors = Strikes::default();
@@ -871,7 +974,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     };
 
     let scanned = seen_in_session.len() as i64;
-    let summary = SessionSummary { reason: reason.clone(), scanned, scored, queued, filtered, model: model_name, heuristic_scored, format_candidates };
+    let summary = SessionSummary { reason: reason.clone(), scanned, scored, queued, filtered, model: model_name, heuristic_scored, format_candidates, keywords: keyword_stats };
     {
         let db = env.db.lock().unwrap();
         let _ = repo::update_progress(&db, session_id, scanned, queued);
@@ -918,7 +1021,34 @@ mod tests {
     }
 
     fn params(max_posts: i64, stop_after: Option<i64>) -> SessionParams {
-        SessionParams { feed_source: "for_you".into(), max_duration_sec: 60, max_posts, stop_after_queued: stop_after, threshold: 0.0 }
+        SessionParams { feed_source: "for_you".into(), max_duration_sec: 60, max_posts, stop_after_queued: stop_after, threshold: 0.0, keywords: vec![] }
+    }
+
+    fn keyword_params(keywords: &[&str], max_posts: i64, stop_after: Option<i64>) -> SessionParams {
+        SessionParams { feed_source: "keywords".into(), keywords: keywords.iter().map(|k| k.to_string()).collect(), ..params(max_posts, stop_after) }
+    }
+
+    /// A mock whose page content depends on the last URL navigated to.
+    fn search_mock(page: impl Fn(&str) -> Value + Send + Sync + 'static) -> MockDriver {
+        let m = MockDriver::new();
+        let calls = m.calls.clone();
+        m.with_eval_fn(move |js| {
+            if !js.contains("posts.push") {
+                return json!(null);
+            }
+            let url = calls.lock().unwrap().iter().rev().find_map(|c| c.strip_prefix("navigate ").map(str::to_string)).unwrap_or_default();
+            page(&url)
+        })
+    }
+
+    fn search_feed(n: usize, start: usize) -> Value {
+        let mut f = feed(n, start);
+        f["url"] = json!("https://x.com/search");
+        f
+    }
+
+    fn empty_search() -> Value {
+        json!({ "state": "ok", "me": "me", "url": "https://x.com/search", "posts": [], "empty": true })
     }
 
     struct Fixture {
@@ -1156,6 +1286,99 @@ mod tests {
         let ev = f.sink.0.lock().unwrap();
         assert_eq!(ev.iter().find(|(e, _)| e == "scout:paused").unwrap().1["reason"], "manual");
         assert!(ev.iter().any(|(e, _)| e == "scout:resumed"));
+    }
+
+    fn navigations(mock: &MockDriver) -> Vec<String> {
+        mock.calls().iter().filter_map(|c| c.strip_prefix("navigate ").map(str::to_string)).collect()
+    }
+
+    #[tokio::test]
+    async fn keyword_session_runs_top_then_latest_and_skips_empty_searches() {
+        let quiet_top = search::url("quiet", search::Tab::Top);
+        let quiet_latest = search::url("quiet", search::Tab::Latest);
+        let busy_top = search::url("busy", search::Tab::Top);
+        let busy_latest = search::url("busy", search::Tab::Latest);
+        let bt = busy_top.clone();
+        let mock = search_mock(move |url| {
+            if url.contains("quiet") {
+                empty_search()
+            } else if url == bt {
+                search_feed(10, 0)
+            } else {
+                search_feed(10, 5)
+            }
+        });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = keyword_params(&["quiet", "busy"], 200, Some(15));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "queue_goal", "an empty keyword never ends the session");
+        assert_eq!(navigations(&mock), vec![quiet_top, busy_top, quiet_latest, busy_latest]);
+        assert_eq!((s.scored, s.queued), (15, 15), "a post found on Top and Latest is scored once");
+        let db = f.db.lock().unwrap();
+        let evals: i64 = db.query_row("SELECT COUNT(*) FROM scout_evaluations", [], |r| r.get(0)).unwrap();
+        assert_eq!(evals, 15);
+        let src: String = db.query_row("SELECT DISTINCT feed_source FROM observed_posts", [], |r| r.get(0)).unwrap();
+        assert_eq!(src, "keywords");
+        let busy = s.keywords.iter().find(|k| k.keyword == "busy").unwrap();
+        assert_eq!((busy.read, busy.queued), (15, 15));
+        assert_eq!(s.keywords.iter().find(|k| k.keyword == "quiet").unwrap().read, 0);
+        drop(db);
+        let wheels_on_empty = mock.calls().iter().skip_while(|c| !c.contains("quiet")).take_while(|c| !c.contains("busy")).filter(|c| c.starts_with("wheel")).count();
+        assert_eq!(wheels_on_empty, 0, "a no-results page is left without scrolling");
+    }
+
+    #[tokio::test]
+    async fn dry_keywords_get_two_latest_rechecks_then_finish() {
+        let mock = search_mock(|_| search_feed(3, 0));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = keyword_params(&["rust"], 200, Some(50));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!((s.reason.as_str(), s.scored), ("keywords_checked", 3));
+        let latest = search::url("rust", search::Tab::Latest);
+        assert_eq!(navigations(&mock).iter().filter(|u| **u == latest).count(), 3, "Latest once, then two re-checks");
+        let waits = f.sink.0.lock().unwrap().iter().filter(|(e, v)| e == "scout:waiting" && v.get("keywords_recheck").is_some()).count();
+        assert_eq!(waits, 2);
+    }
+
+    #[tokio::test]
+    async fn posts_scored_in_earlier_runs_do_not_use_up_a_keyword_session() {
+        let f = fixture();
+        let fy = MockDriver::new().with_eval_fn(|_| feed(8, 0));
+        let b1 = browser(&fy).await;
+        let p1 = params(8, None);
+        let sid1 = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p1).unwrap();
+        assert_eq!(run_session(&env(&f, &b1, Arc::new(UnconfiguredProvider)), &sid1, &p1).await.scored, 8);
+
+        let mock = search_mock(|_| {
+            let mut page = search_feed(8, 0);
+            let more = search_feed(5, 1000);
+            page["posts"].as_array_mut().unwrap().extend(more["posts"].as_array().unwrap().iter().cloned());
+            page
+        });
+        let b = browser(&mock).await;
+        let p = keyword_params(&["rust"], 5, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!((s.reason.as_str(), s.scored, s.filtered.seen), ("post_cap", 5, 8));
+    }
+
+    #[tokio::test]
+    async fn session_keywords_are_the_niche_in_the_scoring_prompt() {
+        let mock = search_mock(|_| search_feed(2, 0));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = keyword_params(&["tauri v2"], 200, Some(2));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let provider = Arc::new(ScriptedProvider::new(vec![r#"{"scores":[{"id":"1000","score":90,"angle":"a","reasoning":"r"},{"id":"1001","score":90,"angle":"a","reasoning":"r"}]}"#]));
+        let s = run_session(&env(&f, &b, provider.clone()), &sid, &p).await;
+        assert_eq!(s.reason, "queue_goal");
+        assert!(provider.requests.lock().unwrap()[0].system.contains("Niche topics: tauri v2."));
+        let saved = crate::storage::repo::get_preferences(&f.db.lock().unwrap(), &f.profile).unwrap().unwrap_or_default();
+        assert!(!saved.niche_topics.iter().any(|t| t == "tauri v2"), "session keywords never change saved niches");
     }
 
     #[test]

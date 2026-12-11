@@ -46,6 +46,7 @@ pub mod sel {
     sel!(AVATAR, "[data-testid=\"Tweet-User-Avatar\"] img", ["a[role=\"link\"] img[src*=\"profile_images\"]"]);
     sel!(PROFILE_FOLLOWERS, "a[href$=\"/followers\"]", ["a[href$=\"/verified_followers\"]"]);
     sel!(FEED_TAB, "[role=\"tab\"]", []);
+    sel!(EMPTY_STATE, "[data-testid=\"emptyState\"]", ["[data-testid=\"empty_state_header_text\"]"]);
     sel!(ACCOUNT_SWITCHER, "[data-testid=\"SideNav_AccountSwitcher_Button\"]", []);
     sel!(LIKE, "[data-testid=\"like\"]", ["button[aria-label*=\"Like\"]"]);
     sel!(UNLIKE, "[data-testid=\"unlike\"]", ["button[aria-label*=\"Liked\"]"]);
@@ -77,7 +78,7 @@ pub fn registry() -> Vec<&'static Selector> {
     use sel::*;
     vec![
         &TWEET, &TWEET_TEXT, &AUTHOR, &PERMALINK_TIME, &PROMOTED, &REPLY_RESTRICTED, &METRICS_GROUP, &MEDIA, &QUOTE_CARD, &SHOW_MORE, &IMAGE,
-        &VIDEO_PLAYER, &VERIFIED, &SOCIAL_CONTEXT, &AVATAR, &PROFILE_LINK, &PROFILE_FOLLOWERS,
+        &VIDEO_PLAYER, &VERIFIED, &SOCIAL_CONTEXT, &AVATAR, &PROFILE_LINK, &PROFILE_FOLLOWERS, &EMPTY_STATE,
         &ACCOUNT_SWITCHER, &LIKE, &UNLIKE, &REPLY, &RETWEET, &UNRETWEET, &RETWEET_CONFIRM, &UNRETWEET_CONFIRM,
         &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &COMPOSER, &SUBMIT, &TOAST,
         &CHALLENGE_CLOUDFLARE, &CHALLENGE_ARKOSE, &CHALLENGE_TEXT_INPUT,
@@ -227,9 +228,10 @@ for (const a of document.querySelectorAll({tweet}[0])) {{
   }});
   prev = {{ handle, text: body ? body.innerText : '' }};
 }}
-return {{ state: pageState(), me, url: location.href, posts }};
+return {{ state: pageState(), me, url: location.href, posts, empty: !!$all({empty}) }};
 }})()"#,
         prelude = prelude(),
+        empty = list(&sel::EMPTY_STATE),
         acct = list(&sel::ACCOUNT_SWITCHER),
         tweet = list(&sel::TWEET),
         ttext = list(&sel::TWEET_TEXT),

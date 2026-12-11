@@ -34,6 +34,7 @@ pub fn scout_status(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppRes
 
 #[tauri::command]
 pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<String> {
+    let params = params.normalized();
     params.validate()?;
     let state = app.state::<AppState>();
     let p3 = app.state::<Phase3>();

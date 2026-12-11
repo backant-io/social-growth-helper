@@ -223,7 +223,7 @@ mod tests {
     }
 
     fn params() -> SessionParams {
-        SessionParams { feed_source: "for_you".into(), max_duration_sec: 60, max_posts: 10, stop_after_queued: None, threshold: 0.5 }
+        SessionParams { feed_source: "for_you".into(), max_duration_sec: 60, max_posts: 10, stop_after_queued: None, threshold: 0.5, keywords: vec![] }
     }
 
     async fn svc_with_state(state: &'static str) -> (BrowserService, MockDriver) {
