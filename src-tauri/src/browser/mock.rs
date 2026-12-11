@@ -17,6 +17,7 @@ pub struct MockDriver {
     screenshot: Arc<Mutex<Vec<u8>>>,
     pub bounds: Arc<Mutex<WindowBounds>>,
     pub cookies: Arc<Mutex<Vec<Value>>>,
+    pub launches: Arc<Mutex<Vec<ChromeLaunchConfig>>>,
 }
 
 pub type EvalFn = Arc<dyn Fn(&str) -> Value + Send + Sync>;
@@ -36,6 +37,7 @@ impl MockDriver {
             screenshot: Arc::new(Mutex::new(vec![0x89, 0x50])),
             bounds: Arc::new(Mutex::new(WindowBounds { left: 0, top: 0, width: 560, height: 900 })),
             cookies: Arc::default(),
+            launches: Arc::default(),
         }
     }
 
@@ -100,6 +102,7 @@ impl Default for MockDriver {
 impl BrowserDriver for MockDriver {
     async fn launch(&mut self, cfg: ChromeLaunchConfig) -> Result<(), BrowserError> {
         self.record(format!("launch {}", cfg.start_url));
+        self.launches.lock().unwrap().push(cfg.clone());
         if self.fail_launch {
             return Err(BrowserError::ChromeExitedEarly("mock".into()));
         }

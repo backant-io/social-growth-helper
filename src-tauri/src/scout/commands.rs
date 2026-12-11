@@ -48,12 +48,7 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
     if matches!(params.feed_source.as_str(), "watchlist" | "both") && crate::phase3::get_watchlist(&state.db.lock().unwrap()).is_empty() {
         return Err(AppError::Validation("Add accounts to your watchlist in Settings first.".into()));
     }
-    let background = crate::commands::scout_runs_in_background(&state.db.lock().unwrap());
-    if background {
-        crate::commands::ensure_scout_browser_ready(&state).await?;
-    } else {
-        crate::commands::ensure_x_browser_open(&app, &state).await?;
-    }
+    let background = crate::commands::prepare_scout_browser(&state, || crate::commands::ensure_x_browser_open(&app, &state)).await?;
     let stop = Arc::new(StopSignal::new());
     let pause = Arc::new(AtomicBool::new(false));
     let (done_tx, done_rx) = watch::channel(false);

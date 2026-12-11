@@ -401,6 +401,22 @@ pub fn scout_runs_in_background(conn: &rusqlite::Connection) -> bool {
     repo::get_setting(conn, SCOUT_VISIBLE_KEY).ok().flatten().as_deref() != Some("1")
 }
 
+/// Readies the browser a Scout session reads in and returns whether it runs in the background. `open_visible`
+/// (the managed X window) is only called when the user opted into the visible window.
+pub async fn prepare_scout_browser<F, Fut>(state: &AppState, open_visible: F) -> AppResult<bool>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<bool>>,
+{
+    let background = scout_runs_in_background(&state.db.lock().unwrap());
+    if background {
+        ensure_scout_browser_ready(state).await?;
+    } else {
+        open_visible().await?;
+    }
+    Ok(background)
+}
+
 /// Ensures the invisible Scout Chrome instance is running and carries the login from the visible X profile
 /// (`x-default`): live cookies when that window is open, otherwise its profile files when they are newer.
 pub async fn ensure_scout_browser_ready(state: &AppState) -> AppResult<()> {
@@ -1331,6 +1347,60 @@ mod tests {
         assert!(!scout_runs_in_background(&conn));
         repo::set_setting(&conn, SCOUT_VISIBLE_KEY, "0").unwrap();
         assert!(scout_runs_in_background(&conn));
+    }
+
+    fn scout_test_state(dir: &Path) -> (AppState, crate::browser::mock::MockDriver, crate::browser::mock::MockDriver) {
+        use crate::browser::mock::MockDriver;
+        use crate::state::AppPaths;
+        let paths = AppPaths::under(dir.to_path_buf());
+        let (db, _) = storage::open(&paths.db_path, &paths.backup_dir).unwrap();
+        let pid = repo::ensure_default_profile(&db, "/tmp/p").unwrap();
+        onboarding::acknowledge(&db, onboarding::NOTICE_VERSION, true).unwrap();
+        let chrome = dir.join("chrome");
+        std::fs::write(&chrome, b"").unwrap();
+        repo::set_setting(&db, BROWSER_PATH_KEY, chrome.to_str().unwrap()).unwrap();
+        let mut state = AppState::new(paths, db, pid);
+        let (visible, scout) = (MockDriver::new(), MockDriver::new());
+        state.browser = std::sync::Arc::new(crate::browser::service::BrowserService::new(Box::new(visible.clone())));
+        state.scout_browser = std::sync::Arc::new(crate::browser::service::BrowserService::new(Box::new(scout.clone())));
+        (state, visible, scout)
+    }
+
+    #[tokio::test]
+    async fn default_scout_never_opens_a_visible_window() {
+        let dir = tempdir().unwrap();
+        let (state, visible, scout) = scout_test_state(dir.path());
+        let mut opened_visible = false;
+        let background = prepare_scout_browser(&state, || {
+            opened_visible = true;
+            async { Ok(true) }
+        })
+        .await
+        .unwrap();
+        assert!(background);
+        assert!(!opened_visible, "the managed X window is not opened for a default Scout session");
+        assert!(visible.launches.lock().unwrap().is_empty());
+        let launches = scout.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].invisible, "the Scout browser runs headless");
+        assert_eq!(launches[0].profile_dir, state.paths.scout_browser_profile_dir);
+        assert!(launches[0].profile_dir.ends_with("x-scout"));
+    }
+
+    #[tokio::test]
+    async fn scout_opens_the_x_window_only_when_the_user_chose_it() {
+        let dir = tempdir().unwrap();
+        let (state, _visible, scout) = scout_test_state(dir.path());
+        repo::set_setting(&state.db.lock().unwrap(), SCOUT_VISIBLE_KEY, "1").unwrap();
+        let mut opened_visible = false;
+        let background = prepare_scout_browser(&state, || {
+            opened_visible = true;
+            async { Ok(true) }
+        })
+        .await
+        .unwrap();
+        assert!(!background && opened_visible);
+        assert!(scout.launches.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -59,6 +59,8 @@ const SCANNED_CEILING_FACTOR: i64 = 5;
 /// slow feed does not produce an empty queue.
 const WIDEN_AGE_AFTER_STALE: u32 = 30;
 const WIDE_MAX_AGE_SECS: i64 = 12 * 3600;
+/// Calm wait before another pass over sources that already ran dry, once every fallback has been tried.
+const KEEP_GOING_PAUSE_MS: (u64, u64) = (60_000, 120_000);
 
 pub struct ScoutEnv<'a> {
     pub db: &'a Mutex<Connection>,
@@ -274,6 +276,25 @@ pub fn targets(feed_source: &str, watchlist: &[String]) -> Vec<String> {
     t
 }
 
+/// Sources Scout switches to when the chosen one runs dry before the target is met. The home timelines never
+/// really run out, so they are always part of it; watchlist profiles stay in when the session had them.
+pub fn fallback_targets(feed_source: &str, watchlist: &[String]) -> Vec<String> {
+    let mut t = if feed_source == "following" { vec![X_FOLLOWING_URL.to_string(), X_HOME_URL.to_string()] } else { vec![X_HOME_URL.to_string(), X_FOLLOWING_URL.to_string()] };
+    if matches!(feed_source, "watchlist" | "both" | "all") {
+        t.extend(watchlist.iter().map(|h| format!("https://x.com/{h}")));
+    }
+    t
+}
+
+/// The `feed_source` label stored with a post read after a source switch.
+fn source_label(target: &str) -> &'static str {
+    match target {
+        X_HOME_URL => "for_you",
+        X_FOLLOWING_URL => "following",
+        _ => "watchlist",
+    }
+}
+
 /// Whether the session reads the Following timeline, so the home page's tab must be set explicitly.
 fn uses_following(feed_source: &str) -> bool {
     matches!(feed_source, "following" | "all")
@@ -485,6 +506,14 @@ async fn recover_stall(env: &ScoutEnv<'_>, session_id: &str, target: &str, follo
     reloaded
 }
 
+/// Switches to the 12h age window and lets posts dropped as stale be read again.
+fn widen_age(max_age_secs: &mut i64, seen: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
+    *max_age_secs = WIDE_MAX_AGE_SECS;
+    for id in stale_ids.drain(..) {
+        seen.remove(&id);
+    }
+}
+
 /// Whether the target is an endless home timeline (For You / Following) rather than a finite profile page.
 fn is_endless(target: &str) -> bool {
     target == X_HOME_URL || target == X_FOLLOWING_URL
@@ -512,7 +541,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         crate::formats::repo::get_thresholds(&db).unwrap_or_default()
     };
 
-    let search_mode = params.feed_source == "keywords";
+    let mut search_mode = params.feed_source == "keywords";
     let (prefs, rubric, rubric_version) = {
         let db = env.db.lock().unwrap();
         let mut prefs = get_preferences(&db, env.profile_id).ok().flatten().unwrap_or_default();
@@ -527,13 +556,20 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
 
     let watchlist = get_watchlist(&env.db.lock().unwrap());
     let mut lanes: Vec<Lane> = if search_mode { search::lanes(&params.keywords) } else { vec![] };
-    let targets: Vec<String> = if search_mode { lanes.iter().map(|l| l.url.clone()).collect() } else { targets(&params.feed_source, &watchlist) };
+    let mut targets: Vec<String> = if search_mode { lanes.iter().map(|l| l.url.clone()).collect() } else { targets(&params.feed_source, &watchlist) };
     let mut keyword_stats: Vec<KeywordStat> = params.keywords.iter().map(|k| KeywordStat { keyword: k.clone(), ..Default::default() }).collect();
     let (mut lane_evaluated, mut lane_scrolls, mut found_since_dry) = (0usize, 0u32, 0usize);
     let mut rechecks_left = search::DRY_RECHECKS;
-    let following_in_play = uses_following(&params.feed_source);
-    let per_target = ((params.max_posts as usize).div_ceil(targets.len().max(1))).max(5);
-    let queued_quota = params.stop_after_queued.filter(|_| targets.len() > 1).map(|n| ((n + targets.len() as i64 - 1) / targets.len() as i64).max(1));
+    let mut following_in_play = uses_following(&params.feed_source);
+    let per_target_for = |n: usize| ((params.max_posts as usize).div_ceil(n.max(1))).max(5);
+    let quota_for = |n: usize| params.stop_after_queued.filter(|_| n > 1).map(|q| ((q + n as i64 - 1) / n as i64).max(1));
+    let mut per_target = per_target_for(targets.len());
+    let mut queued_quota = quota_for(targets.len());
+    // Set where a source runs dry; handled at the top of the loop, which widens, switches source or keeps going
+    // while the target is not met, and only otherwise ends the session with this reason.
+    let mut ran_dry: Option<&'static str> = None;
+    let mut switched_source = false;
+    let mut stale_ids: Vec<String> = vec![];
     let (mut target_idx, mut target_new) = (0usize, 0usize);
     let mut target_queued_start = 0i64;
     let mut reloaded_this_target = false;
@@ -571,8 +607,64 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         if params.stop_after_queued.is_some_and(|n| queued >= n) {
             break "queue_goal".into();
         }
-        if targets.is_empty() {
-            break "feed_exhausted".into();
+        if targets.is_empty() && ran_dry.is_none() {
+            ran_dry = Some("feed_exhausted");
+        }
+        if let Some(why) = ran_dry.take() {
+            if !params.stop_after_queued.is_some_and(|n| queued < n) {
+                break why.into();
+            }
+            let fallback = fallback_targets(if search_mode { "for_you" } else { &params.feed_source }, &watchlist);
+            let step = if max_age_secs < WIDE_MAX_AGE_SECS {
+                widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+                "widen_age"
+            } else if !switched_source && fallback != targets {
+                switched_source = true;
+                search_mode = false;
+                lanes.clear();
+                targets = fallback;
+                following_in_play = true;
+                "switch_source"
+            } else if targets.iter().any(|t| is_endless(t)) {
+                "keep_going"
+            } else {
+                break why.into();
+            };
+            log::info!("scout {session_id}: {why} with {queued} queued, short of the target; {step}");
+            env.sink.emit("scout:fallback", json!({ "session_id": session_id, "step": step, "after": why, "queued": queued }));
+            if step != "keep_going" {
+                let detail = if step == "widen_age" { "Now reading posts up to 12h old." } else { "Switched to the For You and Following timelines." };
+                record_activity(env, "scout", "Scout ran dry and kept going", Some(detail), None);
+            }
+            (target_idx, target_new, empty_scrolls, lane_scrolls, lane_evaluated, found_since_dry) = (0, 0, 0, 0, 0, 0);
+            (idle_cycles, new_this_cycle, rechecks_left) = (0, 0, search::DRY_RECHECKS);
+            target_queued_start = queued;
+            reloaded_this_target = false;
+            per_target = per_target_for(targets.len());
+            queued_quota = quota_for(targets.len());
+            let pause = if step == "keep_going" && env.pause_ms.1 > 0 { jitter(KEEP_GOING_PAUSE_MS) } else { 0 };
+            if !env.sleep(Duration::from_millis(pause)).await {
+                continue 'main;
+            }
+            let Some(visited) = env
+                .cancellable(async {
+                    let d = env.browser.lock().await;
+                    visit(&*d, &targets[0], following_in_play).await
+                })
+                .await
+            else {
+                continue 'main;
+            };
+            if let Err(e) = visited {
+                if soft_fail(env, session_id, &mut soft_errors, "open the next feed", &e.to_string(), &targets[0], following_in_play).await {
+                    continue;
+                }
+                break "browser_error".into();
+            }
+            if !env.sleep(Duration::from_millis(jitter(env.pause_ms).max(env.pause_ms.0))).await {
+                continue 'main;
+            }
+            continue;
         }
 
         let Some(read) = env
@@ -653,6 +745,9 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                 fresh_evaluated += 1;
             }
             if let Some(d) = drop {
+                if matches!(d, super::filter::Dropped::Stale) && max_age_secs < WIDE_MAX_AGE_SECS {
+                    stale_ids.push(id);
+                }
                 filtered.record(d);
                 continue;
             }
@@ -667,6 +762,8 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                 has_media: post.has_media || !post.resolved_media().is_empty(),
                 text: &post.text,
                 has_context: post.context_text().is_some(),
+                is_reply: post.replying_to.is_some(),
+                reply_authors: &[],
             });
             candidates.push(Candidate { post, metrics, age_minutes: age_secs / 60, velocity: v, author_followers, outlier, image: None });
             if search_mode {
@@ -675,7 +772,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
         }
         if max_age_secs == DEFAULT_MAX_AGE_SECS && queued == 0 && filtered.stale >= WIDEN_AGE_AFTER_STALE {
-            max_age_secs = WIDE_MAX_AGE_SECS;
+            widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
             log::info!("scout {session_id}: most posts were older than 6h and nothing is queued; widening to 12h");
         }
         attach_thumbnails(env, &mut candidates, &mut thumb_budget).await;
@@ -697,7 +794,8 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             {
                 let db = env.db.lock().unwrap();
                 for (c, s, model) in results {
-                    let Ok(obs) = repo::upsert_observed(&db, env.profile_id, &c.post, &c.metrics, c.velocity, &params.feed_source, c.author_followers) else { continue };
+                    let source = if switched_source { source_label(&targets[target_idx]) } else { params.feed_source.as_str() };
+                    let Ok(obs) = repo::upsert_observed(&db, env.profile_id, &c.post, &c.metrics, c.velocity, source, c.author_followers) else { continue };
                     if let Ok(eval_id) = repo::insert_evaluation_with_outlier(
                         &db,
                         &obs,
@@ -814,7 +912,8 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                             rechecks_left = search::DRY_RECHECKS;
                         }
                         if rechecks_left == 0 {
-                            break 'main "keywords_checked".into();
+                            ran_dry = Some("keywords_checked");
+                            continue 'main;
                         }
                         rechecks_left -= 1;
                         found_since_dry = 0;
@@ -826,7 +925,10 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                         search::reopen_latest(&mut lanes);
                         match search::next_active(&lanes, idx) {
                             Some(n) => n,
-                            None => break 'main "keywords_checked".into(),
+                            None => {
+                                ran_dry = Some("keywords_checked");
+                                continue 'main;
+                            }
                         }
                     }
                 };
@@ -890,12 +992,14 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                 // Home timelines keep producing posts: cool down, start the round again, and only give up after
                 // several whole rounds in a row found nothing new.
                 if !targets.iter().any(|t| is_endless(t)) {
-                    break "feed_exhausted".into();
+                    ran_dry = Some("feed_exhausted");
+                    continue 'main;
                 }
                 idle_cycles = if new_this_cycle == 0 { idle_cycles + 1 } else { 0 };
                 new_this_cycle = 0;
                 if idle_cycles >= MAX_FEED_RELOADS {
-                    break "feed_exhausted".into();
+                    ran_dry = Some("feed_exhausted");
+                    continue 'main;
                 }
                 log::info!("scout {session_id}: feed round finished with {queued} queued; cooling down and starting another round");
                 env.sink.emit("scout:waiting", json!({ "session_id": session_id, "round_idle": idle_cycles }));
@@ -1329,19 +1433,168 @@ mod tests {
         assert_eq!(wheels_on_empty, 0, "a no-results page is left without scrolling");
     }
 
+    fn fallback_steps(f: &Fixture) -> Vec<String> {
+        f.sink.0.lock().unwrap().iter().filter(|(e, _)| e == "scout:fallback").map(|(_, v)| v["step"].as_str().unwrap_or_default().to_string()).collect()
+    }
+
+    /// Fresh posts on every read of `url`, nothing anywhere else.
+    fn fresh_only_on(url: &'static str) -> MockDriver {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        search_mock(move |u| {
+            if u == url {
+                feed(3, 100 + n.fetch_add(1, Ordering::SeqCst) * 3)
+            } else {
+                json!({ "state": "ok", "me": "me", "url": u, "posts": [], "empty": true })
+            }
+        })
+    }
+
     #[tokio::test]
-    async fn dry_keywords_get_two_latest_rechecks_then_finish() {
+    async fn dry_keywords_get_two_latest_rechecks_then_widen_then_fall_back_to_the_home_timeline() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mock = search_mock(move |u| if u == X_HOME_URL { feed(3, 100 + n.fetch_add(1, Ordering::SeqCst) * 3) } else { search_feed(3, 0) });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = keyword_params(&["rust"], 200, Some(12));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "queue_goal", "a dry keyword set never ends the session short of the target");
+        assert!(s.queued >= 12);
+        assert_eq!(fallback_steps(&f), vec!["widen_age", "switch_source"]);
+        let latest = search::url("rust", search::Tab::Latest);
+        let navs = navigations(&mock);
+        let first_home = navs.iter().position(|u| u == X_HOME_URL).expect("falls back to For You");
+        assert_eq!(navs[..first_home].iter().filter(|u| **u == latest).count(), 5, "Latest once and two re-checks, then two more after widening");
+        let waits = f.sink.0.lock().unwrap().iter().filter(|(e, v)| e == "scout:waiting" && v.get("keywords_recheck").is_some()).count();
+        assert_eq!(waits, 4);
+        let db = f.db.lock().unwrap();
+        let home: i64 = db.query_row("SELECT COUNT(*) FROM observed_posts WHERE feed_source = 'for_you'", [], |r| r.get(0)).unwrap();
+        assert!(home >= 9, "posts read after the switch are labelled with the feed they came from");
+    }
+
+    #[tokio::test]
+    async fn sessions_without_a_queue_target_still_finish_when_the_keywords_are_dry() {
         let mock = search_mock(|_| search_feed(3, 0));
         let b = browser(&mock).await;
         let f = fixture();
-        let p = keyword_params(&["rust"], 200, Some(50));
+        let p = keyword_params(&["rust"], 200, None);
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
         assert_eq!((s.reason.as_str(), s.scored), ("keywords_checked", 3));
-        let latest = search::url("rust", search::Tab::Latest);
-        assert_eq!(navigations(&mock).iter().filter(|u| **u == latest).count(), 3, "Latest once, then two re-checks");
-        let waits = f.sink.0.lock().unwrap().iter().filter(|(e, v)| e == "scout:waiting" && v.get("keywords_recheck").is_some()).count();
-        assert_eq!(waits, 2);
+        assert!(fallback_steps(&f).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_for_you_falls_back_to_following_and_meets_the_target() {
+        let mock = fresh_only_on(X_FOLLOWING_URL);
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(500, Some(6));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "queue_goal", "an empty For You never ends Scout with nothing queued");
+        assert!(s.queued >= 6);
+        assert_eq!(fallback_steps(&f), vec!["widen_age", "switch_source"]);
+        assert!(navigations(&mock).iter().any(|u| u == X_FOLLOWING_URL));
+        assert!(activity_titles(&f).iter().any(|(t, _)| t == "Scout ran dry and kept going"));
+    }
+
+    #[tokio::test]
+    async fn a_feed_that_stays_empty_keeps_going_until_time_runs_out() {
+        let mock = search_mock(|u| json!({ "state": "ok", "me": "me", "url": u, "posts": [], "empty": true }));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = SessionParams { max_duration_sec: 2, ..params(500, Some(5)) };
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "duration", "only the session clock or the user ends it");
+        assert_eq!(&fallback_steps(&f)[..2], ["widen_age", "switch_source"]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_watchlist_profile_falls_back_and_then_keeps_going() {
+        let mock = search_mock(|u| json!({ "state": "ok", "me": "me", "url": u, "posts": [], "empty": true }));
+        let b = browser(&mock).await;
+        let f = fixture();
+        crate::storage::repo::set_setting(&f.db.lock().unwrap(), "scout_watchlist", r#"["naval"]"#).unwrap();
+        let p = SessionParams { feed_source: "watchlist".into(), max_duration_sec: 600, ..params(500, Some(5)) };
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = env(&f, &b, Arc::new(UnconfiguredProvider));
+        let stopper = async {
+            while !fallback_steps(&f).iter().any(|s| s == "keep_going") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            f.stop.stop();
+        };
+        let (s, _) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(run_session(&e, &sid, &p), stopper) }).await.expect("reaches keep_going");
+        assert_eq!(s.reason, "stopped");
+        assert_eq!(&fallback_steps(&f)[..3], ["widen_age", "switch_source", "keep_going"]);
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_session_that_is_waiting_for_a_dry_feed() {
+        let mock = search_mock(|u| json!({ "state": "ok", "me": "me", "url": u, "posts": [], "empty": true }));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = SessionParams { max_duration_sec: 600, ..params(500, Some(5)) };
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = env(&f, &b, Arc::new(UnconfiguredProvider));
+        let stopper = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            f.stop.stop();
+        };
+        let (s, _) = tokio::join!(run_session(&e, &sid, &p), stopper);
+        assert_eq!(s.reason, "stopped");
+    }
+
+    fn aged_feed(n: usize, start: usize, hours: i64) -> Value {
+        let t = crate::util::format_unix(crate::util::now_epoch_secs() - hours * 3600);
+        let mut f = feed(n, start);
+        for p in f["posts"].as_array_mut().unwrap() {
+            p["time"] = json!(t);
+        }
+        f
+    }
+
+    #[tokio::test]
+    async fn a_feed_of_8h_old_posts_widens_to_12h_and_queues_them() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mock = MockDriver::new().with_eval_fn(move |js| {
+            if js.contains("posts.push") {
+                return aged_feed(5, n.fetch_add(1, Ordering::SeqCst) * 5, 8);
+            }
+            json!(null)
+        });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(500, Some(5));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "queue_goal");
+        assert!(s.queued >= 5);
+        assert!(s.filtered.stale >= WIDEN_AGE_AFTER_STALE, "6h window first: {} stale", s.filtered.stale);
+    }
+
+    #[tokio::test]
+    async fn posts_dropped_as_stale_are_read_again_after_widening() {
+        let mock = MockDriver::new().with_eval_fn(move |js| if js.contains("posts.push") { aged_feed(4, 0, 9) } else { json!(null) });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(500, Some(4));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "queue_goal", "the same 9h-old posts queue once the window is 12h");
+        assert_eq!((s.filtered.stale, s.queued), (4, 4));
+        assert_eq!(fallback_steps(&f), vec!["widen_age"]);
+    }
+
+    #[test]
+    fn fallback_sources_always_include_both_home_timelines() {
+        let w = vec!["naval".to_string()];
+        assert_eq!(fallback_targets("for_you", &w), vec![X_HOME_URL.to_string(), X_FOLLOWING_URL.to_string()]);
+        assert_eq!(fallback_targets("following", &w), vec![X_FOLLOWING_URL.to_string(), X_HOME_URL.to_string()]);
+        assert_eq!(fallback_targets("watchlist", &w).last().unwrap(), "https://x.com/naval");
+        assert!(fallback_targets("watchlist", &w).iter().any(|t| is_endless(t)));
     }
 
     #[tokio::test]

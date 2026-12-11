@@ -17,6 +17,9 @@ pub struct OutlierSignals<'a> {
     pub has_media: bool,
     pub text: &'a str,
     pub has_context: bool,
+    pub is_reply: bool,
+    /// Handles of the replies read on the post's status page, in page order; empty when it was not opened.
+    pub reply_authors: &'a [String],
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -36,6 +39,46 @@ pub struct OutlierReport {
     pub reply_headroom: f64,
     /// Short, factual explanation grounded strictly in observed metrics.
     pub why: String,
+    /// The text asks for engagement ("reply with", "like if", "drop your", ...).
+    #[serde(default)]
+    pub bait: bool,
+    /// Format trait only: link posts earn fewer replies, but links are never penalized.
+    #[serde(default)]
+    pub has_url: bool,
+}
+
+/// Research §3.1 deterministic deltas, applied on top of the metric score.
+pub const BAIT_PENALTY: f64 = 15.0;
+pub const SMALL_ORIGINAL_BONUS: f64 = 5.0;
+pub const SMALL_ORIGINAL_MAX_FOLLOWERS: i64 = 10_000;
+pub const REPLY_CONCENTRATION_PENALTY: f64 = 5.0;
+
+static BAIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"(?i)\breply (with|yes|")|\brt if\b|\blike if\b|\bcomment\b.*\b(for|and i'?ll)\b|\bdrop your\b|\bfollow me\b"#).unwrap()
+});
+
+/// Engagement-ask patterns; replying under bait threads helps nobody.
+pub fn is_engagement_bait(text: &str) -> bool {
+    BAIT_RE.is_match(text)
+}
+
+pub fn has_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("http://") || lower.contains("https://") || lower.split_whitespace().any(|w| w.contains('.') && ["t.co/", ".com/", ".io/", ".dev/"].iter().any(|d| w.contains(d)))
+}
+
+/// A pod proxy: the top 3 handles wrote more than half of 10 or more replies.
+pub fn replies_are_concentrated(authors: &[String]) -> bool {
+    if authors.len() < 10 {
+        return false;
+    }
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for a in authors {
+        *counts.entry(a.to_ascii_lowercase()).or_default() += 1;
+    }
+    let mut top: Vec<usize> = counts.into_values().collect();
+    top.sort_unstable_by(|a, b| b.cmp(a));
+    top.iter().take(3).sum::<usize>() * 2 > authors.len()
 }
 
 /// Weighted engagement emphasizing explicit intent signals (bookmarks & reposts > replies > likes).
@@ -147,6 +190,16 @@ pub fn evaluate_outlier(sig: &OutlierSignals<'_>) -> OutlierReport {
     if looks_like_ratio_or_giveaway(m, sig.text) {
         raw -= 28.0;
     }
+    let bait = is_engagement_bait(sig.text);
+    if bait {
+        raw -= BAIT_PENALTY;
+    }
+    if !sig.is_reply && !sig.is_repost && sig.author_followers.is_some_and(|f| f > 0 && f <= SMALL_ORIGINAL_MAX_FOLLOWERS) {
+        raw += SMALL_ORIGINAL_BONUS;
+    }
+    if replies_are_concentrated(sig.reply_authors) {
+        raw -= REPLY_CONCENTRATION_PENALTY;
+    }
 
     let outlier_score = (raw.clamp(0.0, 100.0) * 10.0).round() / 10.0;
 
@@ -187,6 +240,8 @@ pub fn evaluate_outlier(sig: &OutlierSignals<'_>) -> OutlierReport {
         share_ratio,
         reply_headroom,
         why,
+        bait,
+        has_url: has_url(sig.text),
     }
 }
 
@@ -238,6 +293,8 @@ mod tests {
             has_media: false,
             text: "How do you decide when to split a monolith?",
             has_context: false,
+            is_reply: false,
+            reply_authors: &[],
         });
         let big = evaluate_outlier(&OutlierSignals {
             metrics: &Metrics { likes: 400, reposts: 20, replies: 190, bookmarks: 15, views: 95_000 },
@@ -248,6 +305,8 @@ mod tests {
             has_media: false,
             text: "Shipped a small update today.",
             has_context: false,
+            is_reply: false,
+            reply_authors: &[],
         });
 
         assert!(small.outlier_score > big.outlier_score + 20.0, "small={} big={}", small.outlier_score, big.outlier_score);
@@ -269,6 +328,8 @@ mod tests {
             has_media: true,
             text: "Why local-first tools feel twice as fast?",
             has_context: false,
+            is_reply: false,
+            reply_authors: &[],
         });
         assert!(rep.outlier_score >= 68.0, "score={}", rep.outlier_score);
         assert!(rep.breakout_flags.contains(&"high_view_efficiency".to_string()));
@@ -288,7 +349,93 @@ mod tests {
             has_media: false,
             text: "Drop a comment and I'll DM you my checklist!",
             has_context: false,
+            is_reply: false,
+            reply_authors: &[],
         });
         assert!(spam.outlier_score < 45.0, "spam score={}", spam.outlier_score);
+    }
+
+    const MID: Metrics = Metrics { likes: 120, reposts: 12, replies: 10, bookmarks: 10, views: 6_000 };
+
+    fn mid(text: &str, followers: Option<i64>, is_reply: bool, is_repost: bool, reply_authors: &[String]) -> OutlierReport {
+        evaluate_outlier(&OutlierSignals {
+            metrics: &MID,
+            age_minutes: 60,
+            author_followers: followers,
+            author_verified: false,
+            is_repost,
+            has_media: false,
+            text,
+            has_context: false,
+            is_reply,
+            reply_authors,
+        })
+    }
+
+    fn delta(a: &OutlierReport, b: &OutlierReport) -> f64 {
+        ((a.outlier_score - b.outlier_score) * 10.0).round() / 10.0
+    }
+
+    #[test]
+    fn engagement_bait_costs_exactly_fifteen_points() {
+        let plain = mid("Shipped the new parser today", Some(50_000), false, false, &[]);
+        assert!(plain.outlier_score > 20.0 && plain.outlier_score < 80.0, "baseline stays unclamped: {}", plain.outlier_score);
+        for bait in [
+            "Shipped the new parser today. Reply with your stack",
+            "Shipped the new parser today, RT if you agree",
+            "Shipped the new parser today. Like if you use Rust",
+            "Shipped the new parser today, comment PARSER for the link",
+            "Shipped the new parser today. Comment below and I'll send it",
+            "Shipped the new parser today. Drop your repo",
+            "Shipped the new parser today. Follow me for more",
+            "Shipped the new parser today. Reply \"yes\"",
+        ] {
+            let r = mid(bait, Some(50_000), false, false, &[]);
+            assert!(r.bait, "{bait}");
+            assert_eq!(delta(&plain, &r), BAIT_PENALTY, "{bait}");
+        }
+        for clean in ["Replying to your thread now", "Followed the docs", "Like it or not, tests matter", "Commenting on PRs is a skill"] {
+            assert!(!is_engagement_bait(clean), "{clean}");
+        }
+    }
+
+    #[test]
+    fn small_account_originals_get_five_points_and_replies_or_reposts_do_not() {
+        let text = "Shipped the new parser today";
+        let big = mid(text, Some(10_001), false, false, &[]);
+        let small = mid(text, Some(10_000), false, false, &[]);
+        let small_reply = mid(text, Some(10_000), true, false, &[]);
+        let unknown = mid(text, None, false, false, &[]);
+        // Follower count changes the reach terms too, so compare against the same follower count without the bonus.
+        assert_eq!(delta(&small, &small_reply), SMALL_ORIGINAL_BONUS);
+        let small_repost = mid(text, Some(10_000), false, true, &[]);
+        let big_repost = mid(text, Some(10_001), false, true, &[]);
+        assert_eq!(delta(&small, &small_repost), SMALL_ORIGINAL_BONUS + 6.0, "repost loses the bonus and takes its own -6");
+        assert!(delta(&small, &big) >= SMALL_ORIGINAL_BONUS, "small={} big={}", small.outlier_score, big.outlier_score);
+        assert!((delta(&small_repost, &big_repost)).abs() < SMALL_ORIGINAL_BONUS);
+        assert!(unknown.outlier_score > 0.0);
+    }
+
+    #[test]
+    fn concentrated_replies_cost_five_points_only_with_ten_or_more() {
+        let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pod = h(&["a", "b", "c", "a", "b", "c", "x", "y", "z", "a"]);
+        let spread = h(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "a"]);
+        let few = h(&["a", "a", "a", "a"]);
+        assert!(replies_are_concentrated(&pod));
+        assert!(!replies_are_concentrated(&spread));
+        assert!(!replies_are_concentrated(&few), "fewer than 10 replies is not evidence");
+        let text = "Shipped the new parser today";
+        let base = mid(text, Some(50_000), false, false, &[]);
+        assert_eq!(delta(&base, &mid(text, Some(50_000), false, false, &pod)), REPLY_CONCENTRATION_PENALTY);
+        assert_eq!(delta(&base, &mid(text, Some(50_000), false, false, &spread)), 0.0);
+    }
+
+    #[test]
+    fn links_are_marked_but_never_penalized() {
+        let plain = mid("Shipped the new parser today", Some(50_000), false, false, &[]);
+        let link = mid("Shipped the new parser today https://t.co/abc", Some(50_000), false, false, &[]);
+        assert!(link.has_url && !plain.has_url);
+        assert_eq!(link.outlier_score, plain.outlier_score);
     }
 }
