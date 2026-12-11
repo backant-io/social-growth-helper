@@ -6,6 +6,7 @@ pub mod filter;
 pub mod model;
 pub mod outlier;
 pub mod recover;
+pub mod replies;
 pub mod repo;
 pub mod score;
 pub mod search;

@@ -80,6 +80,8 @@ pub struct ScoutEnv<'a> {
     pub pause_ms: (u64, u64),
     /// Reopens the X window if it vanishes; `None` only waits for it to come back.
     pub relaunch: Option<&'a dyn BrowserRelauncher>,
+    /// Status pages the session may read for the reply-concentration check (0 turns it off).
+    pub reply_reads: u32,
 }
 
 impl ScoutEnv<'_> {
@@ -225,6 +227,42 @@ async fn user_idle_ms(env: &ScoutEnv<'_>) -> u64 {
         return u64::MAX;
     }
     d.eval_json(&selectors::user_idle_js()).await.ok().and_then(|v| v.as_u64()).unwrap_or(u64::MAX)
+}
+
+fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>, reply_authors: &[String]) -> super::outlier::OutlierReport {
+    evaluate_outlier(&OutlierSignals {
+        metrics,
+        age_minutes,
+        author_followers,
+        author_verified: post.author_verified,
+        is_repost: post.is_repost,
+        has_media: post.has_media || !post.resolved_media().is_empty(),
+        text: &post.text,
+        has_context: post.context_text().is_some(),
+        is_reply: post.replying_to.is_some(),
+        reply_authors,
+    })
+}
+
+/// Reads the reply authors under the strongest candidates (bounded by `budget`) and re-scores them with the
+/// reply-concentration check. A failed read only skips the check for that post; it never touches the session.
+async fn read_reply_concentration(env: &ScoutEnv<'_>, session_id: &str, candidates: &mut [Candidate], budget: &mut u32) {
+    use super::replies::{read_reply_authors, worth_reading};
+    let mut order: Vec<usize> = (0..candidates.len()).filter(|&i| worth_reading(&candidates[i].outlier, candidates[i].metrics.replies, candidates[i].post.is_repost)).collect();
+    order.sort_by(|&a, &b| candidates[b].outlier.outlier_score.total_cmp(&candidates[a].outlier.outlier_score));
+    for i in order {
+        if *budget == 0 || env.should_stop() {
+            return;
+        }
+        let c = &mut candidates[i];
+        let (Some(id), Some(handle)) = (c.post.id.clone(), c.post.handle.clone()) else { continue };
+        *budget -= 1;
+        let Some(res) = env.cancellable(read_reply_authors(env.browser, &handle, &id)).await else { return };
+        match res {
+            Ok(authors) => c.outlier = outlier_for(&c.post, &c.metrics, c.age_minutes, c.author_followers, &authors),
+            Err(e) => log::info!("scout {session_id}: skipped the reply check for {id}: {e}"),
+        }
+    }
 }
 
 /// Holds while the user is working in the X window or has paused the scout, then resumes (SCT-14).
@@ -575,6 +613,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let mut reloaded_this_target = false;
     let mut paused_total = Duration::ZERO;
     let mut thumb_budget = MAX_THUMBS_PER_SESSION;
+    let mut reply_budget = env.reply_reads;
     let initial_url = targets.first().map(String::as_str).unwrap_or(X_HOME_URL);
     if env
         .cancellable(async {
@@ -753,18 +792,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
             let age_secs = post.time.as_deref().and_then(parse_rfc3339_unix).map(|t| (cfg.now_unix - t).max(0)).unwrap_or(3600);
             let v = velocity(&metrics, age_secs);
-            let outlier = evaluate_outlier(&OutlierSignals {
-                metrics: &metrics,
-                age_minutes: age_secs / 60,
-                author_followers,
-                author_verified: post.author_verified,
-                is_repost: post.is_repost,
-                has_media: post.has_media || !post.resolved_media().is_empty(),
-                text: &post.text,
-                has_context: post.context_text().is_some(),
-                is_reply: post.replying_to.is_some(),
-                reply_authors: &[],
-            });
+            let outlier = outlier_for(&post, &metrics, age_secs / 60, author_followers, &[]);
             candidates.push(Candidate { post, metrics, age_minutes: age_secs / 60, velocity: v, author_followers, outlier, image: None });
             if search_mode {
                 lane_evaluated += 1;
@@ -775,6 +803,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
             log::info!("scout {session_id}: most posts were older than 6h and nothing is queued; widening to 12h");
         }
+        read_reply_concentration(env, session_id, &mut candidates, &mut reply_budget).await;
         attach_thumbnails(env, &mut candidates, &mut thumb_budget).await;
         if env.should_stop() {
             continue 'main;
@@ -1170,7 +1199,7 @@ mod tests {
     }
 
     fn env<'a>(f: &'a Fixture, b: &'a BrowserService, p: Arc<dyn CompletionProvider>) -> ScoutEnv<'a> {
-        ScoutEnv { db: &f.db, browser: b, completion: p, kill: &f.kill, sink: &f.sink, profile_id: &f.profile, stop: &f.stop, pause: &f.pause, thumbs_dir: None, idle_poll_ms: 2, pause_ms: (0, 0), relaunch: None }
+        ScoutEnv { db: &f.db, browser: b, completion: p, kill: &f.kill, sink: &f.sink, profile_id: &f.profile, stop: &f.stop, pause: &f.pause, thumbs_dir: None, idle_poll_ms: 2, pause_ms: (0, 0), relaunch: None, reply_reads: super::super::replies::REPLY_READS_PER_SESSION }
     }
 
     #[tokio::test]
@@ -1586,6 +1615,93 @@ mod tests {
         assert_eq!(s.reason, "queue_goal", "the same 9h-old posts queue once the window is 12h");
         assert_eq!((s.filtered.stale, s.queued), (4, 4));
         assert_eq!(fallback_steps(&f), vec!["widen_age"]);
+    }
+
+    const READ_REPLIES: &str = "data-testid=\"tweetText\"";
+
+    /// `n` strong posts (worth a status-page read) and a reply page written by `repliers`.
+    fn thread_mock(n: usize, repliers: &'static [&'static str]) -> MockDriver {
+        MockDriver::new().with_eval_fn(move |js| {
+            if js.contains("posts.push") {
+                let mut f = feed(n, 0);
+                for p in f["posts"].as_array_mut().unwrap() {
+                    p["metrics_label"] = json!("14 replies, 10 reposts, 120 likes, 10 bookmarks, 6000 views");
+                    p["text"] = json!("Shipped the new parser today");
+                }
+                return f;
+            }
+            if js.contains(READ_REPLIES) && !js.contains("posts.push") {
+                return json!(repliers.iter().enumerate().map(|(i, h)| json!({ "id": format!("9{i}"), "handle": h, "text": "r", "promoted": false, "metrics": "" })).collect::<Vec<_>>());
+            }
+            json!(null)
+        })
+    }
+
+    const POD: &[&str] = &["a", "b", "c", "a", "b", "c", "x", "y", "z", "a", "b"];
+    const SPREAD: &[&str] = &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"];
+
+    async fn stored_outlier(mock: MockDriver, reply_reads: u32) -> (f64, Fixture, MockDriver) {
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(1, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&ScoutEnv { reply_reads, ..env(&f, &b, Arc::new(UnconfiguredProvider)) }, &sid, &p).await;
+        assert_eq!(s.scored, 1);
+        let score: f64 = f.db.lock().unwrap().query_row("SELECT outlier_score FROM scout_evaluations", [], |r| r.get(0)).unwrap();
+        (score, f, mock)
+    }
+
+    fn status_reads(mock: &MockDriver) -> Vec<String> {
+        navigations(mock).into_iter().filter(|u| u.contains("/status/")).collect()
+    }
+
+    #[tokio::test]
+    async fn a_pod_thread_under_a_strong_candidate_costs_five_points() {
+        let (spread, _, m1) = stored_outlier(thread_mock(1, SPREAD), 6).await;
+        let (pod, _, m2) = stored_outlier(thread_mock(1, POD), 6).await;
+        let (unread, _, m3) = stored_outlier(thread_mock(1, POD), 0).await;
+        assert!(spread >= super::super::replies::REPLY_READ_MIN_OUTLIER && spread < 100.0, "candidate is strong but unclamped: {spread}");
+        assert_eq!(((spread - pod) * 10.0).round() / 10.0, super::super::outlier::REPLY_CONCENTRATION_PENALTY);
+        assert_eq!(unread, spread, "without a read there is no evidence and no delta");
+        assert_eq!(status_reads(&m1), vec!["https://x.com/user0/status/1000".to_string()]);
+        assert_eq!(status_reads(&m2).len(), 1);
+        assert!(status_reads(&m3).is_empty(), "visible-window sessions never open status pages");
+    }
+
+    #[tokio::test]
+    async fn weak_or_quiet_candidates_are_never_read() {
+        let mock = MockDriver::new().with_eval_fn(|js| if js.contains("posts.push") { feed(5, 0) } else { json!(null) });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(5, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert!(status_reads(&mock).is_empty(), "2-reply posts do not earn a status-page read");
+    }
+
+    #[tokio::test]
+    async fn status_page_reads_are_capped_per_session() {
+        let mock = thread_mock(10, POD);
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(10, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.scored, 10);
+        assert_eq!(status_reads(&mock).len(), super::super::replies::REPLY_READS_PER_SESSION as usize);
+    }
+
+    #[tokio::test]
+    async fn a_failed_reply_read_never_ends_or_warns_the_session() {
+        let mock = thread_mock(3, POD).with_eval_failure(|js| js.contains(READ_REPLIES) && !js.contains("posts.push"));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(50, Some(3));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!((s.reason.as_str(), s.queued), ("queue_goal", 3));
+        assert_eq!(status_reads(&mock).len(), 3);
+        assert!(!f.sink.0.lock().unwrap().iter().any(|(e, _)| e == "scout:warning" || e == "scout:error"));
     }
 
     #[test]
