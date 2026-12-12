@@ -2,7 +2,6 @@ use crate::browser::compat::{self, VersionCheck, VersionPolicy};
 use crate::browser::health::BrowserStatus;
 use crate::browser::discovery::{self, BrowserInstall, BrowserKind};
 use crate::browser::display::{self, DisplayServer};
-use crate::browser::managed;
 use crate::browser::service::{VisibleTweet, X_HOME_URL};
 use crate::browser::x_login::{self, NEED_X_LOGIN, X_LOGIN_URL};
 use crate::browser::{ChromeLaunchConfig, WindowBounds};
@@ -174,36 +173,24 @@ fn configured_browser_path(state: &AppState) -> AppResult<Option<PathBuf>> {
 }
 
 fn version_policy_for(install: &BrowserInstall) -> VersionPolicy {
-    if install.from_override || install.kind != BrowserKind::Managed {
-        VersionPolicy::External
-    } else {
+    // Production uses system Chrome / Chromium / Brave. CfT paths only appear via a manual override.
+    if install.kind == BrowserKind::Managed {
         VersionPolicy::Managed
+    } else {
+        VersionPolicy::External
     }
 }
 
-/// Prefer the Settings override; otherwise the app-owned Chrome for Testing under Application Support.
+/// Prefer the Settings override; otherwise system Google Chrome (or Chromium/Brave fallback).
+/// App-managed profiles (`x-default` / `x-scout` / `x-publish`) stay under the data directory.
 async fn resolve_browser(state: &AppState) -> AppResult<BrowserInstall> {
     let override_path = configured_browser_path(state)?;
-    if let Some(path) = override_path {
-        return Ok(discovery::discover_system(Some(&path))?);
-    }
-    let idle = !state.browser.is_running().await && !state.publish_browser.is_running().await && !state.scout_browser.is_running().await;
-    if idle {
-        let _ = managed::activate_staging_if_ready(&state.paths.managed_chrome_dir).await;
-    }
-    Ok(managed::ensure_installed(&state.http, &state.paths.managed_chrome_dir).await?)
+    Ok(discovery::discover_system(override_path.as_deref())?)
 }
 
 fn peek_browser(state: &AppState) -> Result<BrowserInstall, crate::browser::BrowserError> {
     let override_path = configured_browser_path(state).ok().flatten();
-    if let Some(path) = override_path {
-        return discovery::discover_system(Some(&path));
-    }
-    managed::resolve_install(&state.paths.managed_chrome_dir).ok_or_else(|| {
-        crate::browser::BrowserError::BinaryNotFound(
-            "Managed Chrome for Testing is not installed yet; it downloads on first open or shortly after launch.".into(),
-        )
-    })
+    discovery::discover_system(override_path.as_deref())
 }
 
 #[derive(Serialize)]
@@ -215,7 +202,7 @@ pub struct BrowserInfo {
     pub version_check: Option<VersionCheck>,
     pub display_server: DisplayServer,
     pub placement_hint: Option<String>,
-    /// Managed `x-default` has an `auth_token` Chrome for Testing can read (Network/Cookies path on macOS).
+    /// Managed `x-default` has an `auth_token` the system Chrome binary can read.
     pub x_logged_in: bool,
 }
 
@@ -296,8 +283,8 @@ pub async fn ensure_x_browser_open_at(app: &AppHandle, state: &AppState, start_u
     Ok(launched)
 }
 
-/// Whether the managed X profile has a login Chrome for Testing can use (live CDP cookies, or
-/// Network/Cookies `auth_token` on macOS/Windows / Default/Cookies on Linux).
+/// Whether the managed X profile has a login system Chrome can use (live CDP cookies, or
+/// Network/Cookies / Default/Cookies with an `auth_token` row).
 pub async fn x_login_is_usable(state: &AppState) -> bool {
     if state.browser.is_running().await {
         if let Ok(cookies) = state.browser.export_cookies().await {

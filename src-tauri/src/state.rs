@@ -19,7 +19,8 @@ pub struct AppPaths {
     pub publish_browser_profile_dir: PathBuf,
     /// Invisible Chrome profile Scout reads the feed in by default, seeded from `x-default`.
     pub scout_browser_profile_dir: PathBuf,
-    /// Chrome for Testing install root (`managed-chrome/current`, `staging`).
+    /// Legacy CfT install root (`managed-chrome/`). Unused by the system-Chrome launch path; kept so
+    /// an existing tree on disk is not orphaned from path resolution helpers.
     pub managed_chrome_dir: PathBuf,
     pub log_dir: PathBuf,
 }

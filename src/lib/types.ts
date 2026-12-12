@@ -70,7 +70,7 @@ export interface BrowserInfo {
   version_check: VersionCheck | null;
   display_server: DisplayServer;
   placement_hint: string | null;
-  /** Managed X profile has an auth_token Chrome for Testing can read. */
+  /** Managed X profile has an auth_token system Chrome can read. */
   x_logged_in: boolean;
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrowserKind {
-    /// App-owned Chrome for Testing under the data directory.
+    /// Leftover Chrome for Testing under `managed-chrome/` (Settings override only; not preferred).
     Managed,
     Chrome,
     Chromium,

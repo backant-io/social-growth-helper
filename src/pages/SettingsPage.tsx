@@ -269,14 +269,16 @@ export function BrowserPanel({
           )}
           <Disclosure summary="Use a different browser">
             <p className="mb-2 text-zinc-500">
-              By default the app downloads and updates its own Chrome for Testing
-              build. Override only for debugging.
+              By default the app uses your installed Google Chrome with an
+              app-managed profile (cookies stay in Social Growth Helper, not your
+              everyday Chrome). Install Chrome if the path above is missing.
+              Override only for debugging — avoid Chrome for Testing; X detects it.
             </p>
             <div className="flex gap-2">
               <input
                 aria-label="Browser path override"
                 className={`${inputCls} flex-1`}
-                placeholder="Optional override path (leave empty for managed Chrome)"
+                placeholder="Optional override path (leave empty for system Chrome)"
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
               />

@@ -77,7 +77,7 @@ pub struct AnalyticsPageCapture {
 pub enum BrowserError {
     #[error("forbidden CDP method attempted: {0}")]
     ForbiddenCdpMethod(String),
-    #[error("no managed browser ready. The app downloads Chrome for Testing into its data folder on first use; check the network or set a browser path in Settings. {0}")]
+    #[error("{0}")]
     BinaryNotFound(String),
     #[error("cdp error {code}: {message}")]
     CdpProtocol { code: i64, message: String },
