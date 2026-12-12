@@ -62,4 +62,21 @@ describe("growth mock", () => {
     expect((await g.follow("alicepark", false)).ok).toBe(true);
     expect((await g.follow("marc_dev", false)).message).toContain("Daily follow limit");
   });
+
+  it("searches and saves library items without posting", async () => {
+    const g = createMockGrowth();
+    const r = await g.librarySearch("local-first");
+    expect(r.kind).toBe("keyword");
+    expect(r.hits.length).toBeGreaterThan(0);
+    const saved = await g.librarySave({
+      post_id: r.hits[0].post_id,
+      handle: r.hits[0].handle,
+      text: r.hits[0].text,
+      metrics: r.hits[0].metrics,
+      source_query: r.query,
+    });
+    expect((await g.libraryList()).map((i) => i.id)).toContain(saved.id);
+    await g.libraryUnsave(saved.id);
+    expect(await g.libraryList()).toEqual([]);
+  });
 });

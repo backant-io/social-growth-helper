@@ -1,5 +1,5 @@
 import { p3 } from "../phase3/api";
-import type { Analysis, FirstHourPost, GrowthApi, GrowthSettings, ProfilesView, ReplyRow, WhatWorked } from "./growth";
+import type { Analysis, FirstHourPost, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, ReplyRow, SearchHit, WhatWorked } from "./growth";
 import { DEFAULT_GROWTH_SETTINGS, replyAsQueueItem } from "./growth";
 import type { WatchEntry } from "./types";
 
@@ -89,6 +89,7 @@ export function createMockGrowth(): GrowthApi {
     latest_capture: minutesAgo(30),
   };
   let followed: string[] = [];
+  const library: LibraryItem[] = [];
   return {
     settings: async () => settings,
     saveSettings: async (s) => {
@@ -162,6 +163,66 @@ export function createMockGrowth(): GrowthApi {
       return { analysis: a, message: null };
     },
     postCandidate: async (_handle, postId) => `cand-${postId}`,
+    libraryList: async (query) => {
+      const q = query?.trim().toLowerCase();
+      if (!q) return structuredClone(library);
+      return structuredClone(library.filter((i) => `${i.handle} ${i.text} ${i.source_query} ${i.niches.join(" ")}`.toLowerCase().includes(q)));
+    },
+    librarySave: async (item) => {
+      const existing = library.find((i) => i.post_id === item.post_id);
+      if (existing) return structuredClone(existing);
+      const row: LibraryItem = {
+        id: `lib-${item.post_id}`,
+        post_id: item.post_id,
+        handle: item.handle.replace(/^@/, ""),
+        text: item.text,
+        metrics: item.metrics,
+        niches: [],
+        saved_at: now(),
+        source_query: item.source_query,
+        author_name: item.author_name ?? "",
+        avatar_url: item.avatar_url ?? null,
+        posted_at: item.posted_at ?? null,
+      };
+      library.unshift(row);
+      return structuredClone(row);
+    },
+    libraryUnsave: async (id) => {
+      const i = library.findIndex((x) => x.id === id);
+      if (i >= 0) library.splice(i, 1);
+    },
+    librarySearch: async (query) => {
+      const q = query.trim();
+      if (!q) throw new Error("type a keyword or @handle");
+      const handle = q.startsWith("@");
+      const hits: SearchHit[] = [
+        {
+          post_id: "9001",
+          handle: handle ? q.slice(1) || "alicepark" : "alicepark",
+          text: "11 weeks of building a local-first sync engine. Here is what broke first:",
+          metrics: { likes: 1200, reposts: 40, replies: 95, bookmarks: 60, views: 90000 },
+          author_name: "Alice Park",
+          avatar_url: null,
+          posted_at: daysAgo(2, 9),
+          signal: "90K views · 1.6% eng · 1.5K weighted",
+          saved: library.some((i) => i.post_id === "9001"),
+          already_engaged: false,
+        },
+        {
+          post_id: "9002",
+          handle: "marc_dev",
+          text: "Unpopular: shipping Fridays beat big launch days for our indie tool.",
+          metrics: { likes: 420, reposts: 18, replies: 33, bookmarks: 55, views: 22000 },
+          author_name: "Marc",
+          avatar_url: null,
+          posted_at: daysAgo(4, 11),
+          signal: "22K views · 2.5% eng · 580 weighted",
+          saved: library.some((i) => i.post_id === "9002"),
+          already_engaged: false,
+        },
+      ];
+      return { query: q, kind: handle ? "handle" : "keyword", hits, message: null };
+    },
     whatWorked: async () => whatWorked,
     ownPostCandidate: async (postId) => `cand-own-${postId}`,
   };

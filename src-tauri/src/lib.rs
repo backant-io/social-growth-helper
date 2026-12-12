@@ -310,6 +310,10 @@ pub fn run() {
             growth::commands::growth_profile_analysis,
             growth::commands::growth_profile_read,
             growth::commands::growth_profile_post_candidate,
+            growth::commands::growth_library_list,
+            growth::commands::growth_library_save,
+            growth::commands::growth_library_unsave,
+            growth::commands::growth_library_search,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
         ])

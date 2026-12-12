@@ -1,7 +1,7 @@
 //! Tauri commands for Creator > Growth hacking. Opening a view reads SQLite only; browser reads and the Follow
 //! action happen on explicit clicks (or in the paced background worker).
 
-use super::{first_hour, get_settings, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
+use super::{first_hour, get_settings, library, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
 use crate::drafts::repo::{self as drepo, DraftView};
 use crate::error::{AppError, AppResult};
 use crate::phase3::Phase3;
@@ -9,7 +9,7 @@ use crate::publish::commands::engage_action;
 use crate::state::AppState;
 use crate::storage::repo::{get_preferences, save_preferences};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub fn growth_get_settings(state: State<'_, AppState>) -> GrowthSettings {
@@ -174,6 +174,76 @@ pub async fn growth_profile_read(app: AppHandle, state: State<'_, AppState>, p3:
 #[tauri::command]
 pub fn growth_profile_post_candidate(state: State<'_, AppState>, handle: String, post_id: String) -> AppResult<String> {
     profiles::candidate_for_post(&state.db.lock().unwrap(), &state.profile_id, &handle, &post_id)
+}
+
+// --- Library (Viral Tweets Library PR1: search + save; never auto-posts) ---
+
+#[tauri::command]
+pub fn growth_library_list(state: State<'_, AppState>, query: Option<String>) -> AppResult<Vec<library::LibraryItem>> {
+    library::list(&state.db.lock().unwrap(), &state.profile_id, query.as_deref())
+}
+
+#[tauri::command]
+pub fn growth_library_save(state: State<'_, AppState>, item: library::SaveInput) -> AppResult<library::LibraryItem> {
+    library::save(&state.db.lock().unwrap(), &state.profile_id, item)
+}
+
+#[tauri::command]
+pub fn growth_library_unsave(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    library::unsave(&state.db.lock().unwrap(), &state.profile_id, &id)
+}
+
+/// Keyword or `@handle` search on the invisible publish browser. Spends 2 budget units. Does not post.
+#[tauri::command]
+pub async fn growth_library_search(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, query: String) -> AppResult<library::SearchResult> {
+    let kind = library::parse_query(&query)?;
+    let display = match &kind {
+        library::QueryKind::Keyword(k) => k.clone(),
+        library::QueryKind::Handle(h) => format!("@{h}"),
+    };
+    let kind_label = match &kind {
+        library::QueryKind::Keyword(_) => "keyword",
+        library::QueryKind::Handle(_) => "handle",
+    };
+    {
+        let db = state.db.lock().unwrap();
+        crate::onboarding::require_acknowledged(&db)?;
+        if let Err(msg) = library::attended_search_allowed(&db, &state.profile_id, now_unix())? {
+            return Ok(library::SearchResult { query: display, kind: kind_label.into(), hits: vec![], message: Some(msg) });
+        }
+    }
+    if worker::should_yield(&p3) {
+        return Ok(library::SearchResult {
+            query: display,
+            kind: kind_label.into(),
+            hits: vec![],
+            message: Some("Try again when Scout or publishing is done.".into()),
+        });
+    }
+    crate::commands::ensure_publish_browser_ready(&state).await?;
+    {
+        let db = state.db.lock().unwrap();
+        library::record_search(&db, &state.profile_id, now_unix(), true, &display)?;
+    }
+    let _job = state.jobs.register("Searching the library");
+    match library::browse(&state.publish_browser, &kind).await {
+        Ok(posts) => {
+            let hits = library::to_hits(&state.db.lock().unwrap(), &state.profile_id, posts)?;
+            let _ = app.emit("growth:library", &display);
+            Ok(library::SearchResult {
+                query: display,
+                kind: kind_label.into(),
+                hits,
+                message: None,
+            })
+        }
+        Err(_) => Ok(library::SearchResult {
+            query: display,
+            kind: kind_label.into(),
+            hits: vec![],
+            message: Some("Couldn't reach X right now.".into()),
+        }),
+    }
 }
 
 // --- What worked ---

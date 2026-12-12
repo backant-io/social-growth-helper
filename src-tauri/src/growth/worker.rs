@@ -1,6 +1,8 @@
 //! Background reads for Growth hacking, on the invisible publish browser. Yields to the kill switch, publishing
 //! and Scout. First hour checks hot posts every few minutes (the view checks faster while it is open);
 //! Profiles reads at most one account at a time inside its slice of the analytics budget.
+//! Library keyword/@handle searches are attended (user click) in PR1 and share the same analytics unit budget;
+//! background niche refreshes stay for a later cut.
 
 use super::{first_hour, get_settings, now_unix, profiles};
 use crate::phase3::{Phase3, TauriSink};

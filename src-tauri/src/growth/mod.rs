@@ -1,9 +1,11 @@
 //! Creator > Growth hacking: First hour (answer replies under our fresh posts), Profiles (accounts in our niches
-//! to follow and learn from) and What worked (our own past posts). Viral posts lives in `formats`.
-//! Every public action stays one human click; reads are paced and use the invisible publish browser.
+//! to follow and learn from), Library (keyword/@handle viral search + save), and What worked (our own past posts).
+//! Viral posts lives in `formats`. Every public action stays one human click; reads are paced and use the
+//! invisible publish browser.
 
 pub mod commands;
 pub mod first_hour;
+pub mod library;
 pub mod profiles;
 pub mod what_worked;
 pub mod worker;

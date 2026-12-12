@@ -9,15 +9,17 @@ import { ComposeView, type ComposeRequest } from "./ComposeView";
 import { FirstHourView } from "./FirstHourView";
 import { ProfilesView } from "./ProfilesView";
 import { ResearchView } from "./ResearchView";
+import { LibraryView } from "./LibraryView";
 import { ViralPostsView } from "./ViralPostsView";
 import { WhatWorkedView } from "./WhatWorkedView";
 
 export type CreatorTab = "compose" | "growth";
-export type GrowthView = "first-hour" | "viral" | "research" | "profiles" | "what-worked";
+export type GrowthView = "first-hour" | "viral" | "library" | "research" | "profiles" | "what-worked";
 
 export const GROWTH_VIEWS: Array<{ id: GrowthView; label: string }> = [
   { id: "first-hour", label: "First hour" },
   { id: "viral", label: "Viral posts" },
+  { id: "library", label: "Library" },
   { id: "research", label: "Research" },
   { id: "profiles", label: "Profiles" },
   { id: "what-worked", label: "What worked" },
@@ -216,6 +218,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
               <GrowthSwitch value={view} onChange={setView} waiting={hot?.waiting ?? 0} />
               {view === "first-hour" && <FirstHourView onGoToSettings={onGoToSettings} />}
               {view === "viral" && <ViralPostsView locked={locked} refreshKey={viralKey} onVariation={toCompose} onCreateTemplates={createTemplates} onPendingChange={onPendingChange} />}
+              {view === "library" && <LibraryView locked={locked} />}
               {view === "research" && <ResearchView locked={locked} onGoToSettings={onGoToSettings} />}
               {view === "profiles" && <ProfilesView locked={locked} onVariation={toCompose} onGoToSettings={onGoToSettings} />}
               {view === "what-worked" && (
