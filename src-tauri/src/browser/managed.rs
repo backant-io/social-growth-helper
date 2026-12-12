@@ -1,4 +1,9 @@
-//! App-owned Chrome for Testing (CfT) install under the app data directory.
+//! Legacy Chrome for Testing (CfT) installer under the app data directory.
+//!
+//! **Not used on the production Scout / View on X / Publish path.** CfT fingerprints as automation;
+//! the app launches system Google Chrome (see [`super::discovery`]) with app-managed profiles instead.
+//! This module remains for unit coverage of the old download/promote flow and for a manual Settings
+//! override that still points at a leftover `managed-chrome/` tree.
 //!
 //! Download-on-first-run into Application Support / XDG data; prefer Stable channel builds
 //! at or above [`super::compat::MIN_TESTED_CHROME_MAJOR`]. Updates download into `staging/`

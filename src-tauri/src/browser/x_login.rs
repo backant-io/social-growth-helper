@@ -1,8 +1,8 @@
-//! Detect whether the managed `x-default` profile has an X login Chrome for Testing can use.
+//! Detect whether the managed `x-default` profile has an X login system Chrome can use.
 //!
-//! On macOS and Windows, Chromium stores cookies in `Default/Network/Cookies`. A leftover
-//! `Default/Cookies` file from system Chrome is encrypted under a different Safe Storage key, so
-//! CfT cannot read `auth_token` from it. Scout must not start from that silent empty state.
+//! Profiles live under the app data directory (`browser-profiles/x-default`, etc.) and are launched
+//! with the system Google Chrome binary (not Chrome for Testing). Cookie encryption therefore matches
+//! Google Chrome's Safe Storage key on this machine.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -13,17 +13,13 @@ pub const NEED_X_LOGIN: &str = "Log in to X in the app window, then try again.";
 /// X's login flow; open this when the managed profile has no usable session.
 pub const X_LOGIN_URL: &str = "https://x.com/i/flow/login";
 
-/// Cookie database Chrome for Testing can decrypt for this profile on this OS.
+/// Cookie database the system Chrome binary can decrypt for this profile on this OS.
 ///
-/// Prefers `Default/Network/Cookies` when present. On macOS/Windows a legacy `Default/Cookies` alone
-/// is never treated as usable (system-Chrome encryption). Linux still uses `Default/Cookies`.
+/// Prefers `Default/Network/Cookies` when present, otherwise `Default/Cookies`.
 pub fn usable_cookie_db(profile: &Path) -> Option<PathBuf> {
     let network = profile.join("Default").join("Network").join("Cookies");
     if network.is_file() {
         return Some(network);
-    }
-    if cfg!(any(target_os = "macos", target_os = "windows")) {
-        return None;
     }
     let legacy = profile.join("Default").join("Cookies");
     legacy.is_file().then_some(legacy)
@@ -34,7 +30,7 @@ fn host_is_x(host: &str) -> bool {
     h == "x.com" || h.ends_with(".x.com") || h == "twitter.com" || h.ends_with(".twitter.com")
 }
 
-/// Whether live CDP cookies include a non-empty `auth_token` for X (decryptable by the running CfT).
+/// Whether live CDP cookies include a non-empty `auth_token` for X.
 pub fn cookies_have_x_auth_token(cookies: &[Value]) -> bool {
     cookies.iter().any(|c| {
         c.get("name").and_then(Value::as_str) == Some("auth_token")
@@ -89,7 +85,7 @@ pub fn cookie_db_has_x_auth_token(db_path: &Path) -> bool {
     ok
 }
 
-/// File-based check: managed profile has a CfT-readable cookie DB that contains X `auth_token`.
+/// File-based check: managed profile has a cookie DB that contains X `auth_token`.
 pub fn profile_has_usable_x_login(profile: &Path) -> bool {
     usable_cookie_db(profile).is_some_and(|p| cookie_db_has_x_auth_token(&p))
 }
@@ -145,22 +141,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_default_cookies_alone_are_unusable_on_network_platforms() {
+    fn legacy_default_cookies_alone_are_usable_with_system_chrome() {
         let dir = tempdir().unwrap();
         let profile = dir.path().join("x-default");
         let legacy = profile.join("Default").join("Cookies");
         write_cookie_db(&legacy, &[(".x.com", "auth_token")]);
 
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
-            assert!(usable_cookie_db(&profile).is_none());
-            assert!(
-                !profile_has_usable_x_login(&profile),
-                "system-Chrome Default/Cookies cannot be decrypted by CfT"
-            );
-        } else {
-            assert!(usable_cookie_db(&profile).as_deref() == Some(legacy.as_path()));
-            assert!(profile_has_usable_x_login(&profile));
-        }
+        assert_eq!(usable_cookie_db(&profile).as_deref(), Some(legacy.as_path()));
+        assert!(profile_has_usable_x_login(&profile));
     }
 
     #[test]
