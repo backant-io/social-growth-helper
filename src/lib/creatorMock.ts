@@ -230,6 +230,29 @@ export function createMockCreator(): CreatorApi {
       drafts = [...created, ...drafts];
       return { batch_id: batch, drafts: created };
     },
+    assist: async (formatId, kind, topic, draftText = null) => {
+      const subject = topic.trim() || "shipping small things often";
+      if (kind === "rewrite" && !(draftText ?? "").trim()) throw new Error("add some draft text before asking for an edit assist");
+      const batch = id("batch");
+      const label = kind === "hooks" ? "Hook ideas" : kind === "thread_outline" ? "Thread outline" : "Edit assist";
+      const texts =
+        kind === "hooks"
+          ? [`Unpopular opinion: ${subject} is overrated.`, `Hot take: ${subject} hides the real work.`, `Everyone praises ${subject}. Few measure the cost.`]
+          : kind === "thread_outline"
+            ? [
+                `1. Open with why ${subject} fails\n2. One concrete example\n3. What to do instead\n4. Soft close`,
+                `1. Hook: a belief about ${subject}\n2. The cost nobody names\n3. A smaller alternative\n4. Invite a reply`,
+                `1. Contrarian line on ${subject}\n2. Proof from last week\n3. The reframe\n4. One next step`,
+              ]
+            : [
+                `Clearer: ${(draftText ?? subject).trim().slice(0, 120)}`,
+                `Tighter rewrite of the same point about ${subject}.`,
+                `Same intent, stronger opening — still about ${subject}.`,
+              ];
+      const created = texts.map((t) => ({ ...draft(t, "variant", formatId, batch, label), similarity: 0.1 }));
+      drafts = [...created, ...drafts];
+      return { batch_id: batch, drafts: created };
+    },
     variation: async (cid) => {
       const c = candidates.find((x) => x.id === cid);
       if (!c) throw new Error("that post is no longer in your list");

@@ -1,13 +1,13 @@
 //! Tauri commands for the OGC composer. Publishing is the only write to X and it needs the user's click.
 
+use super::compose::{self, FormatMatch};
 use super::drafts::{self, OgcDraft};
-use super::{CreatorSettings, Generated};
+use super::{AssistKind, CreatorSettings, Generated};
 use crate::error::{AppError, AppResult};
 use crate::formats::repo;
 use crate::phase3::Phase3;
 use crate::publish::gate;
 use crate::state::AppState;
-use super::compose::{self, FormatMatch};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -50,6 +50,29 @@ pub async fn creator_generate(state: State<'_, AppState>, format_id: String, top
 pub async fn creator_variation(state: State<'_, AppState>, candidate_id: String) -> AppResult<Generated> {
     let _job = state.jobs.register("Writing variations");
     super::generate_variation(&state.db, &state.profile_id, state.llm.as_ref(), &candidate_id).await
+}
+
+/// Template-first Content AI helpers (hooks, thread outline, rewrite). Fills editable drafts only;
+/// publishing still requires the Post confirm dialog and `creator_publish`.
+#[tauri::command]
+pub async fn creator_assist(
+    state: State<'_, AppState>,
+    format_id: String,
+    kind: AssistKind,
+    topic: String,
+    draft_text: Option<String>,
+) -> AppResult<Generated> {
+    let _job = state.jobs.register(kind.label());
+    super::generate_assist(
+        &state.db,
+        &state.profile_id,
+        state.llm.as_ref(),
+        &format_id,
+        kind,
+        &topic,
+        draft_text.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]

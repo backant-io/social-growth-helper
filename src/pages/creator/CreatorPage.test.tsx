@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { ASSIST_LABELS } from "../../lib/contentAssist";
 import type { FirstHourPost } from "../../lib/growth";
 import type { OgcDraft } from "../../lib/types";
 import { templateStat, untouched } from "./ComposeView";
@@ -71,10 +72,28 @@ describe("Draft row", () => {
     expect(html).toContain("+ Media");
   });
 
+  it("offers Edit assist beside Post, and Post still opens confirm rather than sending", () => {
+    const html = renderToStaticMarkup(
+      <DraftRow draft={draft()} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} onRewrite={() => undefined} />,
+    );
+    expect(html).toContain(ASSIST_LABELS.rewrite);
+    expect(html).toContain(">Post<");
+    expect(html).toContain("Rewrite into three editable drafts. Still needs Post confirm.");
+    // Confirm modal only appears after the user clicks Post.
+    expect(html).not.toContain("Post this to X?");
+  });
+
   it("offers Watch replies once posted", () => {
     const html = renderToStaticMarkup(<DraftRow draft={draft({ status: "published", published_url: "https://x.com/me/status/1" })} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} onWatchReplies={() => undefined} />);
     expect(html).toContain("Posted");
     expect(html).toContain("Watch replies →");
+  });
+});
+
+describe("Content AI helpers", () => {
+  it("exposes Hook ideas and Thread outline labels for Compose", () => {
+    expect(ASSIST_LABELS.hooks).toBe("Hook ideas");
+    expect(ASSIST_LABELS.thread_outline).toBe("Thread outline");
   });
 });
 
