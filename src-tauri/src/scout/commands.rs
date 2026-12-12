@@ -48,6 +48,8 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
     if matches!(params.feed_source.as_str(), "watchlist" | "both") && crate::phase3::get_watchlist(&state.db.lock().unwrap()).is_empty() {
         return Err(AppError::Validation("Add accounts to your watchlist in Settings first.".into()));
     }
+    // Background Scout seeds from x-default; without a CfT-readable auth_token it would empty-queue as logged_out.
+    crate::commands::require_usable_x_login(&app, &state).await?;
     let background = crate::commands::prepare_scout_browser(&state, || crate::commands::ensure_x_browser_open(&app, &state)).await?;
     let stop = Arc::new(StopSignal::new());
     let pause = Arc::new(AtomicBool::new(false));

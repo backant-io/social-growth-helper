@@ -14,6 +14,7 @@ pub mod launcher;
 pub mod managed;
 pub mod mock;
 pub mod service;
+pub mod x_login;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

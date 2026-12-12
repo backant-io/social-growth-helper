@@ -273,6 +273,7 @@ const mock = {
     version_check: null,
     display_server: "unknown",
     placement_hint: null,
+    x_logged_in: false,
   }),
   layout: (): LayoutStatus => ({ display_server: "unknown", placement_supported: false, hint: "Window layout is only available in the desktop app.", saved: false }),
 };
