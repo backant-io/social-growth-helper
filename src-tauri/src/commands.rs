@@ -4,6 +4,7 @@ use crate::browser::discovery::{self, BrowserInstall, BrowserKind};
 use crate::browser::display::{self, DisplayServer};
 use crate::browser::managed;
 use crate::browser::service::{VisibleTweet, X_HOME_URL};
+use crate::browser::x_login::{self, NEED_X_LOGIN, X_LOGIN_URL};
 use crate::browser::{ChromeLaunchConfig, WindowBounds};
 use crate::diagnostics::{self, DiagnosticsInput};
 use crate::error::{AppError, AppResult};
@@ -116,10 +117,11 @@ pub fn x_post_permalink(raw: &str) -> AppResult<String> {
 
 /// Shows a post inside the app's managed X window (the same Chrome profile and login Scout uses) instead of the
 /// system browser. Starts or attaches that window the way Scout does, loads the permalink and raises the window.
-/// It does not touch a running Scout session.
+/// It does not touch a running Scout session. Without a usable X login it opens the login page and asks calmly.
 #[tauri::command]
 pub async fn open_post_in_x(app: AppHandle, state: State<'_, AppState>, url: String) -> AppResult<()> {
     let url = x_post_permalink(&url)?;
+    require_usable_x_login(&app, &state).await?;
     ensure_x_browser_open(&app, &state).await?;
     state.browser.navigate(&url).await?;
     state.browser.bring_to_front().await?;
@@ -213,6 +215,8 @@ pub struct BrowserInfo {
     pub version_check: Option<VersionCheck>,
     pub display_server: DisplayServer,
     pub placement_hint: Option<String>,
+    /// Managed `x-default` has an `auth_token` Chrome for Testing can read (Network/Cookies path on macOS).
+    pub x_logged_in: bool,
 }
 
 #[tauri::command]
@@ -233,6 +237,7 @@ pub async fn browser_info(state: State<'_, AppState>) -> AppResult<BrowserInfo> 
         None => None,
     };
     let display_server = display::detect_system();
+    let x_logged_in = x_login_is_usable(&state).await;
     Ok(BrowserInfo {
         install,
         problem,
@@ -241,6 +246,7 @@ pub async fn browser_info(state: State<'_, AppState>) -> AppResult<BrowserInfo> 
         version_check,
         display_server,
         placement_hint: display_server.placement_hint().map(str::to_string),
+        x_logged_in,
     })
 }
 
@@ -258,6 +264,11 @@ pub fn set_browser_path(state: State<'_, AppState>, path: Option<String>) -> App
 
 /// Ensures the visible X Chrome window (used for login and Scout browsing) is open.
 pub async fn ensure_x_browser_open(app: &AppHandle, state: &AppState) -> AppResult<bool> {
+    ensure_x_browser_open_at(app, state, X_HOME_URL).await
+}
+
+/// Opens the managed X window at `start_url` when it is closed. Returns whether a new window was launched.
+pub async fn ensure_x_browser_open_at(app: &AppHandle, state: &AppState, start_url: &str) -> AppResult<bool> {
     {
         let db = state.db.lock().unwrap();
         onboarding::require_acknowledged(&db)?;
@@ -270,7 +281,7 @@ pub async fn ensure_x_browser_open(app: &AppHandle, state: &AppState) -> AppResu
     let cfg = ChromeLaunchConfig {
         binary_path: install.path,
         profile_dir: state.paths.browser_profile_dir.clone(),
-        start_url: X_HOME_URL.to_string(),
+        start_url: start_url.to_string(),
         width: 560,
         height: 900,
         invisible: false,
@@ -283,6 +294,46 @@ pub async fn ensure_x_browser_open(app: &AppHandle, state: &AppState) -> AppResu
         }
     }
     Ok(launched)
+}
+
+/// Whether the managed X profile has a login Chrome for Testing can use (live CDP cookies, or
+/// Network/Cookies `auth_token` on macOS/Windows / Default/Cookies on Linux).
+pub async fn x_login_is_usable(state: &AppState) -> bool {
+    if state.browser.is_running().await {
+        if let Ok(cookies) = state.browser.export_cookies().await {
+            return x_login::cookies_have_x_auth_token(&cookies);
+        }
+        return false;
+    }
+    x_login::profile_has_usable_x_login(&state.paths.browser_profile_dir)
+}
+
+/// Opens the managed X window on the login page (or raises it there) so the user can sign in once.
+pub async fn open_x_for_login(app: &AppHandle, state: &AppState) -> AppResult<()> {
+    let launched = ensure_x_browser_open_at(app, state, X_LOGIN_URL).await?;
+    if !launched {
+        state.browser.navigate(X_LOGIN_URL).await?;
+        state.browser.bring_to_front().await?;
+    }
+    Ok(())
+}
+
+/// Blocks Scout / View on X until the managed profile has a usable X login. Runs `open_login` first when not.
+pub async fn refuse_without_x_login<F, Fut>(state: &AppState, open_login: F) -> AppResult<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<()>>,
+{
+    if x_login_is_usable(state).await {
+        return Ok(());
+    }
+    open_login().await?;
+    Err(AppError::Validation(NEED_X_LOGIN.into()))
+}
+
+/// Blocks Scout / View on X until the managed profile has a usable X login. Opens the login window first.
+pub async fn require_usable_x_login(app: &AppHandle, state: &AppState) -> AppResult<()> {
+    refuse_without_x_login(state, || open_x_for_login(app, state)).await
 }
 
 fn copy_dir_skipping_locks(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -481,10 +532,15 @@ pub async fn ensure_scout_browser_ready(state: &AppState) -> AppResult<()> {
 }
 
 /// Opens the dedicated X Chrome window. Blocked until the rules of engagement are acknowledged, because
-/// the next step is logging in and working inside X.
+/// the next step is logging in and working inside X. When the managed profile has no usable login, opens
+/// the login page and returns a calm status so Settings / Scout can show it.
 #[tauri::command]
 pub async fn browser_launch_x(app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
-    ensure_x_browser_open(&app, &state).await
+    if x_login_is_usable(&state).await {
+        return ensure_x_browser_open(&app, &state).await;
+    }
+    open_x_for_login(&app, &state).await?;
+    Err(AppError::Validation(NEED_X_LOGIN.into()))
 }
 
 const MAIN_WINDOW: &str = "main";
@@ -1400,6 +1456,91 @@ mod tests {
         state.browser = std::sync::Arc::new(crate::browser::service::BrowserService::new(Box::new(visible.clone())));
         state.scout_browser = std::sync::Arc::new(crate::browser::service::BrowserService::new(Box::new(scout.clone())));
         (state, visible, scout)
+    }
+
+    fn write_x_auth_cookie_db(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cookies (
+                host_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                value TEXT NOT NULL,
+                encrypted_value BLOB NOT NULL
+            );
+            INSERT INTO cookies VALUES ('.x.com', 'auth_token', '', X'01');",
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn x_login_is_usable_when_network_cookies_have_auth_token() {
+        let dir = tempdir().unwrap();
+        let (state, _visible, _scout) = scout_test_state(dir.path());
+        assert!(!x_login_is_usable(&state).await);
+        write_x_auth_cookie_db(
+            &state.paths.browser_profile_dir.join("Default").join("Network").join("Cookies"),
+        );
+        assert!(x_login_is_usable(&state).await);
+    }
+
+    #[tokio::test]
+    async fn x_login_is_usable_from_live_cdp_cookies_when_the_window_is_open() {
+        let dir = tempdir().unwrap();
+        let (state, visible, _scout) = scout_test_state(dir.path());
+        state
+            .browser
+            .launch(ChromeLaunchConfig {
+                binary_path: dir.path().join("chrome"),
+                profile_dir: state.paths.browser_profile_dir.clone(),
+                start_url: X_HOME_URL.into(),
+                width: 560,
+                height: 900,
+                invisible: false,
+            })
+            .await
+            .unwrap();
+        assert!(!x_login_is_usable(&state).await, "an open window without auth_token is not logged in");
+        *visible.cookies.lock().unwrap() = vec![serde_json::json!({
+            "name": "auth_token",
+            "value": "tok",
+            "domain": ".x.com"
+        })];
+        assert!(x_login_is_usable(&state).await);
+    }
+
+    #[tokio::test]
+    async fn refuse_without_x_login_opens_login_and_returns_a_calm_status() {
+        let dir = tempdir().unwrap();
+        let (state, _visible, _scout) = scout_test_state(dir.path());
+        let mut opened = false;
+        let err = refuse_without_x_login(&state, || {
+            opened = true;
+            async { Ok(()) }
+        })
+        .await
+        .expect_err("Scout must not start without a usable login");
+        assert!(opened, "the managed X login window is opened first");
+        assert_eq!(err.to_string(), NEED_X_LOGIN);
+    }
+
+    #[tokio::test]
+    async fn refuse_without_x_login_allows_scout_when_logged_in() {
+        let dir = tempdir().unwrap();
+        let (state, _visible, _scout) = scout_test_state(dir.path());
+        write_x_auth_cookie_db(
+            &state.paths.browser_profile_dir.join("Default").join("Network").join("Cookies"),
+        );
+        let mut opened = false;
+        refuse_without_x_login(&state, || {
+            opened = true;
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert!(!opened, "already logged in; do not force the login window");
     }
 
     #[tokio::test]

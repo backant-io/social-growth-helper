@@ -10,10 +10,11 @@ const base: BrowserInfo = {
   version_check: null,
   display_server: "x11",
   placement_hint: null,
+  x_logged_in: true,
 };
 
 describe("browserNotices", () => {
-  it("is empty for a current Chrome on X11 or macOS", () => {
+  it("is empty for a current Chrome on X11 or macOS when logged in", () => {
     const ok = { status: "ok" as const, version: "157.0.1.2", major: 157, min_tested_major: 140, warning: null };
     expect(browserNotices({ ...base, version_check: ok })).toEqual([]);
   });
@@ -26,5 +27,10 @@ describe("browserNotices", () => {
   it("shows the Wayland hint without treating it as an error", () => {
     const n = browserNotices({ ...base, display_server: "wayland", placement_hint: "You are on Wayland" });
     expect(n).toEqual([{ id: "window-placement", text: "You are on Wayland" }]);
+  });
+
+  it("asks for an X login when the managed profile has none", () => {
+    const n = browserNotices({ ...base, x_logged_in: false });
+    expect(n).toEqual([{ id: "x-login", text: "Log in to X in the app window once. Scout needs that login." }]);
   });
 });
