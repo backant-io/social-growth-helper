@@ -1,5 +1,5 @@
 import type { CreatorApi } from "./creatorApi";
-import type { FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, ViralThresholds, WatchEntry } from "./types";
+import type { FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, ViralThresholds, WatchEntry } from "./types";
 
 let seq = 0;
 const id = (p: string) => `${p}-${++seq}`;
@@ -91,6 +91,7 @@ export function createMockCreator(): CreatorApi {
   candidates[1].format_id = formats[0].id;
   let watch: WatchEntry[] = [];
   let drafts: OgcDraft[] = [];
+  let queue: PostQueueItem[] = [];
   let thresholds: ViralThresholds = { min_engagement: 150, reach_multiple: 0.25, bookmark_ratio: 0.15, min_bookmarks: 15, assumed_followers: 5000 };
   let settings = { similarity_threshold: 0.5, max_chars: 280 };
 
@@ -280,13 +281,54 @@ export function createMockCreator(): CreatorApi {
     },
     setMedia: async (did, paths) => replaceDraft({ ...find(did), media_paths: paths }),
     discard: async (did) => {
+      queue = queue.filter((q) => q.draft_id !== did);
       replaceDraft({ ...find(did), status: "discarded" });
     },
     reopen: async (did) => replaceDraft({ ...find(did), status: "draft", error_message: null }),
     publish: async (did, expected) => {
       const d = find(did);
       if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
+      queue = queue.filter((q) => q.draft_id !== did);
       return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+    },
+    queueList: async () =>
+      queue
+        .map((q) => ({ ...q, draft: find(q.draft_id) }))
+        .sort((a, b) => {
+          if (!a.scheduled_for && b.scheduled_for) return -1;
+          if (a.scheduled_for && !b.scheduled_for) return 1;
+          return (a.scheduled_for ?? "").localeCompare(b.scheduled_for ?? "") || a.position - b.position;
+        }),
+    queueAdd: async (draftId, scheduledFor) => {
+      const d = find(draftId);
+      if (!d.edited_text.trim()) throw new Error("write something before adding it to the queue");
+      if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be queued`);
+      const existing = queue.find((q) => q.draft_id === draftId);
+      if (existing) {
+        const next = { ...existing, scheduled_for: scheduledFor, draft: d };
+        queue = queue.map((q) => (q.id === existing.id ? next : q));
+        return next;
+      }
+      const item: PostQueueItem = {
+        id: id("q"),
+        draft_id: draftId,
+        scheduled_for: scheduledFor,
+        position: queue.length + 1,
+        created_at: now(),
+        draft: d,
+      };
+      queue = [...queue, item];
+      return item;
+    },
+    queueRemove: async (qid) => {
+      queue = queue.filter((q) => q.id !== qid);
+    },
+    queueReschedule: async (qid, scheduledFor) => {
+      const cur = queue.find((q) => q.id === qid);
+      if (!cur) throw new Error("queue item not found");
+      const next = { ...cur, scheduled_for: scheduledFor, draft: find(cur.draft_id) };
+      queue = queue.map((q) => (q.id === qid ? next : q));
+      return next;
     },
   };
 }

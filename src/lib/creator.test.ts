@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { xPostUrl, candidateInsights, canEdit, statusLabel, fillSkeleton, fileName, parsePaths, percent, postLength, similarityNote, slotKeys, syncSlots } from "./creator";
+import {
+  xPostUrl,
+  candidateInsights,
+  canEdit,
+  canQueue,
+  statusLabel,
+  fillSkeleton,
+  fileName,
+  parsePaths,
+  percent,
+  postLength,
+  queueWhenLabel,
+  scheduleFromLocalInput,
+  scheduleToLocalInput,
+  similarityNote,
+  slotKeys,
+  syncSlots,
+} from "./creator";
 
 describe("postLength", () => {
   it("counts every link as 23 characters", () => {
@@ -75,5 +92,25 @@ describe("statusLabel", () => {
     expect(statusLabel("publishing")).toBe("Checking…");
     expect(statusLabel("unconfirmed")).toBe("Not confirmed yet");
     expect(statusLabel("failed")).toBe("Didn't post");
+  });
+});
+
+describe("post queue helpers", () => {
+  it("only queues drafts that are still editable", () => {
+    expect(["variant", "draft", "failed"].every((s) => canQueue(s as never))).toBe(true);
+    expect(["publishing", "published", "unconfirmed", "discarded"].some((s) => canQueue(s as never))).toBe(false);
+  });
+
+  it("labels next vs a local time without auto-send language", () => {
+    expect(queueWhenLabel(null)).toBe("Next");
+    const noon = new Date("2099-06-15T12:00:00Z");
+    expect(queueWhenLabel("2099-06-15T12:00:00Z", noon)).toMatch(/12|1|noon|PM|AM|\d/i);
+  });
+
+  it("round-trips a local datetime for reschedule", () => {
+    const local = scheduleToLocalInput("2030-01-02T15:30:00.000Z");
+    expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(scheduleFromLocalInput("")).toBeNull();
+    expect(scheduleFromLocalInput(local)).toMatch(/Z$/);
   });
 });

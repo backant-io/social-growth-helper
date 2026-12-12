@@ -2,10 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import type { FirstHourPost } from "../../lib/growth";
-import type { OgcDraft } from "../../lib/types";
+import type { OgcDraft, PostQueueItem } from "../../lib/types";
 import { templateStat, untouched } from "./ComposeView";
 import { CreatorPage, GROWTH_VIEWS, liveStripPost } from "./CreatorPage";
 import { DraftRow, outcomeLine } from "./DraftRow";
+import { QueuePanel } from "./QueuePanel";
 import { viralSignal } from "./ViralPostsView";
 
 const draft = (over: Partial<OgcDraft> = {}): OgcDraft => ({
@@ -70,6 +71,7 @@ describe("Draft row", () => {
     expect(html).not.toContain("Open the X window");
     expect(html).toContain(">Post<");
     expect(html).toContain("+ Media");
+    expect(html).toContain(">Queue<");
   });
 
   it("offers Edit assist beside Post, and Post still opens confirm rather than sending", () => {
@@ -94,6 +96,39 @@ describe("Content AI helpers", () => {
   it("exposes Hook ideas and Thread outline labels for Compose", () => {
     expect(ASSIST_LABELS.hooks).toBe("Hook ideas");
     expect(ASSIST_LABELS.thread_outline).toBe("Thread outline");
+  });
+});
+
+describe("Post queue ownership gate", () => {
+  const item = (over: Partial<PostQueueItem> = {}): PostQueueItem => ({
+    id: "q1",
+    draft_id: "d1",
+    scheduled_for: null,
+    position: 1,
+    created_at: "",
+    draft: draft({ edited_text: "queued text" }),
+    ...over,
+  });
+
+  it("shows queued items with Post that still requires confirm — never auto-send copy", () => {
+    const html = renderToStaticMarkup(
+      <QueuePanel items={[item(), item({ id: "q2", draft_id: "d2", scheduled_for: "2099-01-01T12:00:00Z", draft: draft({ id: "d2", edited_text: "later" }) })]} locked={false} onChanged={() => undefined} onDraftChanged={() => undefined} />,
+    );
+    expect(html).toContain("Queue · 2");
+    expect(html).toContain("queued text");
+    expect(html).toContain("Nothing posts until you confirm.");
+    expect(html).not.toContain("Autopilot");
+    expect(html).not.toContain("auto-post");
+    expect(html).toContain(">Post<");
+    expect(html).toContain(">Remove<");
+    expect(html).toContain(">Reschedule<");
+    // Confirm modal is closed until Post is clicked — ownership gate stays in the UI.
+    expect(html).not.toContain("Post this to X?");
+  });
+
+  it("hides when the queue is empty", () => {
+    const html = renderToStaticMarkup(<QueuePanel items={[]} locked={false} onChanged={() => undefined} onDraftChanged={() => undefined} />);
+    expect(html).toBe("");
   });
 });
 

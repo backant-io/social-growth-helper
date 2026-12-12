@@ -591,3 +591,13 @@ export interface Generated {
 
 /** Template-first Content AI helpers. Generate editable drafts only; never auto-post. */
 export type AssistKind = "hooks" | "thread_outline" | "rewrite";
+
+/** A Creator draft waiting for an explicit Post confirm. Time is a reminder only. */
+export interface PostQueueItem {
+  id: string;
+  draft_id: string;
+  scheduled_for: string | null;
+  position: number;
+  created_at: string;
+  draft: OgcDraft;
+}

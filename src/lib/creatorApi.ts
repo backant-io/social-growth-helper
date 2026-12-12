@@ -13,6 +13,7 @@ import type {
   Generated,
   ManualPost,
   OgcDraft,
+  PostQueueItem,
   Processed,
   ScanSummary,
   ViralThresholds,
@@ -49,6 +50,10 @@ export interface CreatorApi {
   discard(id: string): Promise<void>;
   reopen(id: string): Promise<OgcDraft>;
   publish(id: string, expectedText: string): Promise<OgcDraft>;
+  queueList(): Promise<PostQueueItem[]>;
+  queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
+  queueRemove(id: string): Promise<void>;
+  queueReschedule(id: string, scheduledFor: string | null): Promise<PostQueueItem>;
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -89,6 +94,10 @@ const tauriCreator: CreatorApi = {
   discard: (id) => call("creator_discard", { id }),
   reopen: (id) => call("creator_reopen", { id }),
   publish: (id, expectedText) => call("creator_publish", { id, expectedText }),
+  queueList: () => call("creator_queue_list"),
+  queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
+  queueRemove: (id) => call("creator_queue_remove", { id }),
+  queueReschedule: (id, scheduledFor) => call("creator_queue_reschedule", { id, scheduledFor }),
 };
 
 let mockInstance: CreatorApi | null = null;

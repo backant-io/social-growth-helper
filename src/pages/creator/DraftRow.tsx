@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { canEdit, fileName, hasPlaceholders, parsePaths, postLength, similarityNote } from "../../lib/creator";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
+import { canEdit, canQueue, fileName, hasPlaceholders, parsePaths, postLength, similarityNote } from "../../lib/creator";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { creatorApi } from "../../lib/creatorApi";
 import type { OgcDraft } from "../../lib/types";
@@ -12,8 +12,10 @@ interface Props {
   maxChars: number;
   locked: boolean;
   assistBusy?: boolean;
+  queued?: boolean;
   onChanged: (d: OgcDraft) => void;
   onRemoved: (id: string) => void;
+  onQueued?: () => void;
   onWatchReplies?: () => void;
   /** Edit-and-post assist: fills new editable drafts; never posts without confirm. */
   onRewrite?: (text: string) => void;
@@ -36,7 +38,7 @@ export function outcomeLine(d: Pick<OgcDraft, "status" | "error_message">): { te
 }
 
 /** One draft in the batch, in Scout's reply-box grammar: borderless text, icon actions, one high-contrast Post. */
-export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = false, onChanged, onRemoved, onWatchReplies, onRewrite }: Props) {
+export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = false, queued = false, onChanged, onRemoved, onQueued, onWatchReplies, onRewrite }: Props) {
   const api = creatorApi();
   const online = useOnlineStatus();
   const [text, setText] = useState(draft.edited_text);
@@ -45,6 +47,7 @@ export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = fals
   const [confirming, setConfirming] = useState<OgcDraft | null>(null);
   const [mediaOpen, setMediaOpen] = useState(false);
   const [pathInput, setPathInput] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => setText(draft.edited_text), [draft.edited_text]);
 
@@ -78,6 +81,20 @@ export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = fals
     if (locked || over || !text.trim()) return;
     const saved = dirty ? await save() : draft;
     if (saved) setConfirming(saved);
+  }
+
+  async function addToQueue() {
+    if (locked || over || !text.trim() || !canQueue(draft.status)) return;
+    const saved = dirty ? await save() : draft;
+    if (!saved) return;
+    const ok = await run(async () => {
+      await api.queueAdd(saved.id, null);
+      return true;
+    });
+    if (ok) {
+      setNotice("In queue");
+      onQueued?.();
+    }
   }
 
   async function attach() {
@@ -196,6 +213,17 @@ export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = fals
           </div>
           <div className="flex items-center gap-3">
             {(length > 240 || over) && <span className={`text-xs tabular-nums ${over ? "text-rose-600 dark:text-rose-400" : muted}`}>{length}/{maxChars}</span>}
+            {canQueue(draft.status) && (
+              <button
+                type="button"
+                className={`${muted} text-sm underline-offset-2 hover:underline disabled:opacity-40`}
+                disabled={busy || locked || !text.trim() || over}
+                title={queued ? "Already in the queue — open Queue to reschedule" : "Add to queue (still needs Post confirm later)"}
+                onClick={() => void addToQueue()}
+              >
+                {queued ? "Queued" : "Queue"}
+              </button>
+            )}
             <button
               type="button"
               className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950"
@@ -208,6 +236,7 @@ export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = fals
           </div>
         </div>
       )}
+      {notice && !error && <p className={`mt-2 text-sm ${muted}`}>{notice}</p>}
 
       {draft.status === "published" && (
         <p className={`mt-2 text-sm ${muted}`}>

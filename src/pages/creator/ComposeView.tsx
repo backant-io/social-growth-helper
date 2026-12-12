@@ -4,9 +4,10 @@ import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
-import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft } from "../../lib/types";
+import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem } from "../../lib/types";
 import { DraftRow } from "./DraftRow";
 import { FormatEditor } from "./FormatEditor";
+import { QueuePanel } from "./QueuePanel";
 
 export type ComposeRequest = { kind: "batch"; drafts: OgcDraft[]; label: string } | { kind: "template"; formatId: string };
 
@@ -78,6 +79,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const [archived, setArchived] = useState(false);
   const [formats, setFormats] = useState<FormatRecord[] | null>(null);
   const [drafts, setDrafts] = useState<OgcDraft[]>([]);
+  const [queue, setQueue] = useState<PostQueueItem[]>([]);
   const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280 });
   const [busy, setBusy] = useState<string | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
@@ -107,12 +109,17 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   }, [loadFormats]);
 
   useEffect(() => {
-    Promise.all([capi.drafts(), capi.settings()])
-      .then(([d, s]) => {
+    Promise.all([capi.drafts(), capi.settings(), capi.queueList()])
+      .then(([d, s, q]) => {
         setDrafts(d);
         setSettings(s);
+        setQueue(q);
       })
       .catch((e) => setError(message(e)));
+  }, [capi]);
+
+  const refreshQueue = useCallback(() => {
+    capi.queueList().then(setQueue).catch((e) => setError(message(e)));
   }, [capi]);
 
   useEffect(() => {
@@ -256,7 +263,11 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   };
 
   const changed = (u: OgcDraft) => setDrafts((cur) => cur.map((x) => (x.id === u.id ? u : x)));
-  const removed = (id: string) => setDrafts((cur) => cur.filter((x) => x.id !== id));
+  const removed = (id: string) => {
+    setDrafts((cur) => cur.filter((x) => x.id !== id));
+    setQueue((cur) => cur.filter((q) => q.draft_id !== id));
+  };
+  const queuedIds = new Set(queue.map((q) => q.draft_id));
   const row = (d: OgcDraft) => (
     <DraftRow
       key={d.id}
@@ -265,10 +276,20 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       maxChars={settings.max_chars}
       locked={locked}
       assistBusy={busy === "rewrite"}
+      queued={queuedIds.has(d.id)}
       onChanged={changed}
       onRemoved={removed}
+      onQueued={refreshQueue}
       onWatchReplies={onWatchReplies}
       onRewrite={selected ? (text) => void assist("rewrite", text) : undefined}
+    />
+  );
+  const queueBlock = (
+    <QueuePanel
+      items={queue}
+      locked={locked}
+      onChanged={setQueue}
+      onDraftChanged={changed}
     />
   );
 
@@ -313,6 +334,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
           </p>
         )}
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+        {queueBlock}
         <div className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800" aria-label="Drafts">
           {batch.map(row)}
         </div>
@@ -367,6 +389,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   return (
     <div className="space-y-3">
+      {queueBlock}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Segmented
           label="Sort templates"

@@ -73,6 +73,39 @@ export function canEdit(s: DraftStatus): boolean {
   return s === "variant" || s === "draft" || s === "failed";
 }
 
+export function canQueue(s: DraftStatus): boolean {
+  return s === "variant" || s === "draft" || s === "failed";
+}
+
+/** Local datetime-local value ↔ RFC3339 UTC for the post queue. Empty means "next to post". */
+export function scheduleToLocalInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function scheduleFromLocalInput(value: string): string | null {
+  const v = value.trim();
+  if (!v) return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/** Calm one-line label for a queue slot. */
+export function queueWhenLabel(scheduledFor: string | null | undefined, now = new Date()): string {
+  if (!scheduledFor) return "Next";
+  const d = new Date(scheduledFor);
+  if (Number.isNaN(d.getTime())) return "Next";
+  const sameDay = d.toDateString() === now.toDateString();
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (sameDay) return time;
+  const day = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${day}, ${time}`;
+}
+
 export function blankBlueprint(): FormatBlueprint {
   return { name: "", archetype: "other", hook_formula: "", structural_pattern: "", skeleton: "", slots: [], media_hint: "" };
 }
