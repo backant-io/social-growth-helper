@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
+import { composeQualityFlags } from "../../lib/composeQuality";
 import { canEdit, canQueue, canSave, fileName, hasPlaceholders, parsePaths, postLength, similarityNote } from "../../lib/creator";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { creatorApi } from "../../lib/creatorApi";
@@ -75,6 +76,7 @@ export function DraftRow({
   const length = postLength(text);
   const over = length > maxChars;
   const note = similarityNote(draft.similarity, threshold);
+  const qualityFlags = composeQualityFlags(text);
   const outcome = outcomeLine(draft);
 
   async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -158,6 +160,7 @@ export function DraftRow({
   if (confirming) {
     if (confirming.similarity !== null && confirming.similarity >= threshold) warnings.push(`${Math.round(confirming.similarity * 100)}% overlap with the source post.`);
     if (hasPlaceholders(confirming.edited_text)) warnings.push("It still has {placeholders} to fill in.");
+    warnings.push(...composeQualityFlags(confirming.edited_text));
   }
 
   return (
@@ -196,6 +199,12 @@ export function DraftRow({
       )}
 
       {editable && note.tone === "warn" && <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">{note.text}</p>}
+      {editable &&
+        qualityFlags.map((flag) => (
+          <p key={flag} className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+            {flag}
+          </p>
+        ))}
 
       {mediaOpen && editable && (
         <form

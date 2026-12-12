@@ -87,6 +87,40 @@ describe("Draft row", () => {
     expect(html).not.toContain("Post this to X?");
   });
 
+  it("flags engagement asks and hashtag stuffing without removing Post", () => {
+    const bait = renderToStaticMarkup(
+      <DraftRow
+        draft={draft({ edited_text: "Big news — Reply YES and I'll send the deck." })}
+        threshold={0.5}
+        maxChars={280}
+        locked={false}
+        onChanged={() => undefined}
+        onRemoved={() => undefined}
+      />,
+    );
+    expect(bait).toContain("Looks like an engagement ask. X often devalues these.");
+    expect(bait).toContain(">Post<");
+
+    const tags = renderToStaticMarkup(
+      <DraftRow
+        draft={draft({ edited_text: "Shipped #rust #tauri #desktop today" })}
+        threshold={0.5}
+        maxChars={280}
+        locked={false}
+        onChanged={() => undefined}
+        onRemoved={() => undefined}
+      />,
+    );
+    expect(tags).toContain("Three or more hashtags — that can look like stuffing.");
+    expect(tags).toContain(">Post<");
+
+    const clean = renderToStaticMarkup(
+      <DraftRow draft={draft({ edited_text: "We shipped the pricing page this week." })} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} />,
+    );
+    expect(clean).not.toContain("engagement ask");
+    expect(clean).not.toContain("hashtags");
+  });
+
   it("offers Watch replies once posted", () => {
     const html = renderToStaticMarkup(<DraftRow draft={draft({ status: "published", published_url: "https://x.com/me/status/1" })} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} onWatchReplies={() => undefined} />);
     expect(html).toContain("Posted");
