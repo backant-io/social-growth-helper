@@ -475,10 +475,14 @@ function WinnersFlopsGallery({ data }: { data: WidgetQueryResult }) {
 
   const renderRow = (row: Record<string, unknown>, idx: number) => {
     const isExternal = Number(row.is_external ?? 0) === 1 || String(row.draft_kind) === "external";
+    const visits = row.profile_visits == null || row.profile_visits === "" ? null : asNumber(row.profile_visits);
+    const clicks = row.link_clicks == null || row.link_clicks === "" ? null : asNumber(row.link_clicks);
     const meta = [
       isExternal ? "External" : kindLabel(String(row.draft_kind ?? "post")),
       String(row.model_family ?? ""),
       `${formatCompact(asNumber(row.impressions))} impressions`,
+      visits != null && visits > 0 ? `${formatCompact(visits)} profile visits` : null,
+      clicks != null && clicks > 0 ? `${formatCompact(clicks)} link clicks` : null,
       `${asNumber(row.engagement_rate).toFixed(2)}% engagement`,
     ].filter(Boolean);
     return (

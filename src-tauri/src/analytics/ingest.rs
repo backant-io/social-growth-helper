@@ -423,6 +423,28 @@ mod tests {
     }
 
     #[test]
+    fn stores_profile_visits_and_link_clicks_on_post_snapshots() {
+        let (_d, conn, pid) = setup();
+        let now = now_unix_secs();
+        let item = compute_schedule(&conn, &pid, now).unwrap().items.remove(0);
+        let mut m = metrics(Some(4200), 88);
+        m.profile_visits = Some(64);
+        m.link_clicks = Some(17);
+        m.source = "graphql".into();
+        assert!(ingest_post_metrics(&conn, &pid, &item, &m, now).unwrap());
+
+        let (visits, clicks, source): (i64, i64, String) = conn
+            .query_row(
+                "SELECT profile_visits, link_clicks, json_extract(raw_json, '$.extraction_source')
+                 FROM analytics_snapshots WHERE platform_post_id = '9001'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((visits, clicks, source.as_str()), (64, 17, "graphql"));
+    }
+
+    #[test]
     fn rejects_impossible_numbers_instead_of_storing_them() {
         let (_d, conn, pid) = setup();
         let now = now_unix_secs();

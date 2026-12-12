@@ -113,6 +113,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "ogc_post_queue",
         sql: include_str!("migrations/0020_ogc_post_queue.sql"),
     },
+    Migration {
+        version: 21,
+        name: "post_analytics",
+        sql: include_str!("migrations/0021_post_analytics.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

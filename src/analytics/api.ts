@@ -87,6 +87,8 @@ interface PreviewPostRow {
   replies: number;
   reposts: number;
   bookmarks: number;
+  profile_visits?: number | null;
+  link_clicks?: number | null;
   engagement_rate: number;
   is_external: number;
 }
@@ -112,6 +114,8 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     replies: 28,
     reposts: 19,
     bookmarks: 64,
+    profile_visits: 186,
+    link_clicks: 42,
     engagement_rate: 3.18,
     is_external: 0,
   },
@@ -135,6 +139,8 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     replies: 17,
     reposts: 12,
     bookmarks: 39,
+    profile_visits: 95,
+    link_clicks: 11,
     engagement_rate: 3.01,
     is_external: 0,
   },
@@ -158,6 +164,8 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     replies: 41,
     reposts: 52,
     bookmarks: 210,
+    profile_visits: 310,
+    link_clicks: 78,
     engagement_rate: 4.26,
     is_external: 0,
   },
@@ -519,6 +527,8 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
           "context_author",
           "context_text",
           "impressions",
+          "profile_visits",
+          "link_clicks",
           "engagement_rate",
           "edit_distance",
           "is_external",

@@ -393,6 +393,8 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                     "context_author".into(),
                     "context_text".into(),
                     "impressions".into(),
+                    "profile_visits".into(),
+                    "link_clicks".into(),
                     "engagement_rate".into(),
                     "edit_distance".into(),
                     "is_external".into(),

@@ -220,14 +220,31 @@ pub const ACCOUNT_ANALYTICS_DOM_JS: &str = r#"(() => {
 pub const POST_ANALYTICS_DOM_JS: &str = r#"(() => {
   const url = location.href || '';
   const bodyText = (document.body?.innerText || '').slice(0, 4000);
+  const lowerBody = bodyText.toLowerCase();
+  let state = 'ok';
+  if (/\/i\/(flow\/login|jf\/onboarding\/web)|\/login\b/i.test(url)) state = 'logged_out';
+  else if (/\/account\/access|arkose|challenge/i.test(url) || /verify your identity|confirm you('|’)re human|unusual login/i.test(lowerBody)) state = 'challenge';
+  else if (/account is locked/i.test(lowerBody)) state = 'locked';
+  else if (/account is suspended/i.test(lowerBody)) state = 'suspended';
   const grab = (sel) => document.querySelector(sel)?.innerText?.trim() || null;
   const ariaCount = (sel) => {
     const el = document.querySelector(sel);
     return el ? (el.getAttribute('aria-label') || el.innerText || '').trim() : null;
   };
   const viewLink = document.querySelector('a[href*="/analytics"]');
+  const hasArticle = !!document.querySelector('article[data-testid="tweet"]');
+  const hasAnalytics = /(impressions|profile visits|engagements|link clicks)/i.test(bodyText)
+    || !!document.querySelector('[data-testid="impressions"], [data-testid="engagements"]');
+  const gone = !hasArticle && !hasAnalytics
+    && /(this post doesn.t exist|page doesn.t exist|this post was deleted|account (?:no longer exists|doesn.t exist))/i.test(bodyText);
+  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.innerText || '';
+  const handleMatch = switcher.match(/@([A-Za-z0-9_]{1,15})/);
   return {
     url,
+    state,
+    found: hasArticle || hasAnalytics,
+    gone,
+    handle: handleMatch ? handleMatch[1] : null,
     impressions: grab('[data-testid="impressions"]') || (viewLink?.getAttribute('aria-label') || viewLink?.innerText || null),
     engagements: grab('[data-testid="engagements"]'),
     likes: ariaCount('[data-testid="like"], [data-testid="unlike"]'),
@@ -236,7 +253,7 @@ pub const POST_ANALYTICS_DOM_JS: &str = r#"(() => {
     bookmarks: ariaCount('[data-testid="bookmark"], [data-testid="removeBookmark"]'),
     tweetText: grab('[data-testid="tweetText"]'),
     postedAt: document.querySelector('article[data-testid="tweet"] time')?.getAttribute('datetime') || null,
-    bodySnippet: bodyText.slice(0, 1500)
+    bodySnippet: bodyText.slice(0, 2500)
   };
 })()"#;
 
@@ -704,7 +721,12 @@ pub fn parse_post_metrics(
     }
 
     out.engagement_rate = compute_engagement_rate(out.impressions, dom_eng, out.likes, out.replies, out.reposts, out.bookmarks);
-    out.source = if out.impressions.is_some() || out.likes.is_some() || out.replies.is_some() {
+    out.source = if out.impressions.is_some()
+        || out.likes.is_some()
+        || out.replies.is_some()
+        || out.profile_visits.is_some()
+        || out.link_clicks.is_some()
+    {
         "dom_fallback".into()
     } else {
         "empty".into()
@@ -892,5 +914,54 @@ mod tests {
                 assert!(!script.contains(banned), "analytics script must not contain {banned}");
             }
         }
+    }
+
+    #[test]
+    fn parses_post_activity_graphql_visits_and_clicks() {
+        let gql = vec![CapturedNetworkResponse {
+            url: "https://x.com/i/api/graphql/abc/TweetActivityQuery".into(),
+            status: 200,
+            body: json!({
+                "data": {
+                    "tweetResult": {
+                        "result": {
+                            "impressions": 4200,
+                            "likes": 88,
+                            "replies": 12,
+                            "retweets": 9,
+                            "bookmarks": 21,
+                            "ProfileVisits": 64,
+                            "LinkClicks": 17,
+                            "Engagements": 147
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        }];
+        let m = parse_post_metrics("9001", &gql, &json!({}));
+        assert_eq!(m.source, "graphql");
+        assert_eq!(m.impressions, Some(4200));
+        assert_eq!(m.profile_visits, Some(64));
+        assert_eq!(m.link_clicks, Some(17));
+        assert_eq!(m.engagement_rate, Some(3.5));
+    }
+
+    #[test]
+    fn parses_post_analytics_dom_labeled_visits_and_clicks() {
+        let dom = json!({
+            "state": "ok",
+            "found": true,
+            "gone": false,
+            "impressions": "4.2K",
+            "likes": "88 Likes",
+            "replies": "12",
+            "bodySnippet": "Impressions\n4.2K\nProfile visits\n64\nLink clicks\n17\nEngagements\n147"
+        });
+        let m = parse_post_metrics("9001", &[], &dom);
+        assert_eq!(m.source, "dom_fallback");
+        assert_eq!(m.impressions, Some(4200));
+        assert_eq!(m.profile_visits, Some(64));
+        assert_eq!(m.link_clicks, Some(17));
     }
 }

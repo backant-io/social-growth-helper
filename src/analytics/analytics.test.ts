@@ -231,4 +231,15 @@ describe("Phase 4 analytics frontend", () => {
     expect(headerLine(null, true, "Updated 5 min ago")).toBe("Updated 5 min ago");
     expect(headerLine(dash.period_overview, false, null)).toBe("");
   });
+
+  it("surfaces per-post profile visits and link clicks on the winners gallery", async () => {
+    const dash = await analyticsApi.getDashboard(30);
+    const gallery = dash.widgets.find((w) => w.widget.title === "Winners & Flops Gallery");
+    expect(gallery?.widget.spec.select_columns).toEqual(
+      expect.arrayContaining(["impressions", "profile_visits", "link_clicks", "engagement_rate"]),
+    );
+    const top = gallery?.data?.rows.find((r) => r.platform_post_id === "1003" || Number(r.impressions) >= 18000);
+    expect(top?.profile_visits).toBe(310);
+    expect(top?.link_clicks).toBe(78);
+  });
 });

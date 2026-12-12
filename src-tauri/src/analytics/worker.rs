@@ -8,7 +8,8 @@
 
 use super::extract::{
     account_analytics_range_locator_js, parse_account_overview, parse_post_metrics,
-    ACCOUNT_ANALYTICS_DOM_JS, ACCOUNT_ANALYTICS_URL, PROFILE_TIMELINE_DOM_JS,
+    ACCOUNT_ANALYTICS_DOM_JS, ACCOUNT_ANALYTICS_URL, POST_ANALYTICS_DOM_JS, POST_GQL_FILTERS,
+    PROFILE_TIMELINE_DOM_JS,
 };
 use super::health;
 use super::ingest::{self, AnalyticsPageFetcher};
@@ -183,6 +184,10 @@ fn post_url(handle: Option<&str>, item: &TrackedPostSchedule) -> String {
         Some(h) => format!("https://x.com/{h}/status/{}", item.platform_post_id),
         None => format!("https://x.com/i/web/status/{}", item.platform_post_id),
     }
+}
+
+fn post_analytics_url(handle: Option<&str>, item: &TrackedPostSchedule) -> String {
+    format!("{}/analytics", post_url(handle, item))
 }
 
 fn updated(env: &TickEnv<'_>, what: &str) {
@@ -424,11 +429,12 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
         let _ = pacing::record_units(&db, pid, now, pacing::DOM_UNITS, UnitKind::Dom);
         ingest::profile_handle(&db, pid).ok().flatten()
     };
-    let url = post_url(handle.as_deref(), item);
+    let status_url = post_url(handle.as_deref(), item);
+    let analytics_url = post_analytics_url(handle.as_deref(), item);
     let req = AnalyticsPageRequest {
-        url: url.clone(),
-        network_url_filters: vec![],
-        dom_script: crate::selectors::post_page_js(post_id),
+        url: analytics_url.clone(),
+        network_url_filters: POST_GQL_FILTERS.iter().map(|s| (*s).to_string()).collect(),
+        dom_script: POST_ANALYTICS_DOM_JS.to_string(),
         settle_ms: SETTLE_POST_MS,
         ..Default::default()
     };
@@ -446,7 +452,8 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
     if let Some(reason) = block_reason(&cap) {
         return blocked(env, &reason);
     }
-    let dom = &cap.dom_result;
+    let mut dom = cap.dom_result.clone();
+    let mut network = cap.network_responses;
     if dom.get("gone").and_then(|v| v.as_bool()) == Some(true) {
         let db = env.db.lock().unwrap();
         let _ = pacing::mark_missing(&db, pid, post_id, now);
@@ -457,7 +464,34 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
         ingest::update_profile_handle_if_empty(&db, pid, h);
     }
 
-    let metrics = parse_post_metrics(post_id, &[], dom);
+    let mut metrics = parse_post_metrics(post_id, &network, &dom);
+    // Managed /analytics can be empty (upsell or layout change); fall back to public status counters.
+    if metrics.source == "empty" {
+        let fallback = AnalyticsPageRequest {
+            url: status_url.clone(),
+            network_url_filters: vec![],
+            dom_script: crate::selectors::post_page_js(post_id),
+            settle_ms: SETTLE_POST_MS,
+            ..Default::default()
+        };
+        if let Ok(cap2) = env.fetcher.fetch_page(fallback).await {
+            if let Some(reason) = block_reason(&cap2) {
+                return blocked(env, &reason);
+            }
+            if cap2.dom_result.get("gone").and_then(|v| v.as_bool()) == Some(true) {
+                let db = env.db.lock().unwrap();
+                let _ = pacing::mark_missing(&db, pid, post_id, now);
+                return TickOutcome::Missing;
+            }
+            if let Some(h) = cap2.dom_result.get("handle").and_then(|v| v.as_str()) {
+                let db = env.db.lock().unwrap();
+                ingest::update_profile_handle_if_empty(&db, pid, h);
+            }
+            dom = cap2.dom_result;
+            network = cap2.network_responses;
+            metrics = parse_post_metrics(post_id, &network, &dom);
+        }
+    }
     if metrics.source != "empty" {
         let stored = {
             let db = env.db.lock().unwrap();
@@ -487,7 +521,7 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
                 let db = env.db.lock().unwrap();
                 let _ = pacing::mark_healed(&db, pid, post_id, now);
             }
-            let healed = healer.heal(&url, post_id).await;
+            let healed = healer.heal(&analytics_url, post_id).await;
             let kind = if healed.is_ok() { UnitKind::AiOk } else { UnitKind::AiFail };
             {
                 let db = env.db.lock().unwrap();
@@ -651,7 +685,17 @@ mod tests {
     impl AnalyticsPageFetcher for Fake {
         async fn fetch_page(&self, req: AnalyticsPageRequest) -> Result<AnalyticsPageCapture, BrowserError> {
             self.urls.lock().unwrap().push(req.url.clone());
-            assert!(req.network_url_filters.is_empty(), "no GraphQL capture is requested");
+            if req.url.contains("/analytics") {
+                assert!(
+                    req.network_url_filters.iter().any(|f| f.contains("TweetActivity")),
+                    "post analytics pages request TweetActivityQuery capture"
+                );
+                assert!(req.dom_script.contains("profile visits") || req.dom_script.contains("bodySnippet"), "post analytics DOM probe");
+            } else if req.url.contains("/status/") {
+                assert!(req.network_url_filters.is_empty(), "status fallback stays public-counter only");
+            } else {
+                assert!(req.network_url_filters.is_empty(), "no GraphQL capture is requested");
+            }
             let next = self.by_url.lock().unwrap().get_mut(&req.url).and_then(|q| q.pop_front());
             match next {
                 Some(Ok(dom)) => Ok(AnalyticsPageCapture {
@@ -744,6 +788,19 @@ mod tests {
         json!({ "state": "ok", "found": true, "gone": false, "handle": "pavel", "impressions": views, "likes": likes, "replies": "1", "bodySnippet": "" })
     }
 
+    fn analytics_page(likes: &str, views: &str, visits: &str, clicks: &str) -> serde_json::Value {
+        json!({
+            "state": "ok",
+            "found": true,
+            "gone": false,
+            "handle": "pavel",
+            "impressions": views,
+            "likes": likes,
+            "replies": "1",
+            "bodySnippet": format!("Impressions\n{views}\nProfile visits\n{visits}\nLink clicks\n{clicks}")
+        })
+    }
+
     fn empty_page() -> serde_json::Value {
         json!({ "state": "ok", "found": true, "gone": false, "handle": "pavel", "bodySnippet": "" })
     }
@@ -753,6 +810,10 @@ mod tests {
     }
 
     fn url(post: &str) -> String {
+        format!("https://x.com/pavel/status/{post}/analytics")
+    }
+
+    fn status_url(post: &str) -> String {
         format!("https://x.com/pavel/status/{post}")
     }
 
@@ -797,6 +858,53 @@ mod tests {
         assert_eq!(run_tick(&env(&w, &f, None, &sink), now + 240).await, TickOutcome::Idle, "both are scheduled for later checkpoints");
         assert_eq!(f.calls().len(), 2);
         assert!(health::load_status(&w.db.lock().unwrap()).last_update_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn post_analytics_page_stores_profile_visits_and_link_clicks() {
+        let w = world(&[("111", 2)]);
+        set_handle(&w, "pavel");
+        let f = Fake::new();
+        f.on(&url("111"), Ok(analytics_page("22", "900", "64", "17")));
+        let sink = CollectSink::default();
+        let now = now_unix_secs();
+        silence_sweeps_and_periods(&w, now);
+
+        assert_eq!(run_tick(&env(&w, &f, None, &sink), now).await, TickOutcome::Synced);
+        assert_eq!(f.calls(), vec![url("111")]);
+        let (visits, clicks): (i64, i64) = w
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT profile_visits, link_clicks FROM analytics_snapshots WHERE platform_post_id = '111'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((visits, clicks), (64, 17));
+    }
+
+    #[tokio::test]
+    async fn empty_analytics_page_falls_back_to_public_status_counters() {
+        let w = world(&[("111", 2)]);
+        set_handle(&w, "pavel");
+        let f = Fake::new();
+        f.on(&url("111"), Ok(empty_page()));
+        f.on(&status_url("111"), Ok(page("9", "450")));
+        let sink = CollectSink::default();
+        let now = now_unix_secs();
+        silence_sweeps_and_periods(&w, now);
+
+        assert_eq!(run_tick(&env(&w, &f, None, &sink), now).await, TickOutcome::Synced);
+        assert_eq!(f.calls(), vec![url("111"), status_url("111")]);
+        let impressions: i64 = w
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT impressions FROM analytics_snapshots WHERE platform_post_id = '111'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(impressions, 450);
     }
 
     #[tokio::test]

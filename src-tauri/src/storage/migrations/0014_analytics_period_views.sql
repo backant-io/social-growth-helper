@@ -514,6 +514,8 @@ SELECT
     replies,
     reposts,
     bookmarks,
+    profile_visits,
+    link_clicks,
     engagement_rate,
     edit_distance,
     is_external
