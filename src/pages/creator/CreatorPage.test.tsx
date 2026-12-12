@@ -2,11 +2,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import type { FirstHourPost } from "../../lib/growth";
-import type { OgcDraft, PostQueueItem } from "../../lib/types";
+import type { OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { templateStat, untouched } from "./ComposeView";
 import { CreatorPage, GROWTH_VIEWS, liveStripPost } from "./CreatorPage";
 import { DraftRow, outcomeLine } from "./DraftRow";
 import { QueuePanel } from "./QueuePanel";
+import { SavedDraftsPanel } from "./SavedDraftsPanel";
 import { viralSignal } from "./ViralPostsView";
 
 const draft = (over: Partial<OgcDraft> = {}): OgcDraft => ({
@@ -129,6 +130,53 @@ describe("Post queue ownership gate", () => {
   it("hides when the queue is empty", () => {
     const html = renderToStaticMarkup(<QueuePanel items={[]} locked={false} onChanged={() => undefined} onDraftChanged={() => undefined} />);
     expect(html).toBe("");
+  });
+});
+
+describe("Saved drafts ownership gate", () => {
+  const saved = (over: Partial<SavedComposeDraft> = {}): SavedComposeDraft => ({
+    id: "sv1",
+    draft_id: "d1",
+    format_id: "fmt",
+    topic: "shipping",
+    updated_at: "",
+    created_at: "",
+    draft: draft({ edited_text: "parked for later", status: "draft" }),
+    ...over,
+  });
+
+  it("lists Resume and Delete with no auto-post language", () => {
+    const html = renderToStaticMarkup(
+      <SavedDraftsPanel items={[saved()]} onChanged={() => undefined} onResume={() => undefined} />,
+    );
+    expect(html).toContain("Saved drafts (1)");
+    expect(html).toContain("parked for later");
+    expect(html).toContain(">Resume<");
+    expect(html).toContain(">Delete<");
+    expect(html).toContain("Nothing posts until you confirm.");
+    expect(html).not.toContain("Autopilot");
+    expect(html).not.toContain("auto-post");
+  });
+
+  it("hides when there are no saves", () => {
+    const html = renderToStaticMarkup(<SavedDraftsPanel items={[]} onChanged={() => undefined} onResume={() => undefined} />);
+    expect(html).toBe("");
+  });
+
+  it("shows Save on an editable draft row", () => {
+    const html = renderToStaticMarkup(
+      <DraftRow
+        draft={draft({ status: "draft", edited_text: "keep this" })}
+        threshold={0.5}
+        maxChars={280}
+        locked={false}
+        onChanged={() => undefined}
+        onRemoved={() => undefined}
+      />,
+    );
+    expect(html).toContain(">Save<");
+    expect(html).toContain(">Queue<");
+    expect(html).toContain(">Post<");
   });
 });
 

@@ -77,6 +77,10 @@ export function canQueue(s: DraftStatus): boolean {
   return s === "variant" || s === "draft" || s === "failed";
 }
 
+export function canSave(s: DraftStatus): boolean {
+  return s === "variant" || s === "draft" || s === "failed";
+}
+
 /** Local datetime-local value ↔ RFC3339 UTC for the post queue. Empty means "next to post". */
 export function scheduleToLocalInput(iso: string | null | undefined): string {
   if (!iso) return "";

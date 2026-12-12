@@ -1,5 +1,5 @@
 import type { CreatorApi } from "./creatorApi";
-import type { FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, ViralThresholds, WatchEntry } from "./types";
+import type { FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
 
 let seq = 0;
 const id = (p: string) => `${p}-${++seq}`;
@@ -92,6 +92,7 @@ export function createMockCreator(): CreatorApi {
   let watch: WatchEntry[] = [];
   let drafts: OgcDraft[] = [];
   let queue: PostQueueItem[] = [];
+  let saves: SavedComposeDraft[] = [];
   let thresholds: ViralThresholds = { min_engagement: 150, reach_multiple: 0.25, bookmark_ratio: 0.15, min_bookmarks: 15, assumed_followers: 5000 };
   let settings = { similarity_threshold: 0.5, max_chars: 280 };
 
@@ -282,6 +283,7 @@ export function createMockCreator(): CreatorApi {
     setMedia: async (did, paths) => replaceDraft({ ...find(did), media_paths: paths }),
     discard: async (did) => {
       queue = queue.filter((q) => q.draft_id !== did);
+      saves = saves.filter((s) => s.draft_id !== did);
       replaceDraft({ ...find(did), status: "discarded" });
     },
     reopen: async (did) => replaceDraft({ ...find(did), status: "draft", error_message: null }),
@@ -289,6 +291,7 @@ export function createMockCreator(): CreatorApi {
       const d = find(did);
       if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
       queue = queue.filter((q) => q.draft_id !== did);
+      saves = saves.filter((s) => s.draft_id !== did);
       return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
     },
     queueList: async () =>
@@ -329,6 +332,50 @@ export function createMockCreator(): CreatorApi {
       const next = { ...cur, scheduled_for: scheduledFor, draft: find(cur.draft_id) };
       queue = queue.map((q) => (q.id === qid ? next : q));
       return next;
+    },
+    savesList: async () =>
+      [...saves]
+        .map((s) => ({ ...s, draft: find(s.draft_id) }))
+        .filter((s) => ["variant", "draft", "failed"].includes(s.draft.status))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+    draftSave: async (draftId, formatId, topic) => {
+      const d = find(draftId);
+      if (!d.edited_text.trim()) throw new Error("write something before saving");
+      if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be saved`);
+      const existing = saves.find((s) => s.draft_id === draftId);
+      const stamp = now();
+      if (existing) {
+        const next: SavedComposeDraft = {
+          ...existing,
+          format_id: formatId ?? d.viral_format_id,
+          topic,
+          updated_at: stamp,
+          draft: d,
+        };
+        saves = saves.map((s) => (s.id === existing.id ? next : s));
+        return next;
+      }
+      const item: SavedComposeDraft = {
+        id: id("sv"),
+        draft_id: draftId,
+        format_id: formatId ?? d.viral_format_id,
+        topic,
+        updated_at: stamp,
+        created_at: stamp,
+        draft: d,
+      };
+      saves = [item, ...saves];
+      return item;
+    },
+    draftResume: async (sid) => {
+      const cur = saves.find((s) => s.id === sid);
+      if (!cur) throw new Error("saved draft not found");
+      const next: SavedComposeDraft = { ...cur, updated_at: now(), draft: find(cur.draft_id) };
+      saves = saves.map((s) => (s.id === sid ? next : s));
+      return next;
+    },
+    draftSaveDelete: async (sid) => {
+      saves = saves.filter((s) => s.id !== sid);
     },
   };
 }

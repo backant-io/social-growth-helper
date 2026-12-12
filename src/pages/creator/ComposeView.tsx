@@ -4,16 +4,16 @@ import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
-import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem } from "../../lib/types";
+import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { DraftRow } from "./DraftRow";
 import { FormatEditor } from "./FormatEditor";
 import { QueuePanel } from "./QueuePanel";
+import { SavedDraftsPanel } from "./SavedDraftsPanel";
 
 export type ComposeRequest = { kind: "batch"; drafts: OgcDraft[]; label: string } | { kind: "template"; formatId: string };
 
 const STORE = "creator.compose";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const OPEN: OgcDraft["status"][] = ["variant", "draft", "failed", "unconfirmed", "publishing"];
 
 interface Saved {
   formatId: string | null;
@@ -80,6 +80,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const [formats, setFormats] = useState<FormatRecord[] | null>(null);
   const [drafts, setDrafts] = useState<OgcDraft[]>([]);
   const [queue, setQueue] = useState<PostQueueItem[]>([]);
+  const [saves, setSaves] = useState<SavedComposeDraft[]>([]);
   const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280 });
   const [busy, setBusy] = useState<string | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
@@ -109,17 +110,22 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   }, [loadFormats]);
 
   useEffect(() => {
-    Promise.all([capi.drafts(), capi.settings(), capi.queueList()])
-      .then(([d, s, q]) => {
+    Promise.all([capi.drafts(), capi.settings(), capi.queueList(), capi.savesList()])
+      .then(([d, s, q, sv]) => {
         setDrafts(d);
         setSettings(s);
         setQueue(q);
+        setSaves(sv);
       })
       .catch((e) => setError(message(e)));
   }, [capi]);
 
   const refreshQueue = useCallback(() => {
     capi.queueList().then(setQueue).catch((e) => setError(message(e)));
+  }, [capi]);
+
+  const refreshSaves = useCallback(() => {
+    capi.savesList().then(setSaves).catch((e) => setError(message(e)));
   }, [capi]);
 
   useEffect(() => {
@@ -162,14 +168,21 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   }, [capi]);
 
   const batch = saved.batchIds.map((id) => drafts.find((d) => d.id === id)).filter((d): d is OgcDraft => !!d && d.status !== "discarded");
-  const savedDrafts = drafts.filter((d) => OPEN.includes(d.status) && !saved.batchIds.includes(d.id));
   const selected = formats?.find((f) => f.id === saved.formatId) ?? null;
   const batchEdited = batch.some((d) => !untouched(d) && d.status !== "published");
+  const savedIds = new Set(saves.map((s) => s.draft_id));
 
   const clearUntouched = async (list: OgcDraft[]) => {
     const gone = list.filter(untouched);
     await Promise.all(gone.map((d) => capi.discard(d.id)));
     setDrafts((cur) => cur.filter((d) => !gone.some((g) => g.id === d.id)));
+  };
+
+  /** Edited drafts leave the active batch and land in Saved drafts (local DB). */
+  const parkEdited = async (list: OgcDraft[]) => {
+    const keep = list.filter((d) => !untouched(d) && d.edited_text.trim() && d.status !== "published");
+    await Promise.all(keep.map((d) => capi.draftSave(d.id, saved.formatId ?? d.viral_format_id, saved.topic)));
+    if (keep.length) refreshSaves();
   };
 
   const choose = (id: string) => {
@@ -178,19 +191,24 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       setPendingSwitch(id);
       return;
     }
-    void clearUntouched(batch);
-    update({ formatId: id, batchIds: [], label: null, step: "pick" });
-    setGenError(null);
+    void (async () => {
+      await parkEdited(batch);
+      await clearUntouched(batch);
+      update({ formatId: id, batchIds: [], label: null, step: "pick" });
+      setGenError(null);
+    })();
   };
 
   const replace = async () => {
     if (!pendingSwitch) return;
+    await parkEdited(batch);
     await clearUntouched(batch);
     update({ formatId: pendingSwitch, batchIds: [], label: null, step: "pick" });
     setPendingSwitch(null);
   };
 
   const applyGenerated = async (g: Awaited<ReturnType<typeof capi.generate>>, label: string | null) => {
+    await parkEdited(batch);
     await clearUntouched(batch);
     setDrafts((cur) => [...g.drafts, ...cur]);
     update({ batchIds: g.drafts.map((d) => d.id), label, step: "batch" });
@@ -238,10 +256,6 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     }
   };
 
-  const clearSaved = async () => {
-    await clearUntouched(savedDrafts);
-  };
-
   const saveFormat = async (bp: FormatBlueprint) => {
     const f = editing && editing !== "new" ? await capi.updateFormat(editing.id, bp) : await capi.createFormat(bp);
     await loadFormats();
@@ -266,8 +280,25 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const removed = (id: string) => {
     setDrafts((cur) => cur.filter((x) => x.id !== id));
     setQueue((cur) => cur.filter((q) => q.draft_id !== id));
+    setSaves((cur) => cur.filter((s) => s.draft_id !== id));
   };
   const queuedIds = new Set(queue.map((q) => q.draft_id));
+  const onSaveClick = () => {
+    refreshSaves();
+  };
+  const resumeSaved = (item: SavedComposeDraft) => {
+    setDrafts((cur) => {
+      const rest = cur.filter((d) => d.id !== item.draft.id);
+      return [item.draft, ...rest];
+    });
+    update({
+      batchIds: [item.draft_id],
+      formatId: item.format_id ?? item.draft.viral_format_id ?? saved.formatId,
+      topic: item.topic || saved.topic,
+      label: null,
+      step: "batch",
+    });
+  };
   const row = (d: OgcDraft) => (
     <DraftRow
       key={d.id}
@@ -277,9 +308,12 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       locked={locked}
       assistBusy={busy === "rewrite"}
       queued={queuedIds.has(d.id)}
+      saved={savedIds.has(d.id)}
+      saveContext={{ formatId: saved.formatId, topic: saved.topic }}
       onChanged={changed}
       onRemoved={removed}
       onQueued={refreshQueue}
+      onSaved={onSaveClick}
       onWatchReplies={onWatchReplies}
       onRewrite={selected ? (text) => void assist("rewrite", text) : undefined}
     />
@@ -292,6 +326,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       onDraftChanged={changed}
     />
   );
+  const savesBlock = <SavedDraftsPanel items={saves} onChanged={setSaves} onResume={resumeSaved} />;
 
   if (!formats) return <LoadingBlock label="Loading templates" />;
 
@@ -338,17 +373,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
         <div className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800" aria-label="Drafts">
           {batch.map(row)}
         </div>
-        {savedDrafts.length > 0 && (
-          <details className="group pt-4">
-            <summary className={`cursor-pointer list-none text-sm ${muted} hover:text-zinc-950 dark:hover:text-zinc-50`}>▸ Saved drafts ({savedDrafts.length})</summary>
-            <div className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">{savedDrafts.map(row)}</div>
-            {savedDrafts.some(untouched) && (
-              <button type="button" className={`${btnGhost} mt-2`} onClick={() => void clearSaved()}>
-                Clear unused variants
-              </button>
-            )}
-          </details>
-        )}
+        {savesBlock}
       </div>
     );
   }
@@ -414,7 +439,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
       {pendingSwitch && (
         <p className="flex flex-wrap items-center gap-2 text-sm">
-          <span className={muted}>Replace the examples? Edited drafts move to Saved drafts.</span>
+          <span className={muted}>Replace the examples? Edited drafts are saved.</span>
           <button type="button" className={btn} onClick={() => void replace()}>
             Replace
           </button>
@@ -518,17 +543,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
         })}
       </ul>
 
-      {savedDrafts.length > 0 && (
-        <details className="pt-2">
-          <summary className={`cursor-pointer list-none text-sm ${muted} hover:text-zinc-950 dark:hover:text-zinc-50`}>▸ Saved drafts ({savedDrafts.length})</summary>
-          <div className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">{savedDrafts.map(row)}</div>
-          {savedDrafts.some(untouched) && (
-            <button type="button" className={`${btnGhost} mt-2`} onClick={() => void clearSaved()}>
-              Clear unused variants
-            </button>
-          )}
-        </details>
-      )}
+      {savesBlock}
 
       {editing && <FormatEditor format={editing === "new" ? null : editing} onSave={saveFormat} onClose={() => setEditing(null)} />}
     </div>

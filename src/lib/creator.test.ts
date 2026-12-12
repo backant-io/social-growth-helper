@@ -4,6 +4,7 @@ import {
   candidateInsights,
   canEdit,
   canQueue,
+  canSave,
   statusLabel,
   fillSkeleton,
   fileName,
@@ -99,6 +100,11 @@ describe("post queue helpers", () => {
   it("only queues drafts that are still editable", () => {
     expect(["variant", "draft", "failed"].every((s) => canQueue(s as never))).toBe(true);
     expect(["publishing", "published", "unconfirmed", "discarded"].some((s) => canQueue(s as never))).toBe(false);
+  });
+
+  it("only saves drafts that are still editable", () => {
+    expect(["variant", "draft", "failed"].every((s) => canSave(s as never))).toBe(true);
+    expect(["publishing", "published", "unconfirmed", "discarded"].some((s) => canSave(s as never))).toBe(false);
   });
 
   it("labels next vs a local time without auto-send language", () => {

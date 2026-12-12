@@ -3,6 +3,7 @@
 use super::compose::{self, FormatMatch};
 use super::drafts::{self, OgcDraft};
 use super::queue::{self, QueueItem};
+use super::saves::{self, SavedDraft};
 use super::{AssistKind, CreatorSettings, Generated};
 use crate::error::{AppError, AppResult};
 use crate::formats::repo;
@@ -105,7 +106,45 @@ pub fn creator_set_media(state: State<'_, AppState>, id: String, paths: Vec<Stri
 pub fn creator_discard(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();
     let _ = queue::remove_for_draft(&db, &state.profile_id, &id);
+    let _ = saves::remove_for_draft(&db, &state.profile_id, &id);
     drafts::discard(&db, &state.profile_id, &id)
+}
+
+#[tauri::command]
+pub fn creator_saves_list(state: State<'_, AppState>) -> AppResult<Vec<SavedDraft>> {
+    let db = state.db.lock().unwrap();
+    saves::list(&db, &state.profile_id)
+}
+
+/// Pins a draft for later. Does not publish — Post + confirm still required.
+#[tauri::command]
+pub fn creator_draft_save(
+    state: State<'_, AppState>,
+    draft_id: String,
+    format_id: Option<String>,
+    topic: Option<String>,
+) -> AppResult<SavedDraft> {
+    let db = state.db.lock().unwrap();
+    saves::save(
+        &db,
+        &state.profile_id,
+        &draft_id,
+        format_id.as_deref(),
+        topic.as_deref().unwrap_or(""),
+    )
+}
+
+/// Reopens a saved draft in Compose. Does not publish.
+#[tauri::command]
+pub fn creator_draft_resume(state: State<'_, AppState>, id: String) -> AppResult<SavedDraft> {
+    let db = state.db.lock().unwrap();
+    saves::resume(&db, &state.profile_id, &id)
+}
+
+#[tauri::command]
+pub fn creator_draft_save_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let db = state.db.lock().unwrap();
+    saves::remove(&db, &state.profile_id, &id)
 }
 
 #[tauri::command]
@@ -154,6 +193,7 @@ pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, 
     rx.await.map_err(|_| AppError::Other("the publish worker stopped".into()))?;
     let db = state.db.lock().unwrap();
     let _ = queue::remove_for_draft(&db, &state.profile_id, &id);
+    let _ = saves::remove_for_draft(&db, &state.profile_id, &id);
     let _ = crate::growth::first_hour::register_from_ogc(&db, &state.profile_id, &id);
     drafts::get(&db, &state.profile_id, &id)?.ok_or_else(|| AppError::Other("draft vanished".into()))
 }
