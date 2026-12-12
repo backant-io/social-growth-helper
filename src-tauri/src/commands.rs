@@ -430,6 +430,20 @@ pub fn scout_runs_in_background(conn: &rusqlite::Connection) -> bool {
     repo::get_setting(conn, SCOUT_VISIBLE_KEY).ok().flatten().as_deref() != Some("1")
 }
 
+/// Whether Settings has "Scout in the visible window" turned on (`scout_visible_browser=1`).
+#[tauri::command]
+pub fn get_scout_visible_browser(state: State<'_, AppState>) -> AppResult<bool> {
+    Ok(!scout_runs_in_background(&state.db.lock().unwrap()))
+}
+
+/// Persist the Settings toggle. `true` → visible window; `false` → background Scout (the default).
+#[tauri::command]
+pub fn set_scout_visible_browser(state: State<'_, AppState>, visible: bool) -> AppResult<bool> {
+    let db = state.db.lock().unwrap();
+    repo::set_setting(&db, SCOUT_VISIBLE_KEY, if visible { "1" } else { "0" })?;
+    Ok(visible)
+}
+
 /// Readies the browser a Scout session reads in and returns whether it runs in the background. `open_visible`
 /// (the managed X window) is only called when the user opted into the visible window.
 pub async fn prepare_scout_browser<F, Fut>(state: &AppState, open_visible: F) -> AppResult<bool>
@@ -1383,6 +1397,22 @@ mod tests {
         assert!(!scout_runs_in_background(&conn));
         repo::set_setting(&conn, SCOUT_VISIBLE_KEY, "0").unwrap();
         assert!(scout_runs_in_background(&conn));
+    }
+
+    #[test]
+    fn settings_toggle_persists_scout_visible_browser_and_keeps_background_default() {
+        let (conn, _) = crate::drafts::repo::testutil::db();
+        assert!(
+            repo::get_setting(&conn, SCOUT_VISIBLE_KEY).unwrap().is_none(),
+            "fresh installs leave the key unset so Scout stays background"
+        );
+        assert!(scout_runs_in_background(&conn));
+        repo::set_setting(&conn, SCOUT_VISIBLE_KEY, "1").unwrap();
+        assert_eq!(repo::get_setting(&conn, SCOUT_VISIBLE_KEY).unwrap().as_deref(), Some("1"));
+        assert!(!scout_runs_in_background(&conn));
+        repo::set_setting(&conn, SCOUT_VISIBLE_KEY, "0").unwrap();
+        assert_eq!(repo::get_setting(&conn, SCOUT_VISIBLE_KEY).unwrap().as_deref(), Some("0"));
+        assert!(scout_runs_in_background(&conn), "turning the toggle off restores background Scout");
     }
 
     fn scout_test_state(dir: &Path) -> (AppState, crate::browser::mock::MockDriver, crate::browser::mock::MockDriver) {

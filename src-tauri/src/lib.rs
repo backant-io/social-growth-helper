@@ -143,6 +143,8 @@ pub fn run() {
             commands::secrets_status,
             commands::browser_info,
             commands::set_browser_path,
+            commands::get_scout_visible_browser,
+            commands::set_scout_visible_browser,
             commands::browser_launch_x,
             commands::browser_close,
             commands::browser_status,

@@ -6,6 +6,7 @@ import {
   Disclosure,
   input as inputCls,
   LoadingBlock,
+  muted,
   Page,
   panel,
   PageHeader,
@@ -14,6 +15,7 @@ import {
 import { ModelsPanel } from "./ModelsPanel";
 import { api } from "../lib/api";
 import { browserNotices } from "../lib/browserNotices";
+import { scoutRunsInBackground } from "../lib/scoutVisible";
 import type {
   AppInfo,
   BrowserInfo,
@@ -127,6 +129,38 @@ function SecurityPanel() {
   );
 }
 
+/** Calm Settings checkbox for `scout_visible_browser`. Off (default) keeps Scout in the background. */
+export function ScoutVisibleToggle({
+  checked,
+  onChange,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (visible: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="flex items-start gap-2.5 text-sm">
+      <input
+        type="checkbox"
+        className="mt-0.5"
+        aria-label="Scout in the visible window"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>
+        <span className="font-medium">Scout in the visible window</span>
+        <span className={`block ${muted}`}>
+          {scoutRunsInBackground(checked)
+            ? "Off keeps Scout reading in the background (default). Turn on only when you want Scout to scroll in the managed X window."
+            : "On scrolls Scout in the managed X window. Turn off to return to background Scout."}
+        </span>
+      </span>
+    </label>
+  );
+}
+
 export function BrowserPanel({
   rulesAcknowledged,
 }: {
@@ -134,13 +168,18 @@ export function BrowserPanel({
 }) {
   const [info, setInfo] = useState<BrowserInfo | null>(null);
   const [path, setPath] = useState("");
+  const [scoutVisible, setScoutVisible] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    const i = await api.browserInfo();
+    const [i, visible] = await Promise.all([
+      api.browserInfo(),
+      api.getScoutVisibleBrowser(),
+    ]);
     setInfo(i);
     setPath(i.override_path ?? "");
+    setScoutVisible(visible);
   }, []);
 
   useEffect(() => {
@@ -191,6 +230,15 @@ export function BrowserPanel({
               {n.text}
             </p>
           ))}
+          <ScoutVisibleToggle
+            checked={scoutVisible}
+            disabled={busy}
+            onChange={(visible) =>
+              void run(async () => {
+                setScoutVisible(await api.setScoutVisibleBrowser(visible));
+              })
+            }
+          />
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
