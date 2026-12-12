@@ -220,7 +220,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
               <GrowthSwitch value={view} onChange={setView} waiting={hot?.waiting ?? 0} />
               {view === "first-hour" && <FirstHourView onGoToSettings={onGoToSettings} />}
               {view === "viral" && <ViralPostsView locked={locked} refreshKey={viralKey} onVariation={toCompose} onCreateTemplates={createTemplates} onPendingChange={onPendingChange} />}
-              {view === "library" && <LibraryView locked={locked} onGoToSettings={onGoToSettings} />}
+              {view === "library" && <LibraryView locked={locked} onGoToSettings={onGoToSettings} onRewrite={toCompose} />}
               {view === "research" && <ResearchView locked={locked} onGoToSettings={onGoToSettings} />}
               {view === "profiles" && <ProfilesView locked={locked} onVariation={toCompose} onGoToSettings={onGoToSettings} />}
               {view === "what-worked" && (

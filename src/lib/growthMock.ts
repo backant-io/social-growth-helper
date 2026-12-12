@@ -164,6 +164,7 @@ export function createMockGrowth(): GrowthApi {
       return { analysis: a, message: null };
     },
     postCandidate: async (_handle, postId) => `cand-${postId}`,
+    libraryCandidate: async (item) => `cand-lib-${item.post_id}`,
     libraryList: async (query) => {
       const q = query?.trim().toLowerCase();
       if (!q) return structuredClone(library);

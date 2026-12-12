@@ -3,7 +3,9 @@ import { InlineModelGuard } from "../../components/InlineModelGuard";
 import { btn, btnGhost, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
-import { growthApi, type LibraryItem, type PickedItem, type SearchHit } from "../../lib/growth";
+import { creatorApi } from "../../lib/creatorApi";
+import { growthApi, type LibraryCandidateInput, type LibraryItem, type PickedItem, type SearchHit } from "../../lib/growth";
+import type { Generated } from "../../lib/types";
 import { addKeywords } from "../../phase3/logic";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -86,11 +88,33 @@ export function ExcludeChips({ exclude, onChange, disabled }: { exclude: string[
   );
 }
 
+/** Maps a saved / picked / search row into `growth_library_candidate` fields. */
+export function asCandidate(row: Pick<LibraryItem, "post_id" | "handle" | "text" | "metrics" | "author_name" | "avatar_url" | "posted_at"> | SearchHit): LibraryCandidateInput {
+  return {
+    post_id: row.post_id,
+    handle: row.handle,
+    text: row.text,
+    metrics: row.metrics,
+    author_name: row.author_name,
+    avatar_url: row.avatar_url,
+    posted_at: row.posted_at,
+  };
+}
+
 /**
- * Growth hacking > Library (Viral Tweets Library PR2).
- * Keyword / @handle search, exclude chips, Save, View on X, Picked for you. No auto-post.
+ * Growth hacking > Library.
+ * Keyword / @handle search, exclude chips, Save, Rewrite → Compose, Picked for you. No auto-post.
  */
-export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoToSettings?: () => void }) {
+export function LibraryView({
+  locked,
+  onGoToSettings,
+  onRewrite,
+}: {
+  locked: boolean;
+  onGoToSettings?: () => void;
+  /** Opens Compose with editable drafts from a library hit. Never posts. */
+  onRewrite?: (g: Generated, label: string) => void;
+}) {
   const g = growthApi();
   const [saved, setSaved] = useState<LibraryItem[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -178,6 +202,13 @@ export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoT
       setPicks((cur) => cur?.filter((p) => p.id !== id) ?? null);
     });
 
+  const rewrite = (key: string, row: LibraryCandidateInput, handle: string) =>
+    run(key, async () => {
+      if (!onRewrite) return;
+      const id = await g.libraryCandidate(row);
+      onRewrite(await creatorApi().variation(id), `Rewrite of @${handle}`);
+    });
+
   return (
     <div className="space-y-5">
       <form
@@ -203,7 +234,7 @@ export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoT
         </div>
         <ExcludeChips exclude={exclude} onChange={setExclude} disabled={busy !== null || locked} />
       </form>
-      <p className={`text-xs ${muted}`}>Reads X on the background browser (budgeted). Saving never posts — open Compose when you want to rewrite.</p>
+      <p className={`text-xs ${muted}`}>Reads X on the background browser (budgeted). Save and Rewrite never post — Rewrite opens Compose with editable drafts.</p>
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {note && <p className={`text-sm ${muted}`} aria-live="polite">{note}</p>}
 
@@ -247,6 +278,16 @@ export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoT
                   compact
                 >
                   <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${muted}`}>
+                    {onRewrite && (
+                      <button
+                        type="button"
+                        className={`font-medium text-zinc-950 dark:text-zinc-50 ${link}`}
+                        disabled={busy !== null || locked}
+                        onClick={() => void rewrite(`rw-${p.id}`, asCandidate(p), p.handle)}
+                      >
+                        {busy === `rw-${p.id}` ? "Rewriting…" : "Rewrite →"}
+                      </button>
+                    )}
                     <button type="button" className={link} disabled={busy !== null} onClick={() => void remove(p.id)}>
                       {busy === `rm-${p.id}` ? "Removing…" : "Remove"}
                     </button>
@@ -287,6 +328,16 @@ export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoT
                       ) : (
                         <button type="button" className={`font-medium text-zinc-950 dark:text-zinc-50 ${link}`} disabled={busy !== null || locked} onClick={() => void saveHit(h)}>
                           {busy === `save-${h.post_id}` ? "Saving…" : "Save"}
+                        </button>
+                      )}
+                      {onRewrite && (
+                        <button
+                          type="button"
+                          className={`font-medium text-zinc-950 dark:text-zinc-50 ${link}`}
+                          disabled={busy !== null || locked}
+                          onClick={() => void rewrite(`rw-hit-${h.post_id}`, asCandidate(h), h.handle)}
+                        >
+                          {busy === `rw-hit-${h.post_id}` ? "Rewriting…" : "Rewrite →"}
                         </button>
                       )}
                     </div>
@@ -332,6 +383,16 @@ export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoT
                   compact
                 >
                   <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${muted}`}>
+                    {onRewrite && (
+                      <button
+                        type="button"
+                        className={`font-medium text-zinc-950 dark:text-zinc-50 ${link}`}
+                        disabled={busy !== null || locked}
+                        onClick={() => void rewrite(`rw-${item.id}`, asCandidate(item), item.handle)}
+                      >
+                        {busy === `rw-${item.id}` ? "Rewriting…" : "Rewrite →"}
+                      </button>
+                    )}
                     <button type="button" className={link} disabled={busy !== null} onClick={() => void remove(item.id)}>
                       {busy === `rm-${item.id}` ? "Removing…" : "Remove"}
                     </button>

@@ -213,6 +213,17 @@ export interface LibrarySaveInput {
   posted_at?: string | null;
 }
 
+/** Fields for Library Rewrite → Compose (format candidate; never posts). */
+export interface LibraryCandidateInput {
+  post_id: string;
+  handle: string;
+  text: string;
+  metrics: LibraryMetrics;
+  author_name?: string;
+  avatar_url?: string | null;
+  posted_at?: string | null;
+}
+
 export interface PickedItem extends LibraryItem {
   reason: string;
 }
@@ -246,6 +257,8 @@ export interface GrowthApi {
   libraryUnsave(id: string): Promise<void>;
   librarySearch(query: string, exclude?: string[]): Promise<LibrarySearchResult>;
   libraryPicked(): Promise<PickedResult>;
+  /** Force-store a format candidate for Rewrite → Compose. Never posts. */
+  libraryCandidate(item: LibraryCandidateInput): Promise<string>;
   whatWorked(): Promise<WhatWorked>;
   ownPostCandidate(postId: string): Promise<string>;
 }
@@ -282,6 +295,7 @@ const tauriGrowth: GrowthApi = {
   libraryUnsave: (id) => call("growth_library_unsave", { id }),
   librarySearch: (query, exclude) => call("growth_library_search", { query, exclude: exclude ?? null }),
   libraryPicked: () => call("growth_library_picked"),
+  libraryCandidate: (item) => call("growth_library_candidate", { item }),
   whatWorked: () => call("growth_what_worked"),
   ownPostCandidate: (postId) => call("growth_own_post_candidate", { postId }),
 };

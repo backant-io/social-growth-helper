@@ -715,6 +715,69 @@ pub fn unsave(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Fields for turning a library hit / saved row into a format candidate (Rewrite → Compose).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CandidateInput {
+    pub post_id: String,
+    pub handle: String,
+    pub text: String,
+    pub metrics: PostMetrics,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub posted_at: Option<String>,
+}
+
+/// Force-stores a format candidate from a library post so `creator_variation` can rewrite it into
+/// editable Compose drafts. Never publishes.
+pub fn candidate_from_post(conn: &Connection, profile_id: &str, input: CandidateInput) -> AppResult<String> {
+    use crate::formats::pipeline::{PostInput, PostSource};
+    use crate::growth::profiles::existing_or_new_candidate;
+
+    let post_id = input.post_id.trim().to_string();
+    let handle = input.handle.trim().trim_start_matches('@').to_string();
+    if post_id.is_empty() || handle.is_empty() {
+        return Err(AppError::Validation("pick a post to rewrite".into()));
+    }
+    if input.text.trim().is_empty() {
+        return Err(AppError::Validation("that post has no text to rewrite".into()));
+    }
+    let post = PostInput {
+        platform_post_id: post_id,
+        author_handle: handle,
+        text: input.text,
+        metrics: input.metrics,
+        posted_at: input.posted_at,
+        author_name: input.author_name,
+        avatar_url: input.avatar_url,
+        ..Default::default()
+    };
+    existing_or_new_candidate(conn, profile_id, &post, PostSource::Manual)
+}
+
+/// Same as [`candidate_from_post`], but loads fields from a saved library row.
+pub fn candidate_for_item(conn: &Connection, profile_id: &str, id: &str) -> AppResult<String> {
+    let item = list(conn, profile_id, None)?
+        .into_iter()
+        .find(|i| i.id == id)
+        .ok_or_else(|| AppError::Validation("that saved post is gone".into()))?;
+    candidate_from_post(
+        conn,
+        profile_id,
+        CandidateInput {
+            post_id: item.post_id,
+            handle: item.handle,
+            text: item.text,
+            metrics: item.metrics,
+            author_name: item.author_name,
+            avatar_url: item.avatar_url,
+            posted_at: item.posted_at,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,5 +978,58 @@ mod tests {
         assert_eq!(again.id, item.id);
         unsave(&conn, &profile, &item.id).unwrap();
         assert!(list(&conn, &profile, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn candidate_from_library_post_is_force_stored_for_rewrite() {
+        let (conn, profile) = db();
+        acknowledge(&conn);
+        let item = save(
+            &conn,
+            &profile,
+            SaveInput {
+                post_id: "lib-42".into(),
+                handle: "naval".into(),
+                text: "Specific knowledge is knowledge you cannot be trained for.".into(),
+                metrics: PostMetrics { likes: 5, reposts: 0, replies: 0, bookmarks: 1, views: Some(400) },
+                source_query: "@naval".into(),
+                author_name: "Naval".into(),
+                avatar_url: None,
+                posted_at: Some("2026-12-01T00:00:00Z".into()),
+            },
+        )
+        .unwrap();
+        let id = candidate_for_item(&conn, &profile, &item.id).unwrap();
+        assert!(!id.is_empty());
+        let again = candidate_from_post(
+            &conn,
+            &profile,
+            CandidateInput {
+                post_id: "lib-42".into(),
+                handle: "naval".into(),
+                text: "Specific knowledge is knowledge you cannot be trained for.".into(),
+                metrics: PostMetrics::default(),
+                author_name: String::new(),
+                avatar_url: None,
+                posted_at: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(again, id);
+        assert!(candidate_for_item(&conn, &profile, "missing").is_err());
+        assert!(candidate_from_post(
+            &conn,
+            &profile,
+            CandidateInput {
+                post_id: "x".into(),
+                handle: "y".into(),
+                text: "   ".into(),
+                metrics: PostMetrics::default(),
+                author_name: String::new(),
+                avatar_url: None,
+                posted_at: None,
+            },
+        )
+        .is_err());
     }
 }
