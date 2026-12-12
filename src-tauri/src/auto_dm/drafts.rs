@@ -1,0 +1,352 @@
+//! Auto DM draft storage. Suggest / edit / discard never claim or send.
+//! Only [`claim`] (called from the publish gate after a user confirm) flips toward send.
+
+use super::{get_settings, AutoDmSettings};
+use crate::error::{AppError, AppResult};
+use crate::util::{new_id, now_epoch_secs, now_rfc3339};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+const MAX_CHARS: usize = 1000;
+const DEFAULT_TEMPLATE: &str = "Thanks for writing — happy to continue here.";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AutoDmDraft {
+    pub id: String,
+    pub recipient_handle: String,
+    pub trigger_kind: String,
+    pub trigger_note: String,
+    pub initial_text: String,
+    pub edited_text: String,
+    pub status: String,
+    pub user_approved_at: Option<String>,
+    pub sent_at: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SuggestInput {
+    pub recipient_handle: String,
+    pub trigger_kind: String,
+    pub trigger_note: String,
+    /// When set, used as the draft body; otherwise a short calm template.
+    pub text: Option<String>,
+}
+
+fn row(r: &Row<'_>) -> rusqlite::Result<AutoDmDraft> {
+    Ok(AutoDmDraft {
+        id: r.get(0)?,
+        recipient_handle: r.get(1)?,
+        trigger_kind: r.get(2)?,
+        trigger_note: r.get(3)?,
+        initial_text: r.get(4)?,
+        edited_text: r.get(5)?,
+        status: r.get(6)?,
+        user_approved_at: r.get(7)?,
+        sent_at: r.get(8)?,
+        error_message: r.get(9)?,
+        created_at: r.get(10)?,
+    })
+}
+
+const COLS: &str = "id, recipient_handle, trigger_kind, trigger_note, initial_text, edited_text, status, \
+    user_approved_at, sent_at, error_message, created_at";
+
+fn normalize_handle(raw: &str) -> AppResult<String> {
+    let h = raw.trim().trim_start_matches('@').trim();
+    if h.is_empty() || h.len() > 15 || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(AppError::Validation("enter a valid @handle".into()));
+    }
+    Ok(h.to_string())
+}
+
+fn editable(status: &str) -> bool {
+    matches!(status, "draft" | "failed")
+}
+
+fn require_enabled(conn: &Connection) -> AppResult<AutoDmSettings> {
+    let s = get_settings(conn);
+    if !s.enabled {
+        return Err(AppError::Validation("Auto DM is off. Turn it on in Settings.".into()));
+    }
+    Ok(s)
+}
+
+pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<AutoDmDraft>> {
+    conn.query_row(
+        &format!("SELECT {COLS} FROM auto_dm_drafts WHERE id = ?1 AND profile_id = ?2"),
+        params![id, profile_id],
+        row,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn must_get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<AutoDmDraft> {
+    get(conn, profile_id, id)?.ok_or_else(|| AppError::Validation("DM draft not found".into()))
+}
+
+/// Open review items (draft + failed), newest first. Confirmed/sent stay out of the active queue.
+pub fn list_queue(conn: &Connection, profile_id: &str) -> AppResult<Vec<AutoDmDraft>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM auto_dm_drafts \
+         WHERE profile_id = ?1 AND status IN ('draft', 'failed') \
+         ORDER BY created_at DESC"
+    ))?;
+    let rows = st.query_map([profile_id], row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Suggest a draft into the review queue. Never sets approval or sent. Refuses when Auto DM is off.
+pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> AppResult<AutoDmDraft> {
+    require_enabled(conn)?;
+    let handle = normalize_handle(&input.recipient_handle)?;
+    let kind = match input.trigger_kind.trim() {
+        "keyword_reply" => "keyword_reply",
+        "prior_ask" | "" => "prior_ask",
+        _ => return Err(AppError::Validation("pick a consent reason: they messaged first, or a keyword reply".into())),
+    };
+    let text = input
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(DEFAULT_TEMPLATE)
+        .to_string();
+    if text.chars().count() > MAX_CHARS {
+        return Err(AppError::Validation(format!("keep the DM under {MAX_CHARS} characters")));
+    }
+    let id = new_id();
+    let created = now_rfc3339();
+    conn.execute(
+        "INSERT INTO auto_dm_drafts \
+         (id, profile_id, recipient_handle, trigger_kind, trigger_note, initial_text, edited_text, status, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'draft', ?7)",
+        params![id, profile_id, handle, kind, input.trigger_note.trim(), text, created],
+    )?;
+    must_get(conn, profile_id, &id)
+}
+
+pub fn edit(conn: &Connection, profile_id: &str, id: &str, text: &str) -> AppResult<AutoDmDraft> {
+    let d = must_get(conn, profile_id, id)?;
+    if !editable(&d.status) {
+        return Err(AppError::Validation(format!("a {} DM cannot be edited", d.status)));
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(AppError::Validation("write something before saving".into()));
+    }
+    if text.chars().count() > MAX_CHARS {
+        return Err(AppError::Validation(format!("keep the DM under {MAX_CHARS} characters")));
+    }
+    conn.execute(
+        "UPDATE auto_dm_drafts SET edited_text = ?1, error_message = NULL WHERE id = ?2 AND profile_id = ?3",
+        params![text, id, profile_id],
+    )?;
+    must_get(conn, profile_id, id)
+}
+
+pub fn discard(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
+    let d = must_get(conn, profile_id, id)?;
+    if !editable(&d.status) {
+        return Err(AppError::Validation(format!("a {} DM cannot be discarded", d.status)));
+    }
+    conn.execute(
+        "UPDATE auto_dm_drafts SET status = 'discarded', error_message = NULL WHERE id = ?1 AND profile_id = ?2",
+        params![id, profile_id],
+    )?;
+    Ok(())
+}
+
+/// Confirmed sends today (UTC day), for the daily cap.
+pub fn confirmed_today(conn: &Connection, profile_id: &str) -> AppResult<u32> {
+    let now = now_epoch_secs();
+    let day_start = now - now.rem_euclid(86_400);
+    let start = crate::util::format_unix(day_start);
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM auto_dm_drafts \
+         WHERE profile_id = ?1 AND user_approved_at IS NOT NULL AND user_approved_at >= ?2 \
+           AND status IN ('sending', 'confirmed', 'sent')",
+        params![profile_id, start],
+        |r| r.get(0),
+    )?;
+    Ok(n as u32)
+}
+
+pub fn require_under_cap(conn: &Connection, profile_id: &str) -> AppResult<()> {
+    let s = get_settings(conn);
+    let used = confirmed_today(conn, profile_id)?;
+    if used >= s.daily_cap {
+        return Err(AppError::Validation(format!(
+            "Daily DM cap reached ({used}/{}). Nothing else sends today.",
+            s.daily_cap
+        )));
+    }
+    Ok(())
+}
+
+/// A draft claimed for send. Built only by [`claim`], which the publish gate calls after confirm.
+#[derive(Debug)]
+pub struct ClaimedDm {
+    draft_id: String,
+    handle: String,
+    text: String,
+}
+
+impl ClaimedDm {
+    pub fn draft_id(&self) -> &str {
+        &self.draft_id
+    }
+    pub fn handle(&self) -> &str {
+        &self.handle
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// Records approval and claims the draft atomically. Exact `expected_text` must match stored text.
+pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text: &str) -> AppResult<ClaimedDm> {
+    let d = must_get(conn, profile_id, id)?;
+    if d.edited_text != expected_text {
+        return Err(AppError::Validation(
+            "The text changed after the confirmation opened. Review it and confirm again.".into(),
+        ));
+    }
+    let text = d.edited_text.trim().to_string();
+    if text.is_empty() {
+        return Err(AppError::Validation("the DM is empty".into()));
+    }
+    if text.chars().count() > MAX_CHARS {
+        return Err(AppError::Validation(format!(
+            "the DM is {} characters; the limit is {MAX_CHARS}",
+            text.chars().count()
+        )));
+    }
+    let claimed = conn.execute(
+        "UPDATE auto_dm_drafts SET status = 'sending', user_approved_at = ?1, error_message = NULL \
+         WHERE id = ?2 AND profile_id = ?3 AND status IN ('draft', 'failed')",
+        params![now_rfc3339(), id, profile_id],
+    )?;
+    if claimed == 0 {
+        return Err(AppError::Validation(format!("a {} DM cannot be sent", d.status)));
+    }
+    Ok(ClaimedDm {
+        draft_id: id.to_string(),
+        handle: d.recipient_handle,
+        text,
+    })
+}
+
+/// PR1: after ownership gate, hold as confirmed. Live Messages delivery is a follow-up.
+pub fn mark_confirmed(conn: &Connection, profile_id: &str, id: &str) -> AppResult<AutoDmDraft> {
+    conn.execute(
+        "UPDATE auto_dm_drafts SET status = 'confirmed', error_message = NULL WHERE id = ?1 AND profile_id = ?2 AND status = 'sending'",
+        params![id, profile_id],
+    )?;
+    must_get(conn, profile_id, id)
+}
+
+pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str) -> AppResult<AutoDmDraft> {
+    conn.execute(
+        "UPDATE auto_dm_drafts SET status = 'failed', error_message = ?1, user_approved_at = NULL \
+         WHERE id = ?2 AND profile_id = ?3 AND status = 'sending'",
+        params![message, id, profile_id],
+    )?;
+    must_get(conn, profile_id, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auto_dm::{save_settings, AutoDmSettings};
+    use crate::drafts::repo::testutil::{acknowledge, db};
+    use crate::publish::gate;
+
+    fn on(conn: &Connection) {
+        save_settings(conn, &AutoDmSettings { enabled: true, daily_cap: 5 }).unwrap();
+    }
+
+    fn input(handle: &str) -> SuggestInput {
+        SuggestInput {
+            recipient_handle: handle.into(),
+            trigger_kind: "prior_ask".into(),
+            trigger_note: "they DMed first".into(),
+            text: None,
+        }
+    }
+
+    #[test]
+    fn suggest_refuses_when_off_and_never_approves() {
+        let (conn, pid) = db();
+        let err = suggest(&conn, &pid, &input("alice")).unwrap_err().to_string();
+        assert!(err.contains("Auto DM is off"), "{err}");
+        on(&conn);
+        let d = suggest(&conn, &pid, &input("alice")).unwrap();
+        assert_eq!(d.status, "draft");
+        assert!(d.user_approved_at.is_none());
+        assert!(d.sent_at.is_none());
+        assert_eq!(d.recipient_handle, "alice");
+        assert!(!d.edited_text.is_empty());
+    }
+
+    #[test]
+    fn edit_discard_and_queue_list() {
+        let (conn, pid) = db();
+        on(&conn);
+        let d = suggest(&conn, &pid, &input("bob")).unwrap();
+        let edited = edit(&conn, &pid, &d.id, "Hi Bob — thanks for the note.").unwrap();
+        assert_eq!(edited.edited_text, "Hi Bob — thanks for the note.");
+        assert_eq!(list_queue(&conn, &pid).unwrap().len(), 1);
+        discard(&conn, &pid, &d.id).unwrap();
+        assert!(list_queue(&conn, &pid).unwrap().is_empty());
+    }
+
+    #[test]
+    fn drafts_cannot_send_without_confirm_gate() {
+        let (conn, pid) = db();
+        on(&conn);
+        let d = suggest(&conn, &pid, &input("cara")).unwrap();
+
+        // Queue alone never claims.
+        assert_eq!(must_get(&conn, &pid, &d.id).unwrap().status, "draft");
+        assert!(must_get(&conn, &pid, &d.id).unwrap().user_approved_at.is_none());
+
+        // Without acknowledgement / confirm, the ownership gate refuses.
+        assert!(matches!(
+            gate::approve_dm(&conn, &pid, &d.id, &d.edited_text, false),
+            Err(AppError::RulesNotAcknowledged)
+        ));
+        assert_eq!(must_get(&conn, &pid, &d.id).unwrap().status, "draft");
+
+        acknowledge(&conn);
+        let wrong = gate::approve_dm(&conn, &pid, &d.id, "other text", false).unwrap_err().to_string();
+        assert!(wrong.contains("changed"), "{wrong}");
+        assert_eq!(must_get(&conn, &pid, &d.id).unwrap().status, "draft");
+
+        let a = gate::approve_dm(&conn, &pid, &d.id, &d.edited_text, false).unwrap();
+        assert_eq!(a.source(), "auto_dm");
+        assert_eq!(a.kind(), "dm");
+        assert_eq!(a.text(), d.edited_text);
+        assert_eq!(must_get(&conn, &pid, &d.id).unwrap().status, "sending");
+        assert!(must_get(&conn, &pid, &d.id).unwrap().user_approved_at.is_some());
+
+        // Second click cannot claim again.
+        assert!(gate::approve_dm(&conn, &pid, &d.id, &d.edited_text, false).is_err());
+    }
+
+    #[test]
+    fn daily_cap_blocks_further_confirms() {
+        let (conn, pid) = db();
+        save_settings(&conn, &AutoDmSettings { enabled: true, daily_cap: 1 }).unwrap();
+        acknowledge(&conn);
+        let a = suggest(&conn, &pid, &input("one")).unwrap();
+        gate::approve_dm(&conn, &pid, &a.id, &a.edited_text, false).unwrap();
+        mark_confirmed(&conn, &pid, &a.id).unwrap();
+        let b = suggest(&conn, &pid, &input("two")).unwrap();
+        let err = gate::approve_dm(&conn, &pid, &b.id, &b.edited_text, false).unwrap_err().to_string();
+        assert!(err.contains("Daily DM cap"), "{err}");
+        assert_eq!(must_get(&conn, &pid, &b.id).unwrap().status, "draft");
+    }
+}

@@ -32,7 +32,7 @@ describe("Creator shell", () => {
     const html = renderToStaticMarkup(<CreatorPage locked={false} />);
     expect(html).toContain(">Compose<");
     expect(html).toContain(">Growth hacking<");
-    expect(GROWTH_VIEWS.map((v) => v.label)).toEqual(["First hour", "Viral posts", "Library", "Research", "Profiles", "What worked"]);
+    expect(GROWTH_VIEWS.map((v) => v.label)).toEqual(["First hour", "Viral posts", "Library", "Research", "Profiles", "What worked", "DMs"]);
   });
 
   it("shows the live strip only for a hot post with replies waiting", () => {

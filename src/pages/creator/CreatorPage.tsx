@@ -5,6 +5,7 @@ import { listen } from "../../lib/api";
 import { creatorApi } from "../../lib/creatorApi";
 import { firstHourLine, growthApi, type FirstHourPost } from "../../lib/growth";
 import type { Generated } from "../../lib/types";
+import { AutoDmQueue } from "./AutoDmQueue";
 import { ComposeView, type ComposeRequest } from "./ComposeView";
 import { FirstHourView } from "./FirstHourView";
 import { ProfilesView } from "./ProfilesView";
@@ -14,7 +15,7 @@ import { ViralPostsView } from "./ViralPostsView";
 import { WhatWorkedView } from "./WhatWorkedView";
 
 export type CreatorTab = "compose" | "growth";
-export type GrowthView = "first-hour" | "viral" | "library" | "research" | "profiles" | "what-worked";
+export type GrowthView = "first-hour" | "viral" | "library" | "research" | "profiles" | "what-worked" | "dms";
 
 export const GROWTH_VIEWS: Array<{ id: GrowthView; label: string }> = [
   { id: "first-hour", label: "First hour" },
@@ -23,6 +24,7 @@ export const GROWTH_VIEWS: Array<{ id: GrowthView; label: string }> = [
   { id: "research", label: "Research" },
   { id: "profiles", label: "Profiles" },
   { id: "what-worked", label: "What worked" },
+  { id: "dms", label: "DMs" },
 ];
 
 const TAB_KEY = "creator.tab";
@@ -233,6 +235,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
                   onOpenAnalytics={onOpenAnalytics}
                 />
               )}
+              {view === "dms" && <AutoDmQueue locked={locked} onGoToSettings={onGoToSettings} />}
             </div>
           )}
         </div>

@@ -8,6 +8,7 @@
 //! Creator (OGC) passes through `approve_top_level` with the same rules: exact confirmed text, kill switch, and
 //! acknowledgement, and it runs through the same serial worker.
 
+use crate::auto_dm::drafts as auto_dm;
 use crate::creator::drafts as ogc;
 use crate::drafts::bundle::{text_action, ActionKind};
 use crate::drafts::edit::{pre_publish_problems, text_problems, DEFAULT_MAX_CHARS};
@@ -23,6 +24,7 @@ enum Scope {
     Bundle { draft_id: String, actions: Vec<ActionKind>, text: String, kind: &'static str },
     Single { action: ActionKind, undo: bool },
     TopLevel { ogc_draft_id: String, text: String, media: Vec<PathBuf> },
+    Dm { draft_id: String, text: String },
 }
 
 #[derive(Debug, Clone)]
@@ -52,19 +54,29 @@ impl Approval {
             Scope::Bundle { .. } => "publish",
             Scope::Single { .. } => "action_click",
             Scope::TopLevel { .. } => "ogc_publish",
+            Scope::Dm { .. } => "auto_dm",
         }
     }
     pub fn draft_id(&self) -> Option<&str> {
         match &self.scope {
             Scope::Bundle { draft_id, .. } => Some(draft_id),
-            Scope::Single { .. } | Scope::TopLevel { .. } => None,
+            // OGC and Auto DM use dedicated tables; reply_drafts helpers must not see their ids.
+            Scope::Single { .. } | Scope::TopLevel { .. } | Scope::Dm { .. } => None,
+        }
+    }
+
+    /// For an approved Auto DM: the draft id and exact text.
+    pub fn dm(&self) -> Option<(&str, &str)> {
+        match &self.scope {
+            Scope::Dm { draft_id, text } => Some((draft_id, text)),
+            _ => None,
         }
     }
     pub fn bundle(&self) -> Vec<ActionKind> {
         match &self.scope {
             Scope::Bundle { actions, .. } => actions.clone(),
             Scope::Single { action, .. } => vec![*action],
-            Scope::TopLevel { .. } => vec![],
+            Scope::TopLevel { .. } | Scope::Dm { .. } => vec![],
         }
     }
     pub fn undo(&self) -> bool {
@@ -75,6 +87,7 @@ impl Approval {
         match &self.scope {
             Scope::Bundle { text, .. } => text,
             Scope::TopLevel { text, .. } => text,
+            Scope::Dm { text, .. } => text,
             Scope::Single { .. } => "",
         }
     }
@@ -83,6 +96,7 @@ impl Approval {
             Scope::Bundle { kind, .. } => kind,
             Scope::Single { .. } => "single_action",
             Scope::TopLevel { .. } => "ogc",
+            Scope::Dm { .. } => "dm",
         }
     }
     /// For an approved OGC post: the Creator draft id, the exact text, and the attachments.
@@ -167,6 +181,29 @@ pub fn approve_action(conn: &Connection, observed_post_id: &str, action: ActionK
     }
     let post = repo::post_by_observed(conn, observed_post_id)?;
     Ok(Approval { ref_id: new_id(), platform_post_id: post.platform_post_id, handle: post.handle, post_text: post.text, scope: Scope::Single { action, undo } })
+}
+
+/// The user confirmed Send on an Auto DM draft. Requires Auto DM on, under daily cap, exact text,
+/// kill switch clear, and rules acknowledgement. Claims the draft so a second click cannot resend.
+pub fn approve_dm(conn: &Connection, profile_id: &str, draft_id: &str, expected_text: &str, kill_engaged: bool) -> AppResult<Approval> {
+    require_open(kill_engaged)?;
+    require_acknowledged(conn)?;
+    let settings = crate::auto_dm::get_settings(conn);
+    if !settings.enabled {
+        return Err(AppError::Validation("Auto DM is off. Turn it on in Settings.".into()));
+    }
+    auto_dm::require_under_cap(conn, profile_id)?;
+    let claimed = auto_dm::claim(conn, profile_id, draft_id, expected_text)?;
+    Ok(Approval {
+        ref_id: new_id(),
+        platform_post_id: String::new(),
+        handle: claimed.handle().to_string(),
+        post_text: String::new(),
+        scope: Scope::Dm {
+            draft_id: claimed.draft_id().to_string(),
+            text: claimed.text().to_string(),
+        },
+    })
 }
 
 #[cfg(test)]

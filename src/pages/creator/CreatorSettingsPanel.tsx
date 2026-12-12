@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { btn, field, muted, Notice, sectionTitle } from "../../components/ui";
+import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, autoDmApi, type AutoDmSettings } from "../../lib/autoDm";
 import { creatorApi } from "../../lib/creatorApi";
 import { DEFAULT_GROWTH_SETTINGS, growthApi, type GrowthSettings } from "../../lib/growth";
 import type { CreatorSettings, ViralThresholds } from "../../lib/types";
@@ -48,10 +49,33 @@ export function FirstHourNotifications() {
   );
 }
 
+function useAutoDmSettings() {
+  const [s, setS] = useState<AutoDmSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    autoDmApi()
+      .settings()
+      .then(setS)
+      .catch((e) => setError(message(e)));
+  }, []);
+  const save = async (next: AutoDmSettings) => {
+    setError(null);
+    try {
+      setS(await autoDmApi().saveSettings(next));
+      return true;
+    } catch (e) {
+      setError(message(e));
+      return false;
+    }
+  };
+  return { s, setS, save, error };
+}
+
 /** Settings → Advanced → Creator & Virality: what counts as viral, writing limits, and Growth hacking limits. */
 export function CreatorSettingsPanel() {
   const api = creatorApi();
   const growth = useGrowthSettings();
+  const autoDm = useAutoDmSettings();
   const [thresholds, setThresholds] = useState<ViralThresholds | null>(null);
   const [settings, setSettings] = useState<CreatorSettings | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -85,9 +109,10 @@ export function CreatorSettingsPanel() {
   );
 
   const g = growth.s;
+  const dm = autoDm.s;
   return (
     <div className="space-y-8">
-      {(error || growth.error) && <Notice tone="error">{error ?? growth.error}</Notice>}
+      {(error || growth.error || autoDm.error) && <Notice tone="error">{error ?? growth.error ?? autoDm.error}</Notice>}
       {notice && <p className={`text-sm ${muted}`}>{notice}</p>}
 
       {thresholds && (
@@ -159,6 +184,29 @@ export function CreatorSettingsPanel() {
               Reset to defaults
             </button>
           </div>
+
+          {dm && (
+            <div className="space-y-3 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+              <h3 className="text-sm font-medium">Auto DM</h3>
+              <p className={`text-sm ${muted}`}>{AUTO_DM_CONSENT_LINE}</p>
+              <label className="flex items-start gap-2.5 text-sm">
+                <input type="checkbox" className="mt-0.5" checked={dm.enabled} onChange={(e) => autoDm.setS({ ...dm, enabled: e.target.checked })} />
+                <span>
+                  <span className="font-medium">Draft DMs into a review queue</span>
+                  <span className={`block ${muted}`}>Off by default. Nothing sends until you confirm each one.</span>
+                </span>
+              </label>
+              {num("DMs confirmed per day", dm.daily_cap, (n) => autoDm.setS({ ...dm, daily_cap: n }), { min: 1, max: 20 })}
+              <div className="flex items-center gap-2">
+                <button type="button" className={btn} onClick={() => void autoDm.save(dm).then((ok) => ok && setNotice("Saved."))}>
+                  Save Auto DM
+                </button>
+                <button type="button" className={`text-sm underline ${muted}`} onClick={() => autoDm.setS({ ...DEFAULT_AUTO_DM_SETTINGS })}>
+                  Reset Auto DM
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
     </div>

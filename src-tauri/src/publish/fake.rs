@@ -630,10 +630,16 @@ mod tests {
             let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
             let text = std::fs::read_to_string(&f).unwrap();
             let prod: String = text.split("#[cfg(test)]").next().unwrap_or("").lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-            let approves = prod.contains("approve_bundle(") || prod.contains("approve_action(");
-            let allowed = matches!(rel.as_str(), "publish/gate.rs" | "publish/commands.rs");
+            let approves = prod.contains("approve_bundle(")
+                || prod.contains("approve_action(")
+                || prod.contains("approve_top_level(")
+                || prod.contains("approve_dm(");
+            let allowed = matches!(
+                rel.as_str(),
+                "publish/gate.rs" | "publish/commands.rs" | "creator/commands.rs" | "auto_dm/commands.rs"
+            );
             assert!(!approves || allowed, "{rel} must not mint approvals");
-            if rel.starts_with("scout/") || rel.starts_with("drafts/") {
+            if rel.starts_with("scout/") || rel.starts_with("drafts/") || rel == "auto_dm/drafts.rs" || rel == "auto_dm/mod.rs" {
                 assert!(!prod.contains("publish::") && !prod.contains("Approval"), "{rel} must not reach the publish layer");
             }
         }

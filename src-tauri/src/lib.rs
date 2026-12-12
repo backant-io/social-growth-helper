@@ -1,4 +1,5 @@
 pub mod analytics;
+pub mod auto_dm;
 pub mod browser;
 mod commands;
 pub mod activity;
@@ -316,6 +317,13 @@ pub fn run() {
             growth::commands::growth_library_search,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
+            auto_dm::commands::auto_dm_get_settings,
+            auto_dm::commands::auto_dm_save_settings,
+            auto_dm::commands::auto_dm_queue,
+            auto_dm::commands::auto_dm_suggest,
+            auto_dm::commands::auto_dm_edit,
+            auto_dm::commands::auto_dm_discard,
+            auto_dm::commands::auto_dm_send,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Social Growth Helper");

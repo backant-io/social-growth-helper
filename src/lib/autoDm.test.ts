@@ -1,0 +1,48 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, autoDmApi, dmStatusLine } from "./autoDm";
+import { resetMockAutoDm } from "./autoDmMock";
+
+describe("Auto DM defaults", () => {
+  it("stays off with a modest daily cap", () => {
+    expect(DEFAULT_AUTO_DM_SETTINGS).toEqual({ enabled: false, daily_cap: 5 });
+    expect(AUTO_DM_CONSENT_LINE.toLowerCase()).toContain("messaged");
+    expect(AUTO_DM_CONSENT_LINE.toLowerCase()).toContain("not consent");
+  });
+
+  it("uses calm status copy", () => {
+    expect(dmStatusLine({ status: "confirmed", error_message: null })).toBe("Confirmed");
+    expect(dmStatusLine({ status: "failed", error_message: null })).toBe("Didn't send");
+    expect(dmStatusLine({ status: "draft", error_message: null })).toBeNull();
+  });
+});
+
+describe("Auto DM mock ownership", () => {
+  beforeEach(() => resetMockAutoDm());
+
+  it("refuses suggest while off and never marks approval on generate", async () => {
+    const api = autoDmApi();
+    await expect(api.suggest({ recipient_handle: "alice", trigger_kind: "prior_ask", trigger_note: "" })).rejects.toThrow(/Auto DM is off/);
+    await api.saveSettings({ ...DEFAULT_AUTO_DM_SETTINGS, enabled: true });
+    const d = await api.suggest({ recipient_handle: "@bob", trigger_kind: "prior_ask", trigger_note: "they DMed first" });
+    expect(d.status).toBe("draft");
+    expect(d.user_approved_at).toBeNull();
+    expect(d.recipient_handle).toBe("bob");
+  });
+
+  it("cannot send without an explicit confirm call", async () => {
+    const api = autoDmApi();
+    await api.saveSettings({ enabled: true, daily_cap: 5 });
+    const d = await api.suggest({ recipient_handle: "cara", trigger_kind: "keyword_reply", trigger_note: "YES" });
+    const q = await api.queue();
+    expect(q.drafts).toHaveLength(1);
+    expect(q.drafts[0].user_approved_at).toBeNull();
+
+    await expect(api.send(d.id, "wrong text")).rejects.toThrow(/changed/);
+    expect((await api.queue()).drafts[0].status).toBe("draft");
+
+    const sent = await api.send(d.id, d.edited_text);
+    expect(sent.status).toBe("confirmed");
+    expect(sent.user_approved_at).toBeTruthy();
+    expect((await api.queue()).drafts).toHaveLength(0);
+  });
+});
