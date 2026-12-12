@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { btn, btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted, Segmented } from "../../components/ui";
 import { inTauri } from "../../lib/api";
+import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
-import type { CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft } from "../../lib/types";
+import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft } from "../../lib/types";
 import { DraftRow } from "./DraftRow";
 import { FormatEditor } from "./FormatEditor";
 
@@ -182,17 +183,36 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     setPendingSwitch(null);
   };
 
+  const applyGenerated = async (g: Awaited<ReturnType<typeof capi.generate>>, label: string | null) => {
+    await clearUntouched(batch);
+    setDrafts((cur) => [...g.drafts, ...cur]);
+    update({ batchIds: g.drafts.map((d) => d.id), label, step: "batch" });
+  };
+
   const generate = async () => {
     if (!selected) return;
     setBusy("generate");
     setGenError(null);
     try {
-      await clearUntouched(batch);
       const g = await capi.generate(selected.id, saved.topic);
-      setDrafts((cur) => [...g.drafts, ...cur]);
-      update({ batchIds: g.drafts.map((d) => d.id), label: null, step: "batch" });
+      await applyGenerated(g, null);
     } catch {
       setGenError("Couldn't generate examples.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Template-first Content AI helpers: fill editable drafts only. Never posts. */
+  const assist = async (kind: AssistKind, draftText?: string) => {
+    if (!selected) return;
+    setBusy(kind);
+    setGenError(null);
+    try {
+      const g = await capi.assist(selected.id, kind, saved.topic, draftText ?? null);
+      await applyGenerated(g, ASSIST_LABELS[kind]);
+    } catch {
+      setGenError(`Couldn't write ${ASSIST_LABELS[kind].toLowerCase()}.`);
     } finally {
       setBusy(null);
     }
@@ -237,7 +257,20 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   const changed = (u: OgcDraft) => setDrafts((cur) => cur.map((x) => (x.id === u.id ? u : x)));
   const removed = (id: string) => setDrafts((cur) => cur.filter((x) => x.id !== id));
-  const row = (d: OgcDraft) => <DraftRow key={d.id} draft={d} threshold={settings.similarity_threshold} maxChars={settings.max_chars} locked={locked} onChanged={changed} onRemoved={removed} onWatchReplies={onWatchReplies} />;
+  const row = (d: OgcDraft) => (
+    <DraftRow
+      key={d.id}
+      draft={d}
+      threshold={settings.similarity_threshold}
+      maxChars={settings.max_chars}
+      locked={locked}
+      assistBusy={busy === "rewrite"}
+      onChanged={changed}
+      onRemoved={removed}
+      onWatchReplies={onWatchReplies}
+      onRewrite={selected ? (text) => void assist("rewrite", text) : undefined}
+    />
+  );
 
   if (!formats) return <LoadingBlock label="Loading templates" />;
 
@@ -255,10 +288,20 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
               {!saved.label && saved.topic ? ` · “${saved.topic}”` : ""}
             </span>
           </span>
-          {selected && !saved.label && (
-            <button type="button" className={btn} disabled={busy !== null || locked} onClick={() => void generate()}>
-              {busy === "generate" ? "Writing…" : "↻ 3 more"}
-            </button>
+          {selected && (
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              {!saved.label && (
+                <button type="button" className={btn} disabled={busy !== null || locked} onClick={() => void generate()}>
+                  {busy === "generate" ? "Writing…" : "↻ 3 more"}
+                </button>
+              )}
+              <button type="button" className={`${muted} underline-offset-2 hover:underline disabled:opacity-40`} disabled={busy !== null || locked} onClick={() => void assist("hooks")}>
+                {busy === "hooks" ? "Writing hooks…" : ASSIST_LABELS.hooks}
+              </button>
+              <button type="button" className={`${muted} underline-offset-2 hover:underline disabled:opacity-40`} disabled={busy !== null || locked} onClick={() => void assist("thread_outline")}>
+                {busy === "thread_outline" ? "Writing outline…" : ASSIST_LABELS.thread_outline}
+              </button>
+            </span>
           )}
         </div>
         {genError && (
@@ -423,6 +466,15 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
                       Start blank
                     </button>
                   </form>
+                  <p className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${muted}`}>
+                    <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={busy !== null || locked} onClick={() => void assist("hooks")}>
+                      {busy === "hooks" ? "Writing hooks…" : ASSIST_LABELS.hooks}
+                    </button>
+                    <span aria-hidden="true">·</span>
+                    <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={busy !== null || locked} onClick={() => void assist("thread_outline")}>
+                      {busy === "thread_outline" ? "Writing outline…" : ASSIST_LABELS.thread_outline}
+                    </button>
+                  </p>
                   {genError && (
                     <p className={`text-sm ${muted}`}>
                       {genError}{" "}

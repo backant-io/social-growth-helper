@@ -588,3 +588,6 @@ export interface Generated {
   batch_id: string;
   drafts: OgcDraft[];
 }
+
+/** Template-first Content AI helpers. Generate editable drafts only; never auto-post. */
+export type AssistKind = "hooks" | "thread_outline" | "rewrite";

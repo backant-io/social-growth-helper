@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { canEdit, fileName, hasPlaceholders, parsePaths, postLength, similarityNote } from "../../lib/creator";
+import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { creatorApi } from "../../lib/creatorApi";
 import type { OgcDraft } from "../../lib/types";
@@ -10,9 +11,12 @@ interface Props {
   threshold: number;
   maxChars: number;
   locked: boolean;
+  assistBusy?: boolean;
   onChanged: (d: OgcDraft) => void;
   onRemoved: (id: string) => void;
   onWatchReplies?: () => void;
+  /** Edit-and-post assist: fills new editable drafts; never posts without confirm. */
+  onRewrite?: (text: string) => void;
 }
 
 const iconBtn = "rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50";
@@ -32,7 +36,7 @@ export function outcomeLine(d: Pick<OgcDraft, "status" | "error_message">): { te
 }
 
 /** One draft in the batch, in Scout's reply-box grammar: borderless text, icon actions, one high-contrast Post. */
-export function DraftRow({ draft, threshold, maxChars, locked, onChanged, onRemoved, onWatchReplies }: Props) {
+export function DraftRow({ draft, threshold, maxChars, locked, assistBusy = false, onChanged, onRemoved, onWatchReplies, onRewrite }: Props) {
   const api = creatorApi();
   const online = useOnlineStatus();
   const [text, setText] = useState(draft.edited_text);
@@ -164,6 +168,17 @@ export function DraftRow({ draft, threshold, maxChars, locked, onChanged, onRemo
             <button type="button" className={`${iconBtn} px-2.5 text-xs font-medium`} disabled={busy} onClick={() => setMediaOpen((v) => !v)} aria-expanded={mediaOpen}>
               + Media
             </button>
+            {onRewrite && (
+              <button
+                type="button"
+                className={`${iconBtn} px-2.5 text-xs font-medium`}
+                disabled={busy || assistBusy || locked || !text.trim()}
+                title="Rewrite into three editable drafts. Still needs Post confirm."
+                onClick={() => onRewrite(text)}
+              >
+                {assistBusy ? "Rewriting…" : ASSIST_LABELS.rewrite}
+              </button>
+            )}
             <button
               type="button"
               aria-label="Discard draft"

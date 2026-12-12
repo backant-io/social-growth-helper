@@ -63,6 +63,49 @@ pub struct Generated {
     pub drafts: Vec<OgcDraft>,
 }
 
+/// Template-first Content AI helpers (roadmap P2). Each kind fills the composer with editable drafts;
+/// none of them publish — Post still needs the confirm dialog and `creator_publish`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistKind {
+    /// Three opening hooks that fit the selected template's hook formula.
+    Hooks,
+    /// Three short numbered outlines to edit into a thread.
+    ThreadOutline,
+    /// Three rewrites of a draft the user already has open.
+    Rewrite,
+}
+
+impl AssistKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hooks => "Hook ideas",
+            Self::ThreadOutline => "Thread outline",
+            Self::Rewrite => "Edit assist",
+        }
+    }
+}
+
+/// Builds the generation brief for an assist kind. Hooks and outlines stay template-bound; rewrite
+/// keeps the draft's intent while asking for clearer wording.
+pub fn assist_brief(kind: AssistKind, topic: &str, draft_text: Option<&str>) -> String {
+    let topic = topic.trim();
+    match kind {
+        AssistKind::Hooks => format!(
+            "Generate three distinct opening hooks for a post about: {topic}. Each variant is ONLY the hook (one or two sentences) that fits this format's hook formula and would stop a scroll. Do not write the rest of the post."
+        ),
+        AssistKind::ThreadOutline => format!(
+            "Generate three thread outlines about: {topic}. Each variant is a numbered outline with 3 to 5 short beats that fit this format's structure. One short line per beat. This is an outline to edit, not a finished thread, and not a full set of ready-to-post tweets."
+        ),
+        AssistKind::Rewrite => {
+            let draft: String = draft_text.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(800).collect();
+            format!(
+                "Rewrite the draft below into three clearer alternatives that still fit this format. Keep the author's intent and concrete details; tighten wording and strengthen the opening hook. Draft to rewrite: {draft}"
+            )
+        }
+    }
+}
+
 /// The topic when the user gave none: their niche topics from Preferences, else a neutral prompt.
 fn default_topic(conn: &Connection, profile_id: &str) -> String {
     let topics = settings::get_preferences(conn, profile_id).ok().flatten().map(|p| p.niche_topics).unwrap_or_default();
@@ -83,6 +126,32 @@ pub async fn generate_variants(
     topic: &str,
 ) -> AppResult<Generated> {
     generate_with_label(db, profile_id, llm, format_id, topic, topic).await
+}
+
+/// Template-first Content AI assist: same storage path as `generate_variants`, labeled drafts only.
+/// Never publishes; drafts stay `variant` until the user edits and confirms Post.
+pub async fn generate_assist(
+    db: &Mutex<Connection>,
+    profile_id: &str,
+    llm: &dyn StructuredLlm,
+    format_id: &str,
+    kind: AssistKind,
+    topic: &str,
+    draft_text: Option<&str>,
+) -> AppResult<Generated> {
+    if kind == AssistKind::Rewrite && draft_text.map(str::trim).unwrap_or("").is_empty() {
+        return Err(AppError::Validation("add some draft text before asking for an edit assist".into()));
+    }
+    let topic = {
+        let trimmed = topic.trim();
+        if trimmed.is_empty() {
+            default_topic(&db.lock().unwrap(), profile_id)
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let brief = assist_brief(kind, &topic, draft_text);
+    generate_with_label(db, profile_id, llm, format_id, &brief, kind.label()).await
 }
 
 /// The brief for "Create a variation": same hook and structure as the source post, new angle and wording.
@@ -218,6 +287,69 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs[0].task, "ogc_generation");
         assert!(reqs[0].user.contains("why founders need sleep"));
+    }
+
+    #[test]
+    fn assist_briefs_stay_template_first_and_named() {
+        assert_eq!(AssistKind::Hooks.label(), "Hook ideas");
+        assert_eq!(AssistKind::ThreadOutline.label(), "Thread outline");
+        assert_eq!(AssistKind::Rewrite.label(), "Edit assist");
+        let hooks = assist_brief(AssistKind::Hooks, "shipping weekly", None);
+        assert!(hooks.contains("ONLY the hook"));
+        assert!(hooks.contains("shipping weekly"));
+        let outline = assist_brief(AssistKind::ThreadOutline, "pricing pages", None);
+        assert!(outline.contains("numbered outline"));
+        assert!(outline.contains("not a finished thread"));
+        let rewrite = assist_brief(AssistKind::Rewrite, "", Some("Unpopular opinion: hustle is wrong."));
+        assert!(rewrite.contains("Draft to rewrite:"));
+        assert!(rewrite.contains("hustle is wrong"));
+    }
+
+    #[tokio::test]
+    async fn assist_fills_editable_drafts_and_never_publishes_without_confirm() {
+        let (conn, pid, _d) = db();
+        let fid = seed_format(&conn, &pid);
+        let m = Mutex::new(conn);
+        let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(REPLY), Ok(REPLY)]);
+
+        let hooks = generate_assist(&m, &pid, &llm, &fid, AssistKind::Hooks, "shipping weekly", None).await.unwrap();
+        assert_eq!(hooks.drafts.len(), 3);
+        assert!(hooks.drafts.iter().all(|d| {
+            d.status == "variant"
+                && d.published_at.is_none()
+                && d.user_approved_at.is_none()
+                && d.published_url.is_none()
+                && d.topic_seed == "Hook ideas"
+        }));
+
+        let outline = generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, "pricing", None).await.unwrap();
+        assert!(outline.drafts.iter().all(|d| d.status == "variant" && d.topic_seed == "Thread outline"));
+
+        let rewrite = generate_assist(
+            &m,
+            &pid,
+            &llm,
+            &fid,
+            AssistKind::Rewrite,
+            "",
+            Some("Unpopular opinion: hustle culture is wrong."),
+        )
+        .await
+        .unwrap();
+        assert!(rewrite.drafts.iter().all(|d| d.status == "variant" && d.topic_seed == "Edit assist"));
+        assert!(generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some("  ")).await.is_err());
+
+        let reqs = llm.requests.lock().unwrap();
+        assert!(reqs[0].user.contains("ONLY the hook"));
+        assert!(reqs[1].user.contains("numbered outline"));
+        assert!(reqs[2].user.contains("Draft to rewrite:"));
+        // Assist only stores drafts. Publishing still requires approve_top_level + creator_publish.
+        let published: i64 = m
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM ogc_drafts WHERE status = 'published'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(published, 0);
     }
 
     #[tokio::test]
