@@ -3,6 +3,7 @@ import { createMockCreator } from "./creatorMock";
 import type {
   AssistKind,
   BatchSummary,
+  BestTimeSuggestion,
   CreatorSettings,
   Detection,
   FormatBlueprint,
@@ -62,6 +63,8 @@ export interface CreatorApi {
   draftSave(draftId: string, formatId: string | null, topic: string): Promise<SavedComposeDraft>;
   draftResume(id: string): Promise<SavedComposeDraft>;
   draftSaveDelete(id: string): Promise<void>;
+  /** Suggest local hours from our analytics. Never schedules or posts. */
+  bestTime(tzOffsetMinutes?: number): Promise<BestTimeSuggestion>;
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -111,6 +114,7 @@ const tauriCreator: CreatorApi = {
   draftSave: (draftId, formatId, topic) => call("creator_draft_save", { draftId, formatId, topic }),
   draftResume: (id) => call("creator_draft_resume", { id }),
   draftSaveDelete: (id) => call("creator_draft_save_delete", { id }),
+  bestTime: (tzOffsetMinutes = new Date().getTimezoneOffset()) => call("creator_best_time", { tzOffsetMinutes }),
 };
 
 let mockInstance: CreatorApi | null = null;

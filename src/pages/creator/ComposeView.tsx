@@ -5,6 +5,7 @@ import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { canQueue, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
+import { BestTimePanel } from "./BestTimePanel";
 import { DraftRow } from "./DraftRow";
 import { FormatEditor } from "./FormatEditor";
 import { QueuePanel } from "./QueuePanel";
@@ -373,6 +374,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       <QueuePanel items={queue} locked={locked} onChanged={setQueue} onDraftChanged={changed} />
     </div>
   );
+  const bestTimeBlock = <BestTimePanel />;
   const savesBlock = <SavedDraftsPanel items={saves} onChanged={setSaves} onResume={resumeSaved} />;
 
   if (!formats) return <LoadingBlock label="Loading templates" />;
@@ -417,6 +419,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
         )}
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
         {queueBlock}
+        {bestTimeBlock}
         <div className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800" aria-label="Drafts">
           {batch.map(row)}
         </div>
@@ -462,6 +465,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   return (
     <div className="space-y-3">
       {queueBlock}
+      {bestTimeBlock}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Segmented
           label="Sort templates"

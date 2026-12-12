@@ -1,5 +1,6 @@
 //! Tauri commands for the OGC composer. Publishing is the only write to X and it needs the user's click.
 
+use super::best_time::{self, BestTimeSuggestion};
 use super::compose::{self, FormatMatch};
 use super::drafts::{self, OgcDraft};
 use super::queue::{self, QueueItem};
@@ -145,6 +146,13 @@ pub fn creator_draft_resume(state: State<'_, AppState>, id: String) -> AppResult
 pub fn creator_draft_save_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();
     saves::remove(&db, &state.profile_id, &id)
+}
+
+/// Suggest local posting hours from our replies / profile visits. Never schedules or posts.
+#[tauri::command]
+pub fn creator_best_time(state: State<'_, AppState>, tz_offset_minutes: i32) -> AppResult<BestTimeSuggestion> {
+    let db = state.db.lock().unwrap();
+    best_time::suggest(&db, &state.profile_id, tz_offset_minutes)
 }
 
 #[tauri::command]

@@ -618,3 +618,19 @@ export interface SavedComposeDraft {
   created_at: string;
   draft: OgcDraft;
 }
+
+/** Suggest-only posting hours from local replies / profile visits. Never auto-schedules. */
+export type BestTimeStatus = "ready" | "insufficient";
+
+export interface BestTimeHour {
+  hour: number;
+  weight: number;
+}
+
+export interface BestTimeSuggestion {
+  status: BestTimeStatus;
+  hours: BestTimeHour[];
+  sample_count: number;
+  span_days: number;
+  message: string;
+}

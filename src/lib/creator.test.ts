@@ -13,6 +13,8 @@ import {
   parsePaths,
   percent,
   postLength,
+  bestTimeHourLabel,
+  bestTimeSummary,
   queueWhenLabel,
   scheduleFromLocalInput,
   scheduleToLocalInput,
@@ -123,6 +125,15 @@ describe("post queue helpers", () => {
     expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(scheduleFromLocalInput("")).toBeNull();
     expect(scheduleFromLocalInput(local)).toMatch(/Z$/);
+  });
+
+  it("labels best-time hours without inventing a 9am default", () => {
+    expect(bestTimeHourLabel(0)).toBe("midnight");
+    expect(bestTimeHourLabel(12)).toBe("noon");
+    expect(bestTimeHourLabel(9)).toBe("9 am");
+    expect(bestTimeHourLabel(18)).toBe("6 pm");
+    expect(bestTimeSummary([])).toBeNull();
+    expect(bestTimeSummary([{ hour: 10 }, { hour: 18 }])).toBe("Around 10 am and 6 pm");
   });
 });
 
