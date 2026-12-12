@@ -1,5 +1,6 @@
 import { p3 } from "../phase3/api";
 import type { Analysis, FirstHourPost, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, ReplyRow, SearchHit, WhatWorked } from "./growth";
+import { addKeywords } from "../phase3/logic";
 import { DEFAULT_GROWTH_SETTINGS, replyAsQueueItem } from "./growth";
 import type { WatchEntry } from "./types";
 
@@ -191,10 +192,17 @@ export function createMockGrowth(): GrowthApi {
       const i = library.findIndex((x) => x.id === id);
       if (i >= 0) library.splice(i, 1);
     },
-    librarySearch: async (query) => {
+    librarySearch: async (query, exclude = []) => {
       const q = query.trim();
       if (!q) throw new Error("type a keyword or @handle");
       const handle = q.startsWith("@");
+      const chips = addKeywords([], exclude.join(","));
+      const blocked = (h: string, text: string) =>
+        chips.some((c) => {
+          if (c.startsWith("@")) return h.toLowerCase() === c.slice(1).toLowerCase();
+          const el = c.toLowerCase();
+          return h.toLowerCase() === el || text.toLowerCase().includes(el);
+        });
       const hits: SearchHit[] = [
         {
           post_id: "9001",
@@ -220,8 +228,18 @@ export function createMockGrowth(): GrowthApi {
           saved: library.some((i) => i.post_id === "9002"),
           already_engaged: false,
         },
-      ];
+      ].filter((h) => !blocked(h.handle, h.text));
       return { query: q, kind: handle ? "handle" : "keyword", hits, message: null };
+    },
+    libraryPicked: async () => {
+      if (library.length === 0) {
+        return { picks: [], message: "Save a few strong posts first, then refresh picks.", used_ai: false };
+      }
+      const picks = library.slice(0, 6).map((i) => ({
+        ...structuredClone(i),
+        reason: i.niches.length ? `Fits ${i.niches.slice(0, 2).join(", ")}` : "Saved inspiration",
+      }));
+      return { picks, message: "Ranked from your niches and What worked (preview).", used_ai: false };
     },
     whatWorked: async () => whatWorked,
     ownPostCandidate: async (postId) => `cand-own-${postId}`,
