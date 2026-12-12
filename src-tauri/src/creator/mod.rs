@@ -2,6 +2,7 @@
 //! checks them for originality, and publishes one only after an explicit click. Additive: own tables, own
 //! publisher, and the model behind the [`StructuredLlm`] seam.
 
+pub mod best_time;
 pub mod commands;
 pub mod compose;
 pub mod drafts;

@@ -1,5 +1,5 @@
 import type { CreatorApi } from "./creatorApi";
-import type { FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
+import type { BestTimeSuggestion, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
 
 let seq = 0;
 const id = (p: string) => `${p}-${++seq}`;
@@ -405,5 +405,12 @@ export function createMockCreator(): CreatorApi {
     draftSaveDelete: async (sid) => {
       saves = saves.filter((s) => s.id !== sid);
     },
+    bestTime: async (): Promise<BestTimeSuggestion> => ({
+      status: "insufficient",
+      hours: [],
+      sample_count: 0,
+      span_days: 0,
+      message: "Need about 2 weeks of replies or profile visits before we can suggest hours.",
+    }),
   };
 }

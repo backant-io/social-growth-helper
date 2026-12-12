@@ -98,6 +98,23 @@ export function scheduleFromLocalInput(value: string): string | null {
   return d.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/** Local hour label for Best time suggestions (0–23). */
+export function bestTimeHourLabel(hour: number): string {
+  const v = ((hour % 24) + 24) % 24;
+  if (v === 0) return "midnight";
+  if (v === 12) return "noon";
+  return v < 12 ? `${v} am` : `${v - 12} pm`;
+}
+
+/** One calm line listing peak hours. Returns null when there is nothing honest to say. */
+export function bestTimeSummary(hours: Array<{ hour: number }>): string | null {
+  if (!hours.length) return null;
+  const labels = hours.map((h) => bestTimeHourLabel(h.hour));
+  if (labels.length === 1) return `Around ${labels[0]}`;
+  if (labels.length === 2) return `Around ${labels[0]} and ${labels[1]}`;
+  return `Around ${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
+}
+
 /** Calm one-line label for a queue slot. */
 export function queueWhenLabel(scheduledFor: string | null | undefined, now = new Date()): string {
   if (!scheduledFor) return "Next";

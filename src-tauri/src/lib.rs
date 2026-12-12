@@ -271,6 +271,7 @@ pub fn run() {
             creator::commands::creator_discard,
             creator::commands::creator_reopen,
             creator::commands::creator_publish,
+            creator::commands::creator_best_time,
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,
             creator::commands::creator_queue_add_thread,

@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import type { FirstHourPost } from "../../lib/growth";
-import type { OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
+import type { BestTimeSuggestion, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
+import { BestTimeBody } from "./BestTimePanel";
 import { templateStat, untouched } from "./ComposeView";
 import { CreatorPage, GROWTH_VIEWS, liveStripPost } from "./CreatorPage";
 import { DraftRow, outcomeLine } from "./DraftRow";
@@ -179,6 +180,43 @@ describe("Saved drafts ownership gate", () => {
     expect(html).toContain(">Save<");
     expect(html).toContain(">Queue<");
     expect(html).toContain(">Post<");
+  });
+});
+
+describe("Best time suggest-only", () => {
+  const insufficient: BestTimeSuggestion = {
+    status: "insufficient",
+    hours: [],
+    sample_count: 2,
+    span_days: 3,
+    message: "Need about 2 weeks of replies or profile visits before we can suggest hours.",
+  };
+  const ready: BestTimeSuggestion = {
+    status: "ready",
+    hours: [
+      { hour: 10, weight: 20 },
+      { hour: 18, weight: 12 },
+    ],
+    sample_count: 40,
+    span_days: 16,
+    message: "Your audience tends to engage around 10 am and 6 pm. Suggestion only — nothing auto-schedules.",
+  };
+
+  it("shows a calm empty state without inventing generic peak hours", () => {
+    const html = renderToStaticMarkup(<BestTimeBody suggestion={insufficient} />);
+    expect(html).toContain("2 weeks");
+    expect(html).not.toContain("9 am");
+    expect(html).not.toContain("Autopilot");
+    expect(html).not.toContain("auto-post");
+  });
+
+  it("surfaces suggested hours with suggest-only copy", () => {
+    const html = renderToStaticMarkup(<BestTimeBody suggestion={ready} />);
+    expect(html).toContain("Around 10 am and 6 pm");
+    expect(html).toContain("Suggestion only");
+    expect(html).toContain("nothing auto-schedules");
+    expect(html).not.toContain("Autopilot");
+    expect(html).not.toContain("auto-post");
   });
 });
 
