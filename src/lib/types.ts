@@ -601,3 +601,14 @@ export interface PostQueueItem {
   created_at: string;
   draft: OgcDraft;
 }
+
+/** A Creator draft pinned to resume later. Never auto-posts. */
+export interface SavedComposeDraft {
+  id: string;
+  draft_id: string;
+  format_id: string | null;
+  topic: string;
+  updated_at: string;
+  created_at: string;
+  draft: OgcDraft;
+}

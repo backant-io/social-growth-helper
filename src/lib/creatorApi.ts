@@ -15,6 +15,7 @@ import type {
   OgcDraft,
   PostQueueItem,
   Processed,
+  SavedComposeDraft,
   ScanSummary,
   ViralThresholds,
   WatchEntry,
@@ -54,6 +55,11 @@ export interface CreatorApi {
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
   queueRemove(id: string): Promise<void>;
   queueReschedule(id: string, scheduledFor: string | null): Promise<PostQueueItem>;
+  /** Pins a draft for later. Does not publish. */
+  savesList(): Promise<SavedComposeDraft[]>;
+  draftSave(draftId: string, formatId: string | null, topic: string): Promise<SavedComposeDraft>;
+  draftResume(id: string): Promise<SavedComposeDraft>;
+  draftSaveDelete(id: string): Promise<void>;
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -98,6 +104,10 @@ const tauriCreator: CreatorApi = {
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
   queueRemove: (id) => call("creator_queue_remove", { id }),
   queueReschedule: (id, scheduledFor) => call("creator_queue_reschedule", { id, scheduledFor }),
+  savesList: () => call("creator_saves_list"),
+  draftSave: (draftId, formatId, topic) => call("creator_draft_save", { draftId, formatId, topic }),
+  draftResume: (id) => call("creator_draft_resume", { id }),
+  draftSaveDelete: (id) => call("creator_draft_save_delete", { id }),
 };
 
 let mockInstance: CreatorApi | null = null;
