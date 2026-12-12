@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { InlineModelGuard } from "../../components/InlineModelGuard";
 import { btn, btnGhost, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
-import { growthApi, type LibraryItem, type SearchHit } from "../../lib/growth";
+import { growthApi, type LibraryItem, type PickedItem, type SearchHit } from "../../lib/growth";
+import { addKeywords } from "../../phase3/logic";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const link = "hover:text-zinc-950 disabled:opacity-40 dark:hover:text-zinc-50";
@@ -24,17 +26,81 @@ function compact(n: number): string {
   return String(n);
 }
 
+/** Session-only exclude chips (keywords / @people), Scout KeywordField grammar. */
+export function ExcludeChips({ exclude, onChange, disabled }: { exclude: string[]; onChange: (next: string[]) => void; disabled?: boolean }) {
+  const [draft, setDraft] = useState("");
+
+  const commit = () => {
+    if (!draft.trim()) return;
+    onChange(addKeywords(exclude, draft));
+    setDraft("");
+  };
+
+  return (
+    <div>
+      <span className={`mb-1.5 block text-sm ${muted}`}>Exclude</span>
+      <div
+        className="flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-300 px-2 py-1.5 focus-within:border-zinc-900 dark:border-zinc-700 dark:focus-within:border-zinc-300"
+        data-testid="library-exclude"
+      >
+        {exclude.map((k) => (
+          <span key={k.toLowerCase()} className="inline-flex items-center gap-1 rounded-full border border-zinc-300 py-0.5 pl-2.5 pr-1 text-sm dark:border-zinc-700">
+            {k}
+            <button
+              type="button"
+              aria-label={`Remove ${k}`}
+              className={`rounded-full px-1 leading-none ${muted} hover:text-zinc-950 dark:hover:text-zinc-100`}
+              disabled={disabled}
+              onClick={() => onChange(exclude.filter((x) => x !== k))}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          aria-label="Add exclude keyword or @handle"
+          value={draft}
+          placeholder={exclude.length ? "Add keyword or @handle…" : "e.g. crypto, @spammer"}
+          disabled={disabled}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v.includes(",")) {
+              onChange(addKeywords(exclude, v));
+              setDraft("");
+            } else setDraft(v);
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Backspace" && !draft && exclude.length) {
+              onChange(exclude.slice(0, -1));
+            }
+          }}
+          className="min-w-[8rem] flex-1 bg-transparent px-1 py-0.5 text-sm outline-none placeholder:text-zinc-400 disabled:opacity-40"
+        />
+      </div>
+      <p className={`mt-1.5 text-xs ${muted}`}>Optional. Drops people (@handle) or keyword matches from results — session only.</p>
+    </div>
+  );
+}
+
 /**
- * Growth hacking > Library (Viral Tweets Library PR1).
- * Keyword / @handle search, Save, View on X. No auto-post; exclude chips / picked-for-you are PR2.
+ * Growth hacking > Library (Viral Tweets Library PR2).
+ * Keyword / @handle search, exclude chips, Save, View on X, Picked for you. No auto-post.
  */
-export function LibraryView({ locked }: { locked: boolean }) {
+export function LibraryView({ locked, onGoToSettings }: { locked: boolean; onGoToSettings?: () => void }) {
   const g = growthApi();
   const [saved, setSaved] = useState<LibraryItem[] | null>(null);
   const [filter, setFilter] = useState("");
   const [query, setQuery] = useState("");
+  const [exclude, setExclude] = useState<string[]>([]);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [lastQuery, setLastQuery] = useState<string | null>(null);
+  const [picks, setPicks] = useState<PickedItem[] | null>(null);
+  const [pickNote, setPickNote] = useState<string | null>(null);
+  const [usedAi, setUsedAi] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,9 +109,20 @@ export function LibraryView({ locked }: { locked: boolean }) {
     setSaved(await g.libraryList(filter.trim() || undefined));
   }, [g, filter]);
 
+  const loadPicks = useCallback(async () => {
+    const r = await g.libraryPicked();
+    setPicks(r.picks);
+    setPickNote(r.message);
+    setUsedAi(r.used_ai);
+  }, [g]);
+
   useEffect(() => {
     loadSaved().catch((e) => setError(message(e)));
   }, [loadSaved]);
+
+  useEffect(() => {
+    loadPicks().catch(() => undefined);
+  }, [loadPicks]);
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -62,11 +139,16 @@ export function LibraryView({ locked }: { locked: boolean }) {
 
   const search = () =>
     run("search", async () => {
-      const r = await g.librarySearch(query);
+      const r = await g.librarySearch(query, exclude);
       setLastQuery(r.query);
       setHits(r.hits);
       if (r.message) setNote(r.message);
       else if (r.hits.length === 0) setNote("Nothing strong enough showed up. Try another keyword or @handle.");
+    });
+
+  const refreshPicks = () =>
+    run("picks", async () => {
+      await loadPicks();
     });
 
   const saveHit = (h: SearchHit) =>
@@ -83,6 +165,7 @@ export function LibraryView({ locked }: { locked: boolean }) {
       });
       setHits((cur) => cur?.map((x) => (x.post_id === h.post_id ? { ...x, saved: true } : x)) ?? null);
       await loadSaved();
+      await loadPicks().catch(() => undefined);
       setNote("Saved to your library.");
     });
 
@@ -92,33 +175,88 @@ export function LibraryView({ locked }: { locked: boolean }) {
       await g.libraryUnsave(id);
       await loadSaved();
       if (postId) setHits((cur) => cur?.map((x) => (x.post_id === postId ? { ...x, saved: false } : x)) ?? null);
+      setPicks((cur) => cur?.filter((p) => p.id !== id) ?? null);
     });
 
   return (
     <div className="space-y-5">
       <form
-        className="flex flex-wrap items-center gap-2"
+        className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
           if (!query.trim() || busy || locked) return;
           void search();
         }}
       >
-        <input
-          aria-label="Keyword or @handle"
-          className={`${field} min-w-[16rem] flex-1`}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="keyword or @handle"
-          disabled={busy !== null || locked}
-        />
-        <button type="submit" className={btn} disabled={!query.trim() || busy !== null || locked}>
-          {busy === "search" ? "Searching…" : "Search"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            aria-label="Keyword or @handle"
+            className={`${field} min-w-[16rem] flex-1`}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="keyword or @handle"
+            disabled={busy !== null || locked}
+          />
+          <button type="submit" className={btn} disabled={!query.trim() || busy !== null || locked}>
+            {busy === "search" ? "Searching…" : "Search"}
+          </button>
+        </div>
+        <ExcludeChips exclude={exclude} onChange={setExclude} disabled={busy !== null || locked} />
       </form>
       <p className={`text-xs ${muted}`}>Reads X on the background browser (budgeted). Saving never posts — open Compose when you want to rewrite.</p>
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {note && <p className={`text-sm ${muted}`} aria-live="polite">{note}</p>}
+
+      <section aria-label="Picked for you" className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">
+            Picked for you
+            <span className={`ml-2 font-normal ${muted}`}>{picks ? picks.length : ""}</span>
+          </h3>
+          <button type="button" className={btnGhost} disabled={busy !== null || locked} onClick={() => void refreshPicks()}>
+            {busy === "picks" ? "Refreshing…" : "Refresh picks"}
+          </button>
+        </div>
+        <InlineModelGuard
+          taskType="format_extraction"
+          onGoToSettings={onGoToSettings}
+          onAssigned={() => undefined}
+          hint="Assign a format-extraction model for AI picks over your niches and What worked."
+        />
+        <p className={`text-xs ${muted}`}>
+          {usedAi ? "AI-ranked from your niches, What worked, and saved library." : "From your niches and What worked — on demand, never auto-posts."}
+        </p>
+        {pickNote && <p className={`text-sm ${muted}`}>{pickNote}</p>}
+        {!picks ? (
+          <LoadingBlock label="Loading picks" />
+        ) : picks.length === 0 ? (
+          <p className={`py-2 text-sm ${muted}`}>Nothing to pick yet. Search and Save a few posts first.</p>
+        ) : (
+          <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+            {picks.map((p) => (
+              <li key={p.id}>
+                <XPostCard
+                  handle={p.handle}
+                  name={p.author_name || undefined}
+                  avatarUrl={p.avatar_url}
+                  postedAt={p.posted_at}
+                  text={p.text}
+                  url={xPostUrl(p.handle, p.post_id)}
+                  metrics={p.metrics}
+                  signal={p.reason}
+                  compact
+                >
+                  <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${muted}`}>
+                    <button type="button" className={link} disabled={busy !== null} onClick={() => void remove(p.id)}>
+                      {busy === `rm-${p.id}` ? "Removing…" : "Remove"}
+                    </button>
+                  </div>
+                </XPostCard>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {hits && (
         <section aria-label="Search results" className="space-y-2">

@@ -1,12 +1,15 @@
 //! Growth hacking > Library: keyword / @handle search for high-performing posts, save to
 //! `viral_library_items`, open on X. Read-only browsing; never auto-posts. Searches spend the shared
 //! analytics-style unit budget (Top+Latest or profile+/with_replies = 2 units).
+//! PR2: optional exclude chips on search + on-demand "Picked for you" from niches + analytics (+ AI).
 
 use crate::browser::service::BrowserService;
 use crate::browser::BrowserError;
 use crate::error::{AppError, AppResult};
 use crate::formats::detect::{weighted_engagement, PostMetrics};
+use crate::formats::llm::{JsonRequest, LlmError, StructuredLlm, TASK_FORMAT_EXTRACTION};
 use crate::formats::scan::{parse_metrics_label, usable_posts, RawPost, ScannedPost, READ_POSTS_WITH_METRICS_JS};
+use crate::guard::{extract_json, neutralize, UNTRUSTED_RULES};
 use crate::scout::search::{self, Tab};
 use crate::storage::repo::get_preferences;
 use crate::util::{new_id, now_rfc3339};
@@ -21,7 +24,15 @@ pub const ATTENDED_SEARCHES_PER_DAY: i64 = 10;
 pub const BG_UNITS_PER_HOUR: i64 = 2;
 pub const BG_UNITS_PER_DAY: i64 = 10;
 pub const MAX_RESULTS: usize = 24;
+pub const MAX_EXCLUDES: usize = 20;
+pub const MAX_PICKS: usize = 6;
+pub const PICK_SHORTLIST: usize = 12;
 const SCROLL_STEPS: usize = 3;
+
+const PICK_SYSTEM: &str = "You rank saved viral posts for a creator's Compose inspiration. \
+Return JSON only: {\"picks\":[{\"id\":\"…\",\"reason\":\"…\"}]}. \
+Pick at most 6 ids from the candidate list. Reasons are one short calm clause (no hashtags, no CTAs). \
+Never invent ids. Prefer niche fit and patterns that matched their own analytics.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryKind {
@@ -84,6 +95,79 @@ pub struct SearchResult {
     pub kind: String,
     pub hits: Vec<SearchHit>,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PickedItem {
+    pub id: String,
+    pub post_id: String,
+    pub handle: String,
+    pub text: String,
+    pub metrics: PostMetrics,
+    pub niches: Vec<String>,
+    pub saved_at: String,
+    pub source_query: String,
+    pub author_name: String,
+    pub avatar_url: Option<String>,
+    pub posted_at: Option<String>,
+    /// Quiet one-line why this was picked.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PickedResult {
+    pub picks: Vec<PickedItem>,
+    pub message: Option<String>,
+    pub used_ai: bool,
+}
+
+/// Normalize exclude chips: trim, drop blanks, dedupe case-insensitively, cap count/length.
+pub fn normalize_excludes(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in raw {
+        let e = r.split_whitespace().collect::<Vec<_>>().join(" ");
+        let e = if e.starts_with('@') {
+            format!("@{}", e.trim_start_matches('@').trim())
+        } else {
+            e
+        };
+        if e.is_empty() || e == "@" {
+            continue;
+        }
+        let clipped: String = e.chars().take(search::MAX_KEYWORD_CHARS).collect();
+        if out.iter().any(|o: &String| o.eq_ignore_ascii_case(&clipped)) {
+            continue;
+        }
+        out.push(clipped);
+        if out.len() >= MAX_EXCLUDES {
+            break;
+        }
+    }
+    out
+}
+
+/// `@handle` chips drop that author; plain chips drop posts whose text/handle contains the token.
+pub fn is_excluded(exclude: &[String], handle: &str, text: &str) -> bool {
+    let handle_l = handle.trim_start_matches('@').to_ascii_lowercase();
+    let text_l = text.to_ascii_lowercase();
+    for raw in exclude {
+        let e = raw.trim();
+        if e.is_empty() {
+            continue;
+        }
+        if let Some(h) = e.strip_prefix('@') {
+            let h = h.trim();
+            if !h.is_empty() && handle_l == h.to_ascii_lowercase() {
+                return true;
+            }
+            continue;
+        }
+        let el = e.to_ascii_lowercase();
+        if handle_l == el || text_l.contains(&el) {
+            return true;
+        }
+    }
+    false
 }
 
 fn metrics_json(m: &PostMetrics) -> String {
@@ -256,11 +340,13 @@ pub fn saved_ids(conn: &Connection, profile_id: &str) -> AppResult<std::collecti
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-pub fn to_hits(conn: &Connection, profile_id: &str, posts: Vec<ScannedPost>) -> AppResult<Vec<SearchHit>> {
+pub fn to_hits(conn: &Connection, profile_id: &str, posts: Vec<ScannedPost>, exclude: &[String]) -> AppResult<Vec<SearchHit>> {
     let saved = saved_ids(conn, profile_id)?;
+    let exclude = normalize_excludes(exclude);
     let mut hits: Vec<SearchHit> = posts
         .into_iter()
         .filter(|p| !crate::scout::repo::already_engaged(conn, profile_id, &p.id))
+        .filter(|p| !is_excluded(&exclude, &p.handle, &p.text))
         .map(|p| SearchHit {
             signal: signal_line(&p.metrics),
             saved: saved.contains(&p.id),
@@ -277,6 +363,227 @@ pub fn to_hits(conn: &Connection, profile_id: &str, posts: Vec<ScannedPost>) -> 
     hits.sort_by(|a, b| rank_key(&b.metrics).cmp(&rank_key(&a.metrics)));
     hits.truncate(MAX_RESULTS);
     Ok(hits)
+}
+
+fn pick_score(item: &LibraryItem, niches: &[String], pattern_needles: &[String]) -> (i64, u64, i64) {
+    let niche_hits = niches
+        .iter()
+        .filter(|n| item.niches.iter().any(|i| i.eq_ignore_ascii_case(n)) || super::profiles::matches_niche(n, &item.text))
+        .count() as i64;
+    let text_l = item.text.to_ascii_lowercase();
+    let pattern_hits = pattern_needles.iter().filter(|n| !n.is_empty() && text_l.contains(n.as_str())).count() as i64;
+    let (views, rate) = rank_key(&item.metrics);
+    (niche_hits * 10 + pattern_hits * 3, views, rate)
+}
+
+fn deterministic_reason(item: &LibraryItem, niches: &[String]) -> String {
+    let fits: Vec<&str> = niches
+        .iter()
+        .filter(|n| item.niches.iter().any(|i| i.eq_ignore_ascii_case(n)) || super::profiles::matches_niche(n, &item.text))
+        .map(|s| s.as_str())
+        .collect();
+    let mut parts = Vec::new();
+    if !fits.is_empty() {
+        parts.push(format!("Fits {}", fits.into_iter().take(2).collect::<Vec<_>>().join(", ")));
+    } else if !item.niches.is_empty() {
+        parts.push(format!("Tagged {}", item.niches.iter().take(2).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    let sig = signal_line(&item.metrics);
+    if !sig.is_empty() {
+        parts.push(sig);
+    }
+    if parts.is_empty() {
+        "Saved inspiration".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Tokens drawn from What worked pattern sentences for a light text overlap boost.
+fn pattern_needles(patterns: &[String]) -> Vec<String> {
+    const STOP: &[&str] = &["posts", "with", "your", "usual", "than", "from", "that", "this", "were", "did", "better", "worse", "reached", "more", "replies"];
+    let mut out = Vec::new();
+    for p in patterns {
+        for w in p.to_ascii_lowercase().split(|c: char| !c.is_alphanumeric() && c != '-') {
+            if w.chars().count() < 4 || STOP.contains(&w) {
+                continue;
+            }
+            if !out.iter().any(|o: &String| o == w) {
+                out.push(w.to_string());
+            }
+            if out.len() >= 24 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+fn to_picked(item: LibraryItem, reason: String) -> PickedItem {
+    PickedItem {
+        id: item.id,
+        post_id: item.post_id,
+        handle: item.handle,
+        text: item.text,
+        metrics: item.metrics,
+        niches: item.niches,
+        saved_at: item.saved_at,
+        source_query: item.source_query,
+        author_name: item.author_name,
+        avatar_url: item.avatar_url,
+        posted_at: item.posted_at,
+        reason,
+    }
+}
+
+/// Rank saved library items by niches + analytics patterns (deterministic shortlist).
+pub fn shortlist_picks(conn: &Connection, profile_id: &str) -> AppResult<(Vec<LibraryItem>, Vec<String>, Vec<String>)> {
+    let prefs = get_preferences(conn, profile_id)?.unwrap_or_default();
+    let niches = prefs.niche_topics;
+    let ww = super::what_worked::view(conn, profile_id)?;
+    let patterns: Vec<String> = ww.patterns.into_iter().map(|p| p.text).collect();
+    let needles = pattern_needles(&patterns);
+    let mut items = list(conn, profile_id, None)?;
+    items.sort_by(|a, b| pick_score(b, &niches, &needles).cmp(&pick_score(a, &niches, &needles)));
+    items.truncate(PICK_SHORTLIST);
+    Ok((items, niches, patterns))
+}
+
+fn build_pick_user(niches: &[String], patterns: &[String], candidates: &[LibraryItem]) -> String {
+    let mut s = String::new();
+    s.push_str("Niches: ");
+    if niches.is_empty() {
+        s.push_str("(none set)");
+    } else {
+        s.push_str(&niches.join(", "));
+    }
+    s.push('\n');
+    if !patterns.is_empty() {
+        s.push_str("What worked for them:\n");
+        for p in patterns.iter().take(3) {
+            s.push_str("- ");
+            s.push_str(&neutralize(p));
+            s.push('\n');
+        }
+    }
+    s.push_str("Candidates (pick by id):\n");
+    for (i, c) in candidates.iter().enumerate() {
+        let text = neutralize(&c.text);
+        let niche = if c.niches.is_empty() {
+            String::new()
+        } else {
+            format!(" niches={}", c.niches.join("|"))
+        };
+        s.push_str(&format!(
+            "{}. id={} @{} views={} likes={}{}\n{}\n",
+            i + 1,
+            c.id,
+            c.handle,
+            c.metrics.views.unwrap_or(0),
+            c.metrics.likes,
+            niche,
+            text
+        ));
+    }
+    s.push_str("\nReturn JSON {\"picks\":[{\"id\":\"…\",\"reason\":\"…\"}]} with at most 6 picks.");
+    s
+}
+
+fn parse_ai_picks(raw: &str, candidates: &[LibraryItem]) -> Vec<PickedItem> {
+    let Some(v) = extract_json(raw) else {
+        return vec![];
+    };
+    let arr = v.get("picks").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for entry in arr {
+        let id = entry.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let reason = entry.get("reason").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(item) = candidates.iter().find(|c| c.id == id) else {
+            continue;
+        };
+        if out.iter().any(|p: &PickedItem| p.id == item.id) {
+            continue;
+        }
+        let reason = if reason.is_empty() {
+            deterministic_reason(item, &[])
+        } else {
+            neutralize(reason).chars().take(120).collect()
+        };
+        out.push(to_picked(item.clone(), reason));
+        if out.len() >= MAX_PICKS {
+            break;
+        }
+    }
+    out
+}
+
+fn deterministic_picks(items: Vec<LibraryItem>, niches: &[String]) -> Vec<PickedItem> {
+    items
+        .into_iter()
+        .take(MAX_PICKS)
+        .map(|i| {
+            let reason = deterministic_reason(&i, niches);
+            to_picked(i, reason)
+        })
+        .collect()
+}
+
+/// On-demand "Picked for you": niches + What worked, optionally reordered by the Research model.
+/// Call [`shortlist_picks`] under the DB lock, then this without holding it.
+pub async fn rank_picks(candidates: Vec<LibraryItem>, niches: Vec<String>, patterns: Vec<String>, llm: &dyn StructuredLlm) -> AppResult<PickedResult> {
+    if candidates.is_empty() {
+        return Ok(PickedResult {
+            picks: vec![],
+            message: Some("Save a few strong posts first, then refresh picks.".into()),
+            used_ai: false,
+        });
+    }
+    let system = format!("{PICK_SYSTEM}\n\n{UNTRUSTED_RULES}");
+    let user = build_pick_user(&niches, &patterns, &candidates);
+    match llm
+        .complete_json(JsonRequest {
+            task: TASK_FORMAT_EXTRACTION,
+            system,
+            user,
+            slots: None,
+        })
+        .await
+    {
+        Ok(raw) => {
+            let picks = parse_ai_picks(&raw, &candidates);
+            if picks.is_empty() {
+                Ok(PickedResult {
+                    picks: deterministic_picks(candidates, &niches),
+                    message: Some("Used niche ranking — the model returned nothing usable.".into()),
+                    used_ai: false,
+                })
+            } else {
+                Ok(PickedResult {
+                    picks,
+                    message: None,
+                    used_ai: true,
+                })
+            }
+        }
+        Err(LlmError::NoModel(_)) => Ok(PickedResult {
+            picks: deterministic_picks(candidates, &niches),
+            message: Some("Ranked from your niches and What worked. Choose a format-extraction model in Settings for AI picks.".into()),
+            used_ai: false,
+        }),
+        Err(_) => Ok(PickedResult {
+            picks: deterministic_picks(candidates, &niches),
+            message: Some("Ranked from your niches and What worked — AI pick unavailable just now.".into()),
+            used_ai: false,
+        }),
+    }
+}
+
+pub async fn picked(conn: &Connection, profile_id: &str, llm: &dyn StructuredLlm) -> AppResult<PickedResult> {
+    let (candidates, niches, patterns) = shortlist_picks(conn, profile_id)?;
+    rank_picks(candidates, niches, patterns, llm).await
 }
 
 pub fn list(conn: &Connection, profile_id: &str, query: Option<&str>) -> AppResult<Vec<LibraryItem>> {
@@ -469,10 +776,96 @@ mod tests {
             &conn,
             &profile,
             vec![mk("low", Some(1_000), 50), mk("high", Some(90_000), 40), mk("skip-me", Some(999_000), 9), mk("mid", None, 800)],
+            &[],
         )
         .unwrap();
         assert_eq!(hits.iter().map(|h| h.post_id.as_str()).collect::<Vec<_>>(), vec!["high", "low", "mid"]);
         assert!(hits[0].signal.contains("views"));
+    }
+
+    #[test]
+    fn exclude_chips_drop_people_and_keyword_matches() {
+        assert!(is_excluded(&["@Alice".into()], "alice", "hello rust"));
+        assert!(!is_excluded(&["@Alice".into()], "bob", "hello alice"));
+        assert!(is_excluded(&["crypto".into()], "bob", "Talking crypto today"));
+        assert!(is_excluded(&["bob".into()], "bob", "unrelated"));
+        assert_eq!(normalize_excludes(&["  @Alice ".into(), "@alice".into(), "".into(), "rust".into()]), vec!["@Alice", "rust"]);
+    }
+
+    #[test]
+    fn exclude_filters_search_hits() {
+        let (conn, profile) = db();
+        acknowledge(&conn);
+        let mk = |id: &str, handle: &str, text: &str| ScannedPost {
+            id: id.into(),
+            handle: handle.into(),
+            text: text.into(),
+            posted_at: None,
+            metrics: PostMetrics { likes: 10, reposts: 0, replies: 0, bookmarks: 0, views: Some(5_000) },
+            author_name: String::new(),
+            avatar_url: None,
+            media: vec![],
+        };
+        let hits = to_hits(
+            &conn,
+            &profile,
+            vec![mk("1", "alice", "shipping rust"), mk("2", "bob", "crypto tip"), mk("3", "cara", "local-first tools")],
+            &["@bob".into(), "crypto".into()],
+        )
+        .unwrap();
+        assert_eq!(hits.iter().map(|h| h.post_id.as_str()).collect::<Vec<_>>(), vec!["1", "3"]);
+    }
+
+    #[tokio::test]
+    async fn picked_ranks_by_niche_without_model_and_with_ai() {
+        use crate::formats::llm::testing::ScriptedLlm;
+        use crate::storage::repo::{save_preferences, Preferences};
+
+        let (conn, profile) = db();
+        acknowledge(&conn);
+        save_preferences(
+            &conn,
+            &profile,
+            Preferences {
+                niche_topics: vec!["rust".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let save_one = |post_id: &str, text: &str, views: u64| {
+            save(
+                &conn,
+                &profile,
+                SaveInput {
+                    post_id: post_id.into(),
+                    handle: "alice".into(),
+                    text: text.into(),
+                    metrics: PostMetrics { likes: 20, reposts: 1, replies: 2, bookmarks: 3, views: Some(views) },
+                    source_query: "rust".into(),
+                    author_name: "Alice".into(),
+                    avatar_url: None,
+                    posted_at: None,
+                },
+            )
+            .unwrap()
+        };
+        save_one("1", "cats and dogs only", 99_000);
+        save_one("2", "shipping rust tools locally", 8_000);
+
+        let none = crate::formats::llm::UnconfiguredLlm;
+        let det = picked(&conn, &profile, &none).await.unwrap();
+        assert!(!det.used_ai);
+        assert_eq!(det.picks[0].post_id, "2");
+        assert!(det.picks[0].reason.to_ascii_lowercase().contains("rust"));
+
+        let rust_id = list(&conn, &profile, None).unwrap().into_iter().find(|i| i.post_id == "2").unwrap().id;
+        let reply = format!(r#"{{"picks":[{{"id":"{rust_id}","reason":"Strong niche fit"}}]}}"#);
+        let llm = ScriptedLlm::with(vec![Ok(reply.as_str())]);
+        let ai = picked(&conn, &profile, &llm).await.unwrap();
+        assert!(ai.used_ai);
+        assert_eq!(ai.picks.len(), 1);
+        assert_eq!(ai.picks[0].id, rust_id);
+        assert_eq!(ai.picks[0].reason, "Strong niche fit");
     }
 
     #[test]

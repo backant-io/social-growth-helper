@@ -79,4 +79,25 @@ describe("growth mock", () => {
     await g.libraryUnsave(saved.id);
     expect(await g.libraryList()).toEqual([]);
   });
+
+  it("applies exclude chips on search and ranks picks from the saved library", async () => {
+    const g = createMockGrowth();
+    const all = await g.librarySearch("local-first");
+    expect(all.hits.some((h) => h.handle === "marc_dev")).toBe(true);
+    const filtered = await g.librarySearch("local-first", ["@marc_dev"]);
+    expect(filtered.hits.every((h) => h.handle !== "marc_dev")).toBe(true);
+    expect((await g.libraryPicked()).picks).toEqual([]);
+    const hit = all.hits[0];
+    await g.librarySave({
+      post_id: hit.post_id,
+      handle: hit.handle,
+      text: hit.text,
+      metrics: hit.metrics,
+      source_query: all.query,
+    });
+    const picks = await g.libraryPicked();
+    expect(picks.picks.length).toBe(1);
+    expect(picks.picks[0].post_id).toBe(hit.post_id);
+    expect(picks.used_ai).toBe(false);
+  });
 });

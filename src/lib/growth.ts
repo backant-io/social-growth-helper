@@ -213,6 +213,16 @@ export interface LibrarySaveInput {
   posted_at?: string | null;
 }
 
+export interface PickedItem extends LibraryItem {
+  reason: string;
+}
+
+export interface PickedResult {
+  picks: PickedItem[];
+  message: string | null;
+  used_ai: boolean;
+}
+
 export interface GrowthApi {
   settings(): Promise<GrowthSettings>;
   saveSettings(s: GrowthSettings): Promise<GrowthSettings>;
@@ -234,7 +244,8 @@ export interface GrowthApi {
   libraryList(query?: string): Promise<LibraryItem[]>;
   librarySave(item: LibrarySaveInput): Promise<LibraryItem>;
   libraryUnsave(id: string): Promise<void>;
-  librarySearch(query: string): Promise<LibrarySearchResult>;
+  librarySearch(query: string, exclude?: string[]): Promise<LibrarySearchResult>;
+  libraryPicked(): Promise<PickedResult>;
   whatWorked(): Promise<WhatWorked>;
   ownPostCandidate(postId: string): Promise<string>;
 }
@@ -269,7 +280,8 @@ const tauriGrowth: GrowthApi = {
   libraryList: (query) => call("growth_library_list", { query: query ?? null }),
   librarySave: (item) => call("growth_library_save", { item }),
   libraryUnsave: (id) => call("growth_library_unsave", { id }),
-  librarySearch: (query) => call("growth_library_search", { query }),
+  librarySearch: (query, exclude) => call("growth_library_search", { query, exclude: exclude ?? null }),
+  libraryPicked: () => call("growth_library_picked"),
   whatWorked: () => call("growth_what_worked"),
   ownPostCandidate: (postId) => call("growth_own_post_candidate", { postId }),
 };

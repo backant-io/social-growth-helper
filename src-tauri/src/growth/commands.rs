@@ -176,7 +176,7 @@ pub fn growth_profile_post_candidate(state: State<'_, AppState>, handle: String,
     profiles::candidate_for_post(&state.db.lock().unwrap(), &state.profile_id, &handle, &post_id)
 }
 
-// --- Library (Viral Tweets Library PR1: search + save; never auto-posts) ---
+// --- Library (Viral Tweets Library: search + save + exclude + picked-for-you; never auto-posts) ---
 
 #[tauri::command]
 pub fn growth_library_list(state: State<'_, AppState>, query: Option<String>) -> AppResult<Vec<library::LibraryItem>> {
@@ -195,7 +195,13 @@ pub fn growth_library_unsave(state: State<'_, AppState>, id: String) -> AppResul
 
 /// Keyword or `@handle` search on the invisible publish browser. Spends 2 budget units. Does not post.
 #[tauri::command]
-pub async fn growth_library_search(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, query: String) -> AppResult<library::SearchResult> {
+pub async fn growth_library_search(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    p3: State<'_, Phase3>,
+    query: String,
+    exclude: Option<Vec<String>>,
+) -> AppResult<library::SearchResult> {
     let kind = library::parse_query(&query)?;
     let display = match &kind {
         library::QueryKind::Keyword(k) => k.clone(),
@@ -205,6 +211,7 @@ pub async fn growth_library_search(app: AppHandle, state: State<'_, AppState>, p
         library::QueryKind::Keyword(_) => "keyword",
         library::QueryKind::Handle(_) => "handle",
     };
+    let exclude = library::normalize_excludes(&exclude.unwrap_or_default());
     {
         let db = state.db.lock().unwrap();
         crate::onboarding::require_acknowledged(&db)?;
@@ -228,7 +235,7 @@ pub async fn growth_library_search(app: AppHandle, state: State<'_, AppState>, p
     let _job = state.jobs.register("Searching the library");
     match library::browse(&state.publish_browser, &kind).await {
         Ok(posts) => {
-            let hits = library::to_hits(&state.db.lock().unwrap(), &state.profile_id, posts)?;
+            let hits = library::to_hits(&state.db.lock().unwrap(), &state.profile_id, posts, &exclude)?;
             let _ = app.emit("growth:library", &display);
             Ok(library::SearchResult {
                 query: display,
@@ -244,6 +251,18 @@ pub async fn growth_library_search(app: AppHandle, state: State<'_, AppState>, p
             message: Some("Couldn't reach X right now.".into()),
         }),
     }
+}
+
+/// On-demand Picked for you: niches + What worked, optionally AI-ranked via format extraction. Never posts.
+#[tauri::command]
+pub async fn growth_library_picked(state: State<'_, AppState>) -> AppResult<library::PickedResult> {
+    let _job = state.jobs.register("Picking library inspiration");
+    let (candidates, niches, patterns) = {
+        let db = state.db.lock().unwrap();
+        crate::onboarding::require_acknowledged(&db)?;
+        library::shortlist_picks(&db, &state.profile_id)?
+    };
+    library::rank_picks(candidates, niches, patterns, state.llm.as_ref()).await
 }
 
 // --- What worked ---

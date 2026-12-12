@@ -1,5 +1,5 @@
 //! Creator > Growth hacking: First hour (answer replies under our fresh posts), Profiles (accounts in our niches
-//! to follow and learn from), Library (keyword/@handle viral search + save), and What worked (our own past posts).
+//! to follow and learn from), Library (keyword/@handle search, exclude chips, save, picked-for-you), and What worked.
 //! Viral posts lives in `formats`. Every public action stays one human click; reads are paced and use the
 //! invisible publish browser.
 
