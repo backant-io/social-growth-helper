@@ -128,6 +128,8 @@ interface MockState {
   prompts: PromptTemplate[];
   style_guides: StyleGuide[];
   style_examples: StyleExample[];
+  /** Preview only: mirrors `scout_visible_browser`. Unset = background Scout. */
+  scout_visible_browser?: boolean;
 }
 
 function defaultRoutes(): TaskModelRoute[] {
@@ -231,6 +233,7 @@ function mockState(): MockState {
     prompts: parsed.prompts ?? defaultPrompts(),
     style_guides: parsed.style_guides ?? [],
     style_examples: parsed.style_examples ?? [],
+    scout_visible_browser: parsed.scout_visible_browser,
   };
 }
 
@@ -324,6 +327,19 @@ export const api = {
   },
   async setBrowserPath(path: string | null): Promise<void> {
     return inTauri() ? call("set_browser_path", { path }) : undefined;
+  },
+  /** Whether Scout scrolls in the managed X window (`scout_visible_browser`). Default false = background. */
+  async getScoutVisibleBrowser(): Promise<boolean> {
+    if (inTauri()) return call("get_scout_visible_browser");
+    const s = mockState();
+    return s.scout_visible_browser ?? false;
+  },
+  async setScoutVisibleBrowser(visible: boolean): Promise<boolean> {
+    if (inTauri()) return call("set_scout_visible_browser", { visible });
+    const s = mockState();
+    s.scout_visible_browser = visible;
+    saveMock(s);
+    return visible;
   },
   async launchX(): Promise<boolean> {
     return call("browser_launch_x");
