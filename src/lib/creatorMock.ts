@@ -94,7 +94,7 @@ export function createMockCreator(): CreatorApi {
   let queue: PostQueueItem[] = [];
   let saves: SavedComposeDraft[] = [];
   let thresholds: ViralThresholds = { min_engagement: 150, reach_multiple: 0.25, bookmark_ratio: 0.15, min_bookmarks: 15, assumed_followers: 5000 };
-  let settings = { similarity_threshold: 0.5, max_chars: 280 };
+  let settings = { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 };
 
   const draft = (text: string, status: OgcDraft["status"], formatId: string | null, batch: string | null, topic: string): OgcDraft => ({
     id: id("drf"),
@@ -318,10 +318,38 @@ export function createMockCreator(): CreatorApi {
         scheduled_for: scheduledFor,
         position: queue.length + 1,
         created_at: now(),
+        thread_id: null,
+        thread_index: null,
         draft: d,
       };
       queue = [...queue, item];
       return item;
+    },
+    queueAddThread: async (draftIds) => {
+      if (draftIds.length < 2) throw new Error("a thread needs at least two drafts");
+      const { spacedThreadSchedules } = await import("./creator");
+      queue = queue.filter((q) => !draftIds.includes(q.draft_id));
+      const threadId = id("thr");
+      const schedules = spacedThreadSchedules(draftIds.length, settings.thread_delay_sec);
+      const created: PostQueueItem[] = [];
+      for (let i = 0; i < draftIds.length; i++) {
+        const d = find(draftIds[i]);
+        if (!d.edited_text.trim()) throw new Error("write something before adding it to the queue");
+        if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be queued`);
+        const item: PostQueueItem = {
+          id: id("q"),
+          draft_id: d.id,
+          scheduled_for: schedules[i],
+          position: queue.length + i + 1,
+          created_at: now(),
+          thread_id: threadId,
+          thread_index: i,
+          draft: d,
+        };
+        created.push(item);
+      }
+      queue = [...queue, ...created];
+      return created;
     },
     queueRemove: async (qid) => {
       queue = queue.filter((q) => q.id !== qid);

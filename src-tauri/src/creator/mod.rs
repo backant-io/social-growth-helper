@@ -20,14 +20,19 @@ use std::sync::Mutex;
 
 const SIMILARITY_KEY: &str = "ogc_similarity_threshold";
 const MAX_CHARS_KEY: &str = "ogc_max_chars";
+const THREAD_DELAY_KEY: &str = "ogc_thread_delay_sec";
 pub const DEFAULT_MAX_CHARS: usize = 280;
+pub const DEFAULT_THREAD_DELAY_SEC: u32 = 60;
 const MAX_CHARS_CEILING: usize = 25_000;
+const MAX_THREAD_DELAY_SEC: u32 = 3_600;
 const TOPIC_LIMIT: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct CreatorSettings {
     pub similarity_threshold: f64,
     pub max_chars: usize,
+    /// Seconds to wait between consecutive posts in a queued thread. 0 turns the gap off.
+    pub thread_delay_sec: u32,
 }
 
 pub fn get_settings(conn: &Connection) -> AppResult<CreatorSettings> {
@@ -39,7 +44,11 @@ pub fn get_settings(conn: &Connection) -> AppResult<CreatorSettings> {
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|v| (1..=MAX_CHARS_CEILING).contains(v))
         .unwrap_or(DEFAULT_MAX_CHARS);
-    Ok(CreatorSettings { similarity_threshold: threshold, max_chars })
+    let thread_delay_sec = settings::get_setting(conn, THREAD_DELAY_KEY)?
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v <= MAX_THREAD_DELAY_SEC)
+        .unwrap_or(DEFAULT_THREAD_DELAY_SEC);
+    Ok(CreatorSettings { similarity_threshold: threshold, max_chars, thread_delay_sec })
 }
 
 pub fn save_settings(conn: &Connection, s: &CreatorSettings) -> AppResult<CreatorSettings> {
@@ -47,8 +56,12 @@ pub fn save_settings(conn: &Connection, s: &CreatorSettings) -> AppResult<Creato
     if !(1..=MAX_CHARS_CEILING).contains(&s.max_chars) {
         return Err(AppError::Validation(format!("the character limit must be between 1 and {MAX_CHARS_CEILING}")));
     }
+    if s.thread_delay_sec > MAX_THREAD_DELAY_SEC {
+        return Err(AppError::Validation(format!("thread delay can be at most {MAX_THREAD_DELAY_SEC} seconds")));
+    }
     settings::set_setting(conn, SIMILARITY_KEY, &t.to_string())?;
     settings::set_setting(conn, MAX_CHARS_KEY, &s.max_chars.to_string())?;
+    settings::set_setting(conn, THREAD_DELAY_KEY, &s.thread_delay_sec.to_string())?;
     get_settings(conn)
 }
 
@@ -417,11 +430,16 @@ mod tests {
     #[test]
     fn settings_default_validate_and_persist() {
         let (conn, _pid, _d) = db();
-        assert_eq!(get_settings(&conn).unwrap(), CreatorSettings { similarity_threshold: 0.5, max_chars: 280 });
-        assert!(save_settings(&conn, &CreatorSettings { similarity_threshold: 0.99, max_chars: 280 }).is_err());
-        assert!(save_settings(&conn, &CreatorSettings { similarity_threshold: 0.5, max_chars: 0 }).is_err());
-        let s = save_settings(&conn, &CreatorSettings { similarity_threshold: 0.7, max_chars: 4000 }).unwrap();
-        assert_eq!((s.similarity_threshold, s.max_chars), (0.7, 4000));
+        assert_eq!(
+            get_settings(&conn).unwrap(),
+            CreatorSettings { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: DEFAULT_THREAD_DELAY_SEC }
+        );
+        assert!(save_settings(&conn, &CreatorSettings { similarity_threshold: 0.99, max_chars: 280, thread_delay_sec: 60 }).is_err());
+        assert!(save_settings(&conn, &CreatorSettings { similarity_threshold: 0.5, max_chars: 0, thread_delay_sec: 60 }).is_err());
+        assert!(save_settings(&conn, &CreatorSettings { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 9_999 }).is_err());
+        let s = save_settings(&conn, &CreatorSettings { similarity_threshold: 0.7, max_chars: 4000, thread_delay_sec: 120 }).unwrap();
+        assert_eq!((s.similarity_threshold, s.max_chars, s.thread_delay_sec), (0.7, 4000, 120));
+        assert_eq!(get_settings(&conn).unwrap().thread_delay_sec, 120);
     }
 
     #[test]

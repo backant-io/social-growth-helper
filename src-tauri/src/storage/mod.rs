@@ -123,6 +123,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "ogc_compose_saves",
         sql: include_str!("migrations/0022_ogc_compose_saves.sql"),
     },
+    Migration {
+        version: 23,
+        name: "thread_queue",
+        sql: include_str!("migrations/0023_thread_queue.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

@@ -107,6 +107,8 @@ describe("Post queue ownership gate", () => {
     scheduled_for: null,
     position: 1,
     created_at: "",
+    thread_id: null,
+    thread_index: null,
     draft: draft({ edited_text: "queued text" }),
     ...over,
   });
