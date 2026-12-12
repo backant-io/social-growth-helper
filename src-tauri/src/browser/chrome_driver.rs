@@ -483,9 +483,49 @@ impl BrowserDriver for ChromeCdpDriver {
             .ok_or_else(|| BrowserError::Other("Target.createTarget returned no targetId".into()))?
             .to_string();
 
+        // Scout reply reads wrap this in `tokio::time::timeout`. Cancel must still close the tab:
+        // `CloseTabOnDrop` spawns `Target.closeTarget` if the future is dropped mid-flight.
+        let closer = CloseTabOnDrop::new(Arc::clone(&l.session), tab_target_id.clone());
         let outcome = self.run_analytics_tab(&l.session, &tab_target_id, l.ua_override.as_ref(), req).await;
-        let _ = l.session.send("Target.closeTarget", json!({ "targetId": tab_target_id }), None).await;
+        closer.close().await;
         outcome
+    }
+}
+
+/// Closes a background analytics/reply tab even when the capture future is cancelled.
+///
+/// Normal returns call [`CloseTabOnDrop::close`], which takes the id then awaits a spawned
+/// `Target.closeTarget` (so cancelling that await still leaves the close running). Drop covers
+/// the timeout path used by `scout::replies::read_reply_authors`.
+struct CloseTabOnDrop {
+    session: Arc<CleanCdpSession>,
+    target_id: Option<String>,
+}
+
+impl CloseTabOnDrop {
+    fn new(session: Arc<CleanCdpSession>, target_id: String) -> Self {
+        Self { session, target_id: Some(target_id) }
+    }
+
+    async fn close(mut self) {
+        let Some(id) = self.target_id.take() else { return };
+        let session = Arc::clone(&self.session);
+        let _ = tokio::spawn(async move {
+            let _ = session.send("Target.closeTarget", json!({ "targetId": id }), None).await;
+        })
+        .await;
+    }
+}
+
+impl Drop for CloseTabOnDrop {
+    fn drop(&mut self) {
+        let Some(id) = self.target_id.take() else { return };
+        let session = Arc::clone(&self.session);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = session.send("Target.closeTarget", json!({ "targetId": id }), None).await;
+            });
+        }
     }
 }
 
@@ -978,6 +1018,71 @@ mod tests {
         assert!(!m.iter().any(|x| x == "Runtime.enable"));
         // Main feed session S1 was never touched!
         assert!(sent.iter().all(|r| r.get("sessionId").and_then(Value::as_str) != Some("S1")));
+    }
+
+    #[tokio::test]
+    async fn analytics_tab_is_closed_when_capture_times_out() {
+        // Mirrors scout/replies.rs: an outer timeout cancels capture mid-load. Before CloseTabOnDrop,
+        // that skipped Target.closeTarget and leaked the status tab in the Scout browser.
+        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
+            "Target.createTarget" => json!({ "result": { "targetId": "TAB_TO" } }),
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_TO" } }),
+            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_TO" } } } }),
+            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 3 } }),
+            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "loading" } } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(80),
+            d.capture_analytics_page(AnalyticsPageRequest {
+                url: "https://x.com/a/status/1".into(),
+                dom_script: "[]".into(),
+                settle_ms: 0,
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert!(timed_out.is_err(), "capture must still be loading when the outer timeout fires");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if methods(&rec).iter().any(|m| m == "Target.closeTarget") {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("timed-out capture must still send Target.closeTarget; got {:?}", methods(&rec));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(methods(&rec).contains(&"Target.createTarget".to_string()));
+    }
+
+    #[tokio::test]
+    async fn analytics_tab_is_closed_when_navigation_fails() {
+        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
+            "Target.createTarget" => json!({ "result": { "targetId": "TAB_ERR" } }),
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_ERR" } }),
+            "Page.navigate" => json!({ "result": { "errorText": "net::ERR_ABORTED" } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+
+        let err = d
+            .capture_analytics_page(AnalyticsPageRequest {
+                url: "https://x.com/a/status/1".into(),
+                dom_script: "[]".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("analytics navigation failed"));
+        assert!(
+            methods(&rec).contains(&"Target.closeTarget".to_string()),
+            "failed capture must still close the tab; got {:?}",
+            methods(&rec)
+        );
     }
 
     #[tokio::test]
