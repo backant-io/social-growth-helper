@@ -273,6 +273,7 @@ pub fn run() {
             creator::commands::creator_publish,
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,
+            creator::commands::creator_queue_add_thread,
             creator::commands::creator_queue_remove,
             creator::commands::creator_queue_reschedule,
             creator::commands::creator_saves_list,

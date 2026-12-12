@@ -556,6 +556,8 @@ export interface ScanSummary {
 export interface CreatorSettings {
   similarity_threshold: number;
   max_chars: number;
+  /** Seconds between consecutive posts in a queued thread. 0 turns the gap off. */
+  thread_delay_sec: number;
 }
 
 export interface FormatMatch {
@@ -599,6 +601,10 @@ export interface PostQueueItem {
   scheduled_for: string | null;
   position: number;
   created_at: string;
+  /** Shared when several drafts were queued as one thread. */
+  thread_id: string | null;
+  /** 0-based index inside the thread. */
+  thread_index: number | null;
   draft: OgcDraft;
 }
 

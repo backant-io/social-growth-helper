@@ -110,6 +110,38 @@ export function queueWhenLabel(scheduledFor: string | null | undefined, now = ne
   return `${day}, ${time}`;
 }
 
+export const DEFAULT_THREAD_DELAY_SEC = 60;
+export const MAX_THREAD_DELAY_SEC = 3600;
+
+/** Spaced schedule slots for a thread: first is Next (null), later are now + index × delay. */
+export function spacedThreadSchedules(count: number, delaySec: number, now = new Date()): (string | null)[] {
+  const delay = Math.max(0, Math.min(MAX_THREAD_DELAY_SEC, Math.floor(delaySec)));
+  const base = Math.floor(now.getTime() / 1000);
+  return Array.from({ length: Math.max(0, count) }, (_, i) => {
+    if (i === 0 || delay === 0) return null;
+    return new Date((base + i * delay) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  });
+}
+
+/** Seconds still to wait before the next thread part may be confirmed. */
+export function threadWaitRemaining(previousPublishedAt: string | null | undefined, delaySec: number, now = new Date()): number {
+  const delay = Math.max(0, Math.floor(delaySec));
+  if (!delay || !previousPublishedAt) return 0;
+  const prev = Date.parse(previousPublishedAt);
+  if (Number.isNaN(prev)) return 0;
+  const readyAt = prev + delay * 1000;
+  const left = Math.ceil((readyAt - now.getTime()) / 1000);
+  return left > 0 ? left : 0;
+}
+
+/** Display helper: 90 → "90 sec", 120 → "2 min". */
+export function formatThreadDelay(sec: number): string {
+  const n = Math.max(0, Math.floor(sec));
+  if (n === 0) return "off";
+  if (n % 60 === 0 && n >= 60) return `${n / 60} min`;
+  return `${n} sec`;
+}
+
 export function blankBlueprint(): FormatBlueprint {
   return { name: "", archetype: "other", hook_formula: "", structural_pattern: "", skeleton: "", slots: [], media_hint: "" };
 }

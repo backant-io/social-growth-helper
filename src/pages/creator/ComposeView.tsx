@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { btn, btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted, Segmented } from "../../components/ui";
+import { btn, btnGhost, btnPrimary, EmptyBlock, field, LoadingBlock, muted, Segmented } from "../../components/ui";
 import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
-import { percent } from "../../lib/creator";
+import { canQueue, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { DraftRow } from "./DraftRow";
@@ -81,7 +81,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const [drafts, setDrafts] = useState<OgcDraft[]>([]);
   const [queue, setQueue] = useState<PostQueueItem[]>([]);
   const [saves, setSaves] = useState<SavedComposeDraft[]>([]);
-  const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280 });
+  const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 });
   const [busy, setBusy] = useState<string | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -282,6 +282,30 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     setQueue((cur) => cur.filter((q) => q.draft_id !== id));
     setSaves((cur) => cur.filter((s) => s.draft_id !== id));
   };
+  const saveThreadDelay = async (sec: number) => {
+    const next = Math.max(0, Math.min(MAX_THREAD_DELAY_SEC, Math.floor(sec)));
+    setSettings((s) => ({ ...s, thread_delay_sec: next }));
+    try {
+      setSettings(await capi.saveSettings({ ...settings, thread_delay_sec: next }));
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+  const queueAsThread = async () => {
+    const ids = batch.filter((d) => canQueue(d.status) && d.edited_text.trim()).map((d) => d.id);
+    if (ids.length < 2) return;
+    setBusy("thread");
+    setError(null);
+    try {
+      await capi.queueAddThread(ids);
+      setQueue(await capi.queueList());
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const threadable = batch.filter((d) => canQueue(d.status) && d.edited_text.trim()).length >= 2;
   const queuedIds = new Set(queue.map((q) => q.draft_id));
   const onSaveClick = () => {
     refreshSaves();
@@ -318,13 +342,36 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       onRewrite={selected ? (text) => void assist("rewrite", text) : undefined}
     />
   );
+  const threadControls = (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm" aria-label="Thread delay">
+      <label className="flex items-center gap-2">
+        <span className={muted}>Thread gap</span>
+        <input
+          type="number"
+          min={0}
+          max={MAX_THREAD_DELAY_SEC}
+          step={15}
+          className={`${field} w-20`}
+          value={settings.thread_delay_sec}
+          disabled={busy !== null}
+          aria-label="Seconds between thread posts"
+          onChange={(e) => setSettings((s) => ({ ...s, thread_delay_sec: Number(e.target.value) }))}
+          onBlur={() => void saveThreadDelay(settings.thread_delay_sec)}
+        />
+        <span className={muted}>{formatThreadDelay(settings.thread_delay_sec)}</span>
+      </label>
+      {threadable && (
+        <button type="button" className={`${muted} underline-offset-2 hover:underline disabled:opacity-40`} disabled={busy !== null || locked} title="Spaces later parts by the gap. Each still needs Post confirm." onClick={() => void queueAsThread()}>
+          {busy === "thread" ? "Queuing…" : "Queue as thread"}
+        </button>
+      )}
+    </div>
+  );
   const queueBlock = (
-    <QueuePanel
-      items={queue}
-      locked={locked}
-      onChanged={setQueue}
-      onDraftChanged={changed}
-    />
+    <div className="space-y-3">
+      {threadControls}
+      <QueuePanel items={queue} locked={locked} onChanged={setQueue} onDraftChanged={changed} />
+    </div>
   );
   const savesBlock = <SavedDraftsPanel items={saves} onChanged={setSaves} onResume={resumeSaved} />;
 

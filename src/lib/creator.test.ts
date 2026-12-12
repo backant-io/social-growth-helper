@@ -5,6 +5,8 @@ import {
   canEdit,
   canQueue,
   canSave,
+  DEFAULT_THREAD_DELAY_SEC,
+  formatThreadDelay,
   statusLabel,
   fillSkeleton,
   fileName,
@@ -16,8 +18,11 @@ import {
   scheduleToLocalInput,
   similarityNote,
   slotKeys,
+  spacedThreadSchedules,
   syncSlots,
+  threadWaitRemaining,
 } from "./creator";
+import { creatorApi } from "./creatorApi";
 
 describe("postLength", () => {
   it("counts every link as 23 characters", () => {
@@ -118,5 +123,48 @@ describe("post queue helpers", () => {
     expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(scheduleFromLocalInput("")).toBeNull();
     expect(scheduleFromLocalInput(local)).toMatch(/Z$/);
+  });
+});
+
+describe("thread delay", () => {
+  it("spaces later thread slots by the configured gap", () => {
+    const now = new Date("2023-11-14T22:13:20Z");
+    const slots = spacedThreadSchedules(3, 90, now);
+    expect(slots[0]).toBeNull();
+    expect(slots[1]).toBe("2023-11-14T22:14:50Z");
+    expect(slots[2]).toBe("2023-11-14T22:16:20Z");
+    expect(spacedThreadSchedules(3, 0, now).every((s) => s === null)).toBe(true);
+    expect(formatThreadDelay(DEFAULT_THREAD_DELAY_SEC)).toBe("1 min");
+    expect(formatThreadDelay(90)).toBe("90 sec");
+  });
+
+  it("waits between consecutive thread parts until the gap elapses", () => {
+    const published = "1970-01-01T00:01:00Z";
+    expect(threadWaitRemaining(published, 60, new Date(90_000))).toBe(30);
+    expect(threadWaitRemaining(published, 60, new Date(120_000))).toBe(0);
+    expect(threadWaitRemaining(null, 60, new Date())).toBe(0);
+  });
+
+  it("persists thread_delay_sec and applies it when queueing a thread", async () => {
+    const api = creatorApi();
+    const saved = await api.saveSettings({ similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 45 });
+    expect(saved.thread_delay_sec).toBe(45);
+    expect((await api.settings()).thread_delay_sec).toBe(45);
+
+    const a = await api.createBlank(null, "thread part one");
+    const b = await api.createBlank(null, "thread part two");
+    const items = await api.queueAddThread([a.id, b.id]);
+    expect(items).toHaveLength(2);
+    expect(items[0].scheduled_for).toBeNull();
+    expect(items[1].scheduled_for).toBeTruthy();
+    expect(items[0].thread_id).toBe(items[1].thread_id);
+    expect(items[0].thread_index).toBe(0);
+    expect(items[1].thread_index).toBe(1);
+    const gapSec = (Date.parse(items[1].scheduled_for!) - Date.now()) / 1000;
+    expect(gapSec).toBeGreaterThan(40);
+    expect(gapSec).toBeLessThan(50);
+    // Ownership: queueing never publishes.
+    expect(items.every((i) => i.draft.user_approved_at === null)).toBe(true);
+    expect(items.every((i) => i.draft.status === "draft" || i.draft.status === "variant")).toBe(true);
   });
 });

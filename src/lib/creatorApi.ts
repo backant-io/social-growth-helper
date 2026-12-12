@@ -53,6 +53,8 @@ export interface CreatorApi {
   publish(id: string, expectedText: string): Promise<OgcDraft>;
   queueList(): Promise<PostQueueItem[]>;
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
+  /** Queue several drafts as one thread with the saved gap. Still needs Post confirm per part. */
+  queueAddThread(draftIds: string[]): Promise<PostQueueItem[]>;
   queueRemove(id: string): Promise<void>;
   queueReschedule(id: string, scheduledFor: string | null): Promise<PostQueueItem>;
   /** Pins a draft for later. Does not publish. */
@@ -102,6 +104,7 @@ const tauriCreator: CreatorApi = {
   publish: (id, expectedText) => call("creator_publish", { id, expectedText }),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
+  queueAddThread: (draftIds) => call("creator_queue_add_thread", { draftIds }),
   queueRemove: (id) => call("creator_queue_remove", { id }),
   queueReschedule: (id, scheduledFor) => call("creator_queue_reschedule", { id, scheduledFor }),
   savesList: () => call("creator_saves_list"),

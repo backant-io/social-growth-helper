@@ -145,7 +145,9 @@ export function CreatorSettingsPanel() {
               <span className={`text-xs ${muted}`}>Lower is stricter.</span>
             </label>
             {num("Character limit", settings.max_chars, (n) => setSettings({ ...settings, max_chars: n }))}
+            {num("Seconds between thread posts", settings.thread_delay_sec, (n) => setSettings({ ...settings, thread_delay_sec: n }), { min: 0, max: 3600 })}
           </div>
+          <p className={`text-xs ${muted}`}>Thread gap spaces later parts when you queue a thread from Compose. Each part still needs Post confirm.</p>
           <button type="button" className={btn} onClick={() => void run(async () => setSettings(await api.saveSettings(settings)))}>
             Save writing settings
           </button>

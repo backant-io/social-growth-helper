@@ -160,6 +160,15 @@ pub fn creator_queue_add(state: State<'_, AppState>, draft_id: String, scheduled
     queue::enqueue(&db, &state.profile_id, &draft_id, scheduled_for.as_deref())
 }
 
+/// Queues several drafts as one thread with the user-set gap between later slots.
+/// Does not publish — each part still needs Post + confirm.
+#[tauri::command]
+pub fn creator_queue_add_thread(state: State<'_, AppState>, draft_ids: Vec<String>) -> AppResult<Vec<QueueItem>> {
+    let db = state.db.lock().unwrap();
+    let delay = super::get_settings(&db)?.thread_delay_sec;
+    queue::enqueue_thread(&db, &state.profile_id, &draft_ids, delay)
+}
+
 #[tauri::command]
 pub fn creator_queue_remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();
@@ -181,12 +190,14 @@ pub fn creator_reopen(state: State<'_, AppState>, id: String) -> AppResult<OgcDr
 
 /// The Publish click. `expected_text` is what the confirmation dialog showed. The approval goes through the same
 /// gate and serial worker as replies, so the kill switch and one-publish-at-a-time rules apply.
+/// Thread parts also honor the user-set gap after the previous part — never auto-sends.
 #[tauri::command]
 pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String) -> AppResult<OgcDraft> {
     let approval = {
         let db = state.db.lock().unwrap();
-        let max = super::get_settings(&db)?.max_chars;
-        gate::approve_top_level(&db, &state.profile_id, &id, &expected_text, max, p3.kill.is_engaged())?
+        let settings = super::get_settings(&db)?;
+        queue::ensure_thread_gap(&db, &state.profile_id, &id, settings.thread_delay_sec, crate::util::now_epoch_secs())?;
+        gate::approve_top_level(&db, &state.profile_id, &id, &expected_text, settings.max_chars, p3.kill.is_engaged())?
     };
     crate::commands::ensure_publish_browser_ready(&state).await?;
     let rx = p3.publish.submit_and_wait(approval);
