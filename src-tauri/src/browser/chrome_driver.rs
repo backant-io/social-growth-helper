@@ -168,6 +168,7 @@ impl ChromeCdpDriver {
     async fn find_page_target(session: &CleanCdpSession, start_url: &str) -> Result<String, BrowserError> {
         let host = start_url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or("");
         let deadline = tokio::time::Instant::now() + TARGET_WAIT;
+        let mut created = false;
         loop {
             let r = session.send("Target.getTargets", json!({}), None).await?;
             let pages: Vec<&Value> = r["targetInfos"]
@@ -181,6 +182,23 @@ impl ChromeCdpDriver {
             if let Some(t) = pick {
                 if let Some(id) = t["targetId"].as_str() {
                     return Ok(id.to_string());
+                }
+            }
+            // Stuck managed Chrome can answer CDP with zero page targets (e.g. empty login window).
+            // Open a fresh page instead of failing attach and forcing the user to quit by hand.
+            if pages.is_empty() && !created {
+                created = true;
+                match session
+                    .send("Target.createTarget", json!({ "url": start_url }), None)
+                    .await
+                {
+                    Ok(created_target) => {
+                        if let Some(id) = created_target["targetId"].as_str() {
+                            log::info!("Chrome had no page targets; created {id} at {start_url}");
+                            return Ok(id.to_string());
+                        }
+                    }
+                    Err(e) => log::warn!("Target.createTarget after empty target list failed: {e}"),
                 }
             }
             if tokio::time::Instant::now() >= deadline {
@@ -212,11 +230,11 @@ impl ChromeCdpDriver {
             if let Some(over) = &ua_override {
                 session.send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session)).await?;
             }
-            // Reused Chrome may already be on the right page; still navigate so Scout starts from `start_url`.
-            let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
-            if let Some(err) = nav["errorText"].as_str() {
-                return Err(BrowserError::Other(format!("navigation failed: {err}")));
-            }
+        }
+        // Always navigate on attach/reuse so a stuck login (or blank) page is replaced with start_url.
+        let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
+        if let Some(err) = nav["errorText"].as_str() {
+            return Err(BrowserError::Other(format!("navigation failed: {err}")));
         }
         Ok(Live {
             session,
@@ -297,14 +315,22 @@ impl BrowserDriver for ChromeCdpDriver {
         *self.child.lock().unwrap() = None;
 
         // Another Chrome already on this profile → attach to its CDP instead of spawning a doomed second process.
+        // Soft-recovers stuck windows with zero page targets via Target.createTarget + navigate.
         if self.try_attach_existing(&cfg).await? {
             return Ok(());
         }
 
-        // Dead leftovers only (healthy CDP was left for attach above). Kill profile holders with no CDP,
-        // then drop orphan Singleton* locks so a fresh spawn can take the profile.
+        // Dead leftovers / no-CDP holders first. If a CDP-alive Chrome still blocked attach (empty
+        // targets that refused createTarget), force-reclaim so spawn is not exit-0 forever.
         launcher::reclaim_stale_chrome(&cfg.profile_dir).await;
         launcher::reclaim_unattachable_chrome(&cfg.profile_dir).await;
+        if launcher::discover_attachable_chrome(&cfg.profile_dir).await.is_some() {
+            log::warn!(
+                "Chrome on {} still answers CDP but attach failed; force-reclaiming for a clean spawn",
+                cfg.profile_dir.display()
+            );
+            launcher::force_reclaim_profile_owners(&cfg.profile_dir).await;
+        }
         let cleared = launcher::clear_stale_profile_locks(&cfg.profile_dir);
         if cleared > 0 {
             log::info!(

@@ -760,6 +760,22 @@ pub async fn reclaim_unattachable_chrome(profile_dir: &Path) -> ReclaimOutcome {
     last
 }
 
+/// Last resort after CDP attach failed: terminate every process still holding this profile, even if
+/// `/json/version` answers (empty target list / stuck login window that refused `createTarget`).
+pub async fn force_reclaim_profile_owners(profile_dir: &Path) -> ReclaimOutcome {
+    let owners = find_processes_for_profile(profile_dir);
+    if owners.is_empty() {
+        clear_record(profile_dir);
+        return ReclaimOutcome::NothingToReclaim;
+    }
+    let mut last = ReclaimOutcome::NothingToReclaim;
+    for (pid, port) in owners {
+        last = terminate_profile_owner(pid, port).await;
+    }
+    clear_record(profile_dir);
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
