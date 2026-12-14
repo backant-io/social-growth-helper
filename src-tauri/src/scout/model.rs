@@ -205,6 +205,13 @@ pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + sec)
 }
 
+/// Like weight in [`velocity`].
+///
+/// Research / X rank likes weakly (`0.7` / `~0.708`). Velocity kept `1.0`, which let like-farms
+/// look as fast as save/reply depth. This step (`1.0 → 0.7`) matches Research without retuning
+/// reposts, `VELOCITY_REPLY_WEIGHT`, or `VELOCITY_BOOKMARK_WEIGHT`.
+pub const VELOCITY_LIKE_WEIGHT: f64 = 0.7;
+
 /// Reply weight in [`velocity`].
 ///
 /// Matches scout outlier `REPLY_WEIGHT` (`1.5 → 3.0`): a modest step toward Research's heavier
@@ -220,7 +227,7 @@ pub const VELOCITY_BOOKMARK_WEIGHT: f64 = 3.5;
 /// Engagement per minute, weighted toward the signals that predict reply headroom. Age is floored at
 /// five minutes so a seconds-old post does not look infinitely fast.
 pub fn velocity(m: &Metrics, age_secs: i64) -> f64 {
-    let weighted = m.likes as f64
+    let weighted = VELOCITY_LIKE_WEIGHT * m.likes as f64
         + 2.0 * m.reposts as f64
         + VELOCITY_REPLY_WEIGHT * m.replies as f64
         + VELOCITY_BOOKMARK_WEIGHT * m.bookmarks as f64;
@@ -306,13 +313,23 @@ mod tests {
     }
 
     #[test]
+    fn velocity_like_weight_matches_research() {
+        assert!((VELOCITY_LIKE_WEIGHT - 0.7).abs() < 1e-9);
+        // Floor age = 5 min → divide by 5. likes=10 → weighted 7 → velocity 1.4 (was 2.0 at like 1.0).
+        let m = Metrics { likes: 10, ..Default::default() };
+        assert!((velocity(&m, 300) - 1.4).abs() < 1e-9);
+        let old_style = m.likes as f64 / 5.0;
+        assert!(old_style - velocity(&m, 300) > 0.5);
+    }
+
+    #[test]
     fn velocity_reply_weight_matches_outlier_spirit() {
         assert!((VELOCITY_REPLY_WEIGHT - 3.0).abs() < 1e-9);
-        // Floor age = 5 min → divide by 5. likes=10, replies=10 → weighted 10+30=40 → velocity 8.0.
+        // Floor age = 5 min → divide by 5. likes=10, replies=10 → weighted 7+30=37 → velocity 7.4.
         let m = Metrics { likes: 10, replies: 10, ..Default::default() };
-        assert!((velocity(&m, 300) - 8.0).abs() < 1e-9);
+        assert!((velocity(&m, 300) - 7.4).abs() < 1e-9);
         let old_style = (m.likes as f64 + 1.5 * m.replies as f64) / 5.0;
-        assert!(velocity(&m, 300) > old_style + 2.0);
+        assert!(velocity(&m, 300) > old_style + 1.5);
     }
 
     #[test]
@@ -322,7 +339,7 @@ mod tests {
         let age = 600; // 10 minutes
         let reply_v = velocity(&reply_heavy, age);
         let like_v = velocity(&like_heavy, age);
-        // At reply 3.0 + bookmark 3.5: reply = (10+4+60+14)/10 = 8.8; like = (40+4+12+14)/10 = 7.0.
+        // At like 0.7 + reply 3.0 + bookmark 3.5: reply = (7+4+60+14)/10 = 8.5; like = (28+4+12+14)/10 = 5.8.
         assert!(reply_v > like_v + 1.5, "reply={reply_v} like={like_v}");
         let old_reply = (reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
@@ -341,11 +358,11 @@ mod tests {
     #[test]
     fn velocity_bookmark_weight_matches_research_saves() {
         assert!((VELOCITY_BOOKMARK_WEIGHT - 3.5).abs() < 1e-9);
-        // Floor age = 5 min → divide by 5. likes=10, bookmarks=10 → weighted 10+35=45 → velocity 9.0.
+        // Floor age = 5 min → divide by 5. likes=10, bookmarks=10 → weighted 7+35=42 → velocity 8.4.
         let m = Metrics { likes: 10, bookmarks: 10, ..Default::default() };
-        assert!((velocity(&m, 300) - 9.0).abs() < 1e-9);
+        assert!((velocity(&m, 300) - 8.4).abs() < 1e-9);
         let old_style = (m.likes as f64 + 2.0 * m.bookmarks as f64) / 5.0;
-        assert!(velocity(&m, 300) > old_style + 2.0);
+        assert!(velocity(&m, 300) > old_style + 1.5);
     }
 
     #[test]
@@ -355,7 +372,7 @@ mod tests {
         let age = 600; // 10 minutes
         let save_v = velocity(&save_heavy, age);
         let like_v = velocity(&like_heavy, age);
-        // At 3.5: save = (10+42)/10 = 5.2; like = (40+7)/10 = 4.7.
+        // At like 0.7 + bookmark 3.5: save = (7+42)/10 = 4.9; like = (28+7)/10 = 3.5.
         assert!(save_v > like_v, "save={save_v} like={like_v}");
         let old_save = (save_heavy.likes as f64 + 2.0 * save_heavy.bookmarks as f64) / 10.0;
         let old_like = (like_heavy.likes as f64 + 2.0 * like_heavy.bookmarks as f64) / 10.0;
