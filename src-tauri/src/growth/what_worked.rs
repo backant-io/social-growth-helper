@@ -268,6 +268,18 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules — Scout hashtag stuffing (≥3 tags) vs posts without (distinct from any-hashtag bucket).
+    if let Some((a, b)) = split(&scored, |p| Some(crate::scout::outlier::is_hashtag_stuffing(&p.text)), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 {
+                "Posts with three or more hashtags did better than posts without.".into()
+            } else {
+                "Posts with three or more hashtags did worse than posts without.".into()
+            };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -669,6 +681,61 @@ mod tests {
         assert!(
             patterns(&lonely).iter().all(|x| !x.text.contains("Engagement-ask")),
             "one engagement-ask post is not a pattern"
+        );
+    }
+
+    #[test]
+    fn hashtag_stuffing_patterns_need_a_clear_gap_and_enough_posts() {
+        // ≥3 #tags so is_hashtag_stuffing trips (HASHTAG_STUFFING_MIN = 3).
+        let stuffing_wins = vec![
+            post(2.4, None, "Quiet depth compounds #build #ship #measure"),
+            post(2.0, None, "Save rate over vanity #growth #depth #replies"),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&stuffing_wins);
+        assert!(
+            p.iter()
+                .any(|x| x.text == "Posts with three or more hashtags did better than posts without."),
+            "{p:?}"
+        );
+
+        let stuffing_worse = vec![
+            post(0.7, None, "Tag pile rarely helps #spam #noise #meh"),
+            post(0.8, None, "Another stuffed flop #a #b #c"),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&stuffing_worse);
+        assert!(
+            p.iter()
+                .any(|x| x.text == "Posts with three or more hashtags did worse than posts without."),
+            "{p:?}"
+        );
+
+        let flat = vec![
+            post(1.0, None, "A stuffed post that stayed flat #one #two #three"),
+            post(1.1, None, "Another stuffing with no lift #x #y #z"),
+            post(1.0, None, "Plain statement without hashtag stuffing."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(
+            patterns(&flat)
+                .iter()
+                .all(|x| !x.text.contains("three or more hashtags")),
+            "flat scores must not invent a hashtag-stuffing pattern"
+        );
+
+        let lonely = vec![
+            post(3.0, None, "One lonely stuffed note #solo #alone #only"),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(
+            patterns(&lonely)
+                .iter()
+                .all(|x| !x.text.contains("three or more hashtags")),
+            "one hashtag-stuffing post is not a pattern"
         );
     }
 
