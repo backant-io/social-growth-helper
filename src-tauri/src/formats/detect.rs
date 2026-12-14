@@ -85,9 +85,20 @@ pub const REPLY_WEIGHT: f64 = 3.0;
 /// Research / Scout velocity saves without retuning likes, reposts, or `REPLY_WEIGHT`.
 pub const BOOKMARK_WEIGHT: f64 = 3.5;
 
+/// Like weight in [`weighted_engagement`].
+///
+/// Research / What worked / X treat likes as weak (`0.7 * likes` / `~0.708`). Creators detect
+/// kept `1.0`, which overvalued like-farms at the Scout/watchlist → viral-library gate. This
+/// demotion (`1.0 → 0.7`) matches Research without retuning reposts, `REPLY_WEIGHT`, or
+/// `BOOKMARK_WEIGHT` (or the `min_engagement` / reach floors beyond the like term itself).
+pub const LIKE_WEIGHT: f64 = 0.7;
+
 /// Weighted engagement: replies and saves beat likes; reposts still count.
 pub fn weighted_engagement(m: &PostMetrics) -> f64 {
-    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + BOOKMARK_WEIGHT * m.bookmarks as f64
+    LIKE_WEIGHT * m.likes as f64
+        + 2.0 * m.reposts as f64
+        + REPLY_WEIGHT * m.replies as f64
+        + BOOKMARK_WEIGHT * m.bookmarks as f64
 }
 
 pub fn evaluate(signals: &PostSignals, t: &ViralThresholds) -> ViralVerdict {
@@ -201,9 +212,9 @@ mod tests {
     #[test]
     fn reply_weight_is_modest_step_toward_research() {
         assert!((REPLY_WEIGHT - 3.0).abs() < 1e-9);
-        // likes=10, replies=10 → replies contribute 30 (was 10 at 1.0); likes still 10 → 40.
+        // likes=10, replies=10 → replies contribute 30; likes at 0.7 → 7; total 37.
         let m = PostMetrics { likes: 10, reposts: 0, replies: 10, bookmarks: 0, views: None };
-        assert!((weighted_engagement(&m) - 40.0).abs() < 1e-9);
+        assert!((weighted_engagement(&m) - 37.0).abs() < 1e-9);
         let old_style = m.likes as f64 + 1.0 * m.replies as f64;
         assert!(weighted_engagement(&m) > old_style + 15.0);
     }
@@ -214,9 +225,10 @@ mod tests {
         let like_heavy = PostMetrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: None };
         let reply_eng = weighted_engagement(&reply_heavy);
         let like_eng = weighted_engagement(&like_heavy);
-        // At reply 3.0 + bookmark 3.5: reply_heavy = 10 + 4 + 60 + 14 = 88; like_heavy = 40 + 4 + 12 + 14 = 70.
-        assert!(reply_eng > like_eng + 15.0, "reply={reply_eng} like={like_eng}");
-        // Old 1.0 reply / 2.0 bookmark: reply=10+4+20+8=42 vs like=40+4+4+8=56 (like wins).
+        // At like 0.7 + reply 3.0 + bookmark 3.5:
+        // reply_heavy = 7 + 4 + 60 + 14 = 85; like_heavy = 28 + 4 + 12 + 14 = 58.
+        assert!(reply_eng > like_eng + 20.0, "reply={reply_eng} like={like_eng}");
+        // Old 1.0 like / 1.0 reply / 2.0 bookmark: reply=10+4+20+8=42 vs like=40+4+4+8=56 (like wins).
         let old_reply = reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
             + 1.0 * reply_heavy.replies as f64
@@ -232,11 +244,11 @@ mod tests {
     #[test]
     fn bookmark_weight_matches_research_saves() {
         assert!((BOOKMARK_WEIGHT - 3.5).abs() < 1e-9);
-        // likes=10, bookmarks=10 → saves contribute 35 (was 20 at 2.0); likes still 10 → 45.
+        // likes=10, bookmarks=10 → saves contribute 35; likes at 0.7 → 7; total 42.
         let m = PostMetrics { likes: 10, reposts: 0, replies: 0, bookmarks: 10, views: None };
-        assert!((weighted_engagement(&m) - 45.0).abs() < 1e-9);
+        assert!((weighted_engagement(&m) - 42.0).abs() < 1e-9);
         let old_style = m.likes as f64 + 2.0 * m.bookmarks as f64;
-        assert!(weighted_engagement(&m) > old_style + 10.0);
+        assert!(weighted_engagement(&m) > old_style + 5.0);
     }
 
     #[test]
@@ -245,12 +257,38 @@ mod tests {
         let like_heavy = PostMetrics { likes: 40, reposts: 0, replies: 0, bookmarks: 2, views: None };
         let save_eng = weighted_engagement(&save_heavy);
         let like_eng = weighted_engagement(&like_heavy);
-        // At 3.5: save = 10 + 42 = 52; like = 40 + 7 = 47.
+        // At like 0.7 + bookmark 3.5: save = 7 + 42 = 49; like = 28 + 7 = 35.
         assert!(save_eng > like_eng, "save={save_eng} like={like_eng}");
-        // Old 2.0 bookmark weight: save=10+24=34 vs like=40+4=44 (like wins).
+        // Old 1.0 like / 2.0 bookmark: save=10+24=34 vs like=40+4=44 (like wins).
         let old_save = save_heavy.likes as f64 + 2.0 * save_heavy.bookmarks as f64;
         let old_like = like_heavy.likes as f64 + 2.0 * like_heavy.bookmarks as f64;
         assert!(old_like > old_save, "fixture assumes old formula preferred likes");
         assert!(save_eng > like_eng, "new formula prefers saves");
+    }
+
+    #[test]
+    fn like_weight_matches_research_weak_likes() {
+        assert!((LIKE_WEIGHT - 0.7).abs() < 1e-9);
+        // likes=10 alone → 7.0 (was 10.0 at 1.0).
+        let m = PostMetrics { likes: 10, reposts: 0, replies: 0, bookmarks: 0, views: None };
+        assert!((weighted_engagement(&m) - 7.0).abs() < 1e-9);
+        assert!(weighted_engagement(&m) < m.likes as f64);
+    }
+
+    #[test]
+    fn demoted_likes_widen_save_and_reply_advantage() {
+        let like_only = PostMetrics { likes: 100, reposts: 0, replies: 0, bookmarks: 0, views: None };
+        let save_lean = PostMetrics { likes: 20, reposts: 0, replies: 0, bookmarks: 20, views: None };
+        let reply_lean = PostMetrics { likes: 20, reposts: 0, replies: 20, bookmarks: 0, views: None };
+        let like_eng = weighted_engagement(&like_only);
+        let save_eng = weighted_engagement(&save_lean);
+        let reply_eng = weighted_engagement(&reply_lean);
+        // like_only = 70; save_lean = 14 + 70 = 84; reply_lean = 14 + 60 = 74.
+        assert!((like_eng - 70.0).abs() < 1e-9);
+        assert!(save_eng > like_eng, "save={save_eng} like={like_eng}");
+        assert!(reply_eng > like_eng, "reply={reply_eng} like={like_eng}");
+        // Old 1.0 likes: like_only=100 beat save=20+70=90 and reply=20+60=80.
+        assert!(100.0 > 20.0 + 3.5 * 20.0);
+        assert!(100.0 > 20.0 + 3.0 * 20.0);
     }
 }
