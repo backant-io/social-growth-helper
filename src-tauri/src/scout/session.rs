@@ -1368,9 +1368,9 @@ mod tests {
         assert_eq!(s.heuristic_scored, 1, "the post the model skipped is scored locally");
         let top: (f64, String) = f.db.lock().unwrap().query_row(
             "SELECT potential_score, model_used FROM scout_evaluations e JOIN observed_posts o ON o.id = e.observed_post_id WHERE o.platform_post_id = '1000'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        // Model returned 91; apply_outlier_and_preferences adds a breakout bonus once outlier ≥ 68
-        // (REPLY_WEIGHT 3.0 + BOOKMARK_WEIGHT 3.5 lift this feed fixture → 91 + 2.075 = 93.075).
-        assert_eq!((top.0, top.1.as_str()), (93.075, "scripted"));
+        // Model returned 91. Like-heavy feed fixture (40 likes / 2 replies / 1 bookmark) no longer
+        // clears outlier ≥ 68 after LIKE_WEIGHT 0.7, so apply_outlier_and_preferences adds no bonus.
+        assert_eq!((top.0, top.1.as_str()), (91.0, "scripted"));
         assert!(provider.requests.lock().unwrap()[0].user.starts_with(crate::guard::FENCE_OPEN));
     }
 
