@@ -54,13 +54,19 @@ pub fn build_chrome_args(cfg: &ChromeLaunchConfig, debug_port: u16) -> Vec<Strin
 
 /// Handle to a spawned Chrome process.
 ///
-/// On macOS this wraps a direct `posix_spawnp` PID launched with TCC responsibility disclaimed
-/// (`responsibility_spawnattrs_setdisclaim`), so macOS attributes Chrome's own bundle/TCC checks
-/// (such as App Management `kTCCServiceSystemPolicyAppBundles`) to Chrome instead of this app.
+/// On macOS:
+/// - Visible `--app` windows are started through Launch Services (`open -n -a … --args`) so
+///   WindowServer registers Chrome and physical keyboard input reaches the login window.
+///   Direct `posix_spawn` of the binary leaves Chrome unregistered; clicks work, typing does not.
+/// - Headless / invisible instances still use `posix_spawnp` with TCC responsibility disclaimed
+///   (`responsibility_spawnattrs_setdisclaim`), so macOS attributes Chrome's own bundle/TCC checks
+///   (such as App Management `kTCCServiceSystemPolicyAppBundles`) to Chrome instead of this app.
 #[cfg(target_os = "macos")]
 pub struct SpawnedChrome {
     pid: libc::pid_t,
     status: Option<ExitStatus>,
+    /// `true` when Chrome was started via Launch Services and is not our `waitpid` child.
+    adopted: bool,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -72,10 +78,22 @@ impl SpawnedChrome {
         self.pid as u32
     }
 
+    fn process_alive(&self) -> bool {
+        process_command_line(self.pid as u32).is_some()
+    }
+
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         use std::os::unix::process::ExitStatusExt;
 
         if let Some(status) = self.status {
+            return Ok(Some(status));
+        }
+        if self.adopted {
+            if self.process_alive() {
+                return Ok(None);
+            }
+            let status = ExitStatus::from_raw(0);
+            self.status = Some(status);
             return Ok(Some(status));
         }
         let mut raw: libc::c_int = 0;
@@ -92,6 +110,15 @@ impl SpawnedChrome {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
+            }
+            // Not our child any more (reparented / already reaped): fall back to liveness.
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                if self.process_alive() {
+                    return Ok(None);
+                }
+                let status = ExitStatus::from_raw(0);
+                self.status = Some(status);
+                return Ok(Some(status));
             }
             return Err(err);
         }
@@ -118,6 +145,14 @@ impl SpawnedChrome {
         if let Some(status) = self.status {
             return Ok(status);
         }
+        if self.adopted {
+            loop {
+                if let Some(status) = self.try_wait()? {
+                    return Ok(status);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         let mut raw: libc::c_int = 0;
         loop {
             let rc = unsafe { libc::waitpid(self.pid, &mut raw, 0) };
@@ -129,6 +164,14 @@ impl SpawnedChrome {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
+            }
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                loop {
+                    if let Some(status) = self.try_wait()? {
+                        return Ok(status);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
             return Err(err);
         }
@@ -154,13 +197,23 @@ impl SpawnedChrome {
     }
 }
 
+/// `.app` bundle containing a `…/Contents/MacOS/…` binary, if any.
+pub fn app_bundle_from_binary(binary: &Path) -> Option<PathBuf> {
+    let s = binary.to_string_lossy();
+    let idx = s.find(".app/Contents/MacOS/")?;
+    Some(PathBuf::from(format!("{}{}", &s[..idx], ".app")))
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::SpawnedChrome;
+    use crate::browser::BrowserError;
     use std::ffi::{CString, OsStr};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
 
     struct SpawnAttr(libc::posix_spawnattr_t);
 
@@ -318,7 +371,71 @@ mod macos {
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));
         }
-        Ok(SpawnedChrome { pid, status: None })
+        Ok(SpawnedChrome { pid, status: None, adopted: false })
+    }
+
+    /// PID of a running Chrome whose command line matches this profile and debug port.
+    pub(super) fn find_pid_for_profile(profile_dir: &Path, debug_port: u16) -> Option<u32> {
+        let marker = format!("--user-data-dir={}", profile_dir.display());
+        let port = format!("--remote-debugging-port={debug_port}");
+        let out = Command::new("ps")
+            .args(["-axww", "-o", "pid=,command="])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|line| {
+            let line = line.trim();
+            let (pid_s, cmd) = line.split_once(char::is_whitespace)?;
+            if cmd.contains(&marker) && cmd.contains(&port) {
+                pid_s.parse().ok()
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Visible Chrome must go through Launch Services so WindowServer routes keyboard input.
+    /// Never attach that process to a controlling TTY (tmux/agent shells steal OS keys).
+    pub(super) fn spawn_via_launch_services(
+        bundle: &Path,
+        args: &[String],
+        profile_dir: &Path,
+        debug_port: u16,
+    ) -> Result<SpawnedChrome, BrowserError> {
+        let status = Command::new("open")
+            .arg("-n")
+            .arg("-a")
+            .arg(bundle)
+            .arg("--args")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| BrowserError::Other(format!("Launch Services open failed: {e}")))?;
+        if !status.success() {
+            return Err(BrowserError::Other(format!(
+                "Launch Services open exited with {status} for {}",
+                bundle.display()
+            )));
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if let Some(pid) = find_pid_for_profile(profile_dir, debug_port) {
+                return Ok(SpawnedChrome {
+                    pid: pid as libc::pid_t,
+                    status: None,
+                    adopted: true,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(BrowserError::Timeout(
+            "Chrome did not appear after Launch Services open".into(),
+        ))
     }
 }
 
@@ -328,6 +445,17 @@ pub fn spawn_clean_chrome(cfg: &ChromeLaunchConfig, debug_port: u16) -> Result<S
     let args = build_chrome_args(cfg, debug_port);
     #[cfg(target_os = "macos")]
     {
+        // Interactive login / Scout window: Launch Services so keyboard focus works.
+        // Headless keep posix_spawn (no WindowServer keyboard needed).
+        if !cfg.invisible {
+            if let Some(bundle) = app_bundle_from_binary(&cfg.binary_path) {
+                return macos::spawn_via_launch_services(&bundle, &args, &cfg.profile_dir, debug_port);
+            }
+            log::warn!(
+                "Chrome binary {} is not inside an .app bundle; falling back to direct spawn (macOS keyboard input may fail)",
+                cfg.binary_path.display()
+            );
+        }
         Ok(macos::spawn_disclaimed(&cfg.binary_path, &args)?)
     }
     #[cfg(not(target_os = "macos"))]
@@ -495,6 +623,22 @@ mod tests {
         assert!(args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
         assert!(args.contains(&"--no-first-run".to_string()));
         assert!(args.contains(&"--no-default-browser-check".to_string()));
+    }
+
+    #[test]
+    fn app_bundle_is_derived_from_macos_chrome_binary() {
+        let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        assert_eq!(
+            app_bundle_from_binary(chrome).as_deref(),
+            Some(Path::new("/Applications/Google Chrome.app"))
+        );
+        let brave = Path::new("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser");
+        assert_eq!(
+            app_bundle_from_binary(brave).as_deref(),
+            Some(Path::new("/Applications/Brave Browser.app"))
+        );
+        assert!(app_bundle_from_binary(Path::new("/usr/bin/google-chrome")).is_none());
+        assert!(app_bundle_from_binary(Path::new("/opt/managed-chrome/chrome")).is_none());
     }
 
     #[test]

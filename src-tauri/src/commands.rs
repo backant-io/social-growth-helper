@@ -279,6 +279,10 @@ pub async fn ensure_x_browser_open_at(app: &AppHandle, state: &AppState, start_u
         if let Err(e) = arrange_windows(app, state, true).await {
             log::warn!("restoring window layout: {e}");
         }
+        // Layout may activate the Tauri window; raise Chrome so login fields get keyboard focus.
+        if let Err(e) = state.browser.bring_to_front().await {
+            log::warn!("bringing X window to front: {e}");
+        }
     }
     Ok(launched)
 }
