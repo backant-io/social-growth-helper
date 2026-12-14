@@ -429,6 +429,8 @@ pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
         "no page target",
         // `BrowserError::Timeout("Chrome's debugging endpoint")` → Display `timed out: Chrome's debugging endpoint`.
         "chrome's debugging endpoint",
+        // Launch Services could not observe the new pid (often profile already held) — same reopen class.
+        "chrome did not appear",
     ]
     .iter()
     .any(|k| lower.contains(k))
@@ -2550,6 +2552,7 @@ mod tests {
             "timed out: Chrome's debugging endpoint",
             "TIMED OUT: CHROME'S DEBUGGING ENDPOINT",
             "Timed Out: Chrome's Debugging Endpoint",
+            "timed out: Chrome did not appear after Launch Services open",
         ] {
             assert!(is_reconnectable_disconnect(e), "{e}");
             assert!(!is_transient_input_timeout(e), "disconnects are reconnectable, not focus timeouts: {e}");

@@ -550,39 +550,214 @@ async fn wait_for_exit(pid: u32, within: Duration) -> bool {
     process_command_line(pid).is_none()
 }
 
+/// Whether `cmd` looks like a Chrome/Chromium process started with this exact `--user-data-dir`.
+pub fn command_owns_profile(cmd: &str, profile_dir: &Path) -> bool {
+    let marker = format!("--user-data-dir={}", profile_dir.display());
+    cmd.contains(&marker)
+}
+
+/// Parses `--remote-debugging-port=N` from a Chrome command line.
+pub fn debug_port_from_command(cmd: &str) -> Option<u16> {
+    let key = "--remote-debugging-port=";
+    let rest = cmd.split(key).nth(1)?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok().filter(|p| *p > 0)
+}
+
+/// Live processes whose argv includes this profile's `--user-data-dir`, with an optional debug port.
+pub fn find_processes_for_profile(profile_dir: &Path) -> Vec<(u32, Option<u16>)> {
+    #[cfg(unix)]
+    {
+        let out = match Command::new("ps").args(["-axww", "-o", "pid=,command="]).output() {
+            Ok(o) if o.status.success() => o,
+            _ => return Vec::new(),
+        };
+        let mut found = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let line = line.trim();
+            let Some((pid_s, cmd)) = line.split_once(char::is_whitespace) else { continue };
+            let cmd = cmd.trim();
+            if !command_owns_profile(cmd, profile_dir) {
+                continue;
+            }
+            let Ok(pid) = pid_s.parse::<u32>() else { continue };
+            found.push((pid, debug_port_from_command(cmd)));
+        }
+        found
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = profile_dir;
+        Vec::new()
+    }
+}
+
+/// Port Chrome wrote into `{profile}/DevToolsActivePort` (first line), when present.
+pub fn read_devtools_active_port(profile_dir: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(profile_dir.join("DevToolsActivePort")).ok()?;
+    let first = text.lines().next()?.trim();
+    first.parse().ok().filter(|p| *p > 0)
+}
+
+/// Profile-root lock files Chrome uses to refuse a second process on the same user-data-dir.
+pub const PROFILE_LOCK_NAMES: &[&str] = &["SingletonLock", "SingletonCookie", "SingletonSocket"];
+
+/// Removes stale Singleton* locks when **no** live process still owns this profile.
+/// Never touches locks while a Chrome with this `--user-data-dir` is running.
+pub fn clear_stale_profile_locks(profile_dir: &Path) -> usize {
+    if !find_processes_for_profile(profile_dir).is_empty() {
+        return 0;
+    }
+    let mut removed = 0;
+    for name in PROFILE_LOCK_NAMES {
+        let path = profile_dir.join(name);
+        if path.exists() && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// A Chrome that already holds this profile and answers on loopback CDP — attach instead of spawning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachableChrome {
+    pub pid: u32,
+    pub port: u16,
+}
+
+async fn cdp_port_is_alive(port: u16) -> bool {
+    matches!(
+        super::http::get_json(port, "/json/version", Duration::from_secs(2)).await,
+        Ok(v) if v["webSocketDebuggerUrl"].as_str().is_some()
+    )
+}
+
+/// Finds a live debugging endpoint for a Chrome that already owns `profile_dir`.
+/// Prefers the sidecar record, then processes with `--remote-debugging-port`, then `DevToolsActivePort`.
+pub async fn discover_attachable_chrome(profile_dir: &Path) -> Option<AttachableChrome> {
+    let mut candidates: Vec<(u32, u16)> = Vec::new();
+
+    if let Some(rec) = read_record(profile_dir) {
+        let owns = process_command_line(rec.pid)
+            .map(|cmd| command_owns_profile(&cmd, profile_dir) || cmd.contains(&rec.profile_dir))
+            .unwrap_or(false);
+        if owns && rec.port > 0 {
+            candidates.push((rec.pid, rec.port));
+        }
+    }
+
+    for (pid, port) in find_processes_for_profile(profile_dir) {
+        if let Some(port) = port {
+            if !candidates.iter().any(|(_, p)| *p == port) {
+                candidates.push((pid, port));
+            }
+        }
+    }
+
+    if let Some(port) = read_devtools_active_port(profile_dir) {
+        if !candidates.iter().any(|(_, p)| *p == port) {
+            let pid = find_processes_for_profile(profile_dir)
+                .into_iter()
+                .find_map(|(pid, p)| if p == Some(port) { Some(pid) } else { None })
+                .or_else(|| find_processes_for_profile(profile_dir).into_iter().next().map(|(pid, _)| pid))
+                .unwrap_or(0);
+            candidates.push((pid, port));
+        }
+    }
+
+    for (pid, port) in candidates {
+        if cdp_port_is_alive(port).await {
+            return Some(AttachableChrome { pid, port });
+        }
+    }
+    None
+}
+
+/// Adopt an already-running Chrome (CDP attach path) so close/wait still track the process on macOS.
+#[cfg(target_os = "macos")]
+pub fn adopt_running_chrome(pid: u32) -> Option<SpawnedChrome> {
+    if pid == 0 || process_command_line(pid).is_none() {
+        return None;
+    }
+    Some(SpawnedChrome {
+        pid: pid as libc::pid_t,
+        status: None,
+        adopted: true,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn adopt_running_chrome(_pid: u32) -> Option<SpawnedChrome> {
+    // Non-macOS `SpawnedChrome` owns a `Child`; we cannot adopt a foreign pid without killing it on Drop.
+    None
+}
+
+async fn terminate_profile_owner(pid: u32, port: Option<u16>) -> ReclaimOutcome {
+    if let Some(port) = port {
+        if let Ok(v) = super::http::get_json(port, "/json/version", Duration::from_secs(2)).await {
+            if let Some(url) = v["webSocketDebuggerUrl"].as_str() {
+                if let Ok(session) = super::cdp::CleanCdpSession::connect(url).await {
+                    let _ = session.send("Browser.close", serde_json::json!({}), None).await;
+                }
+            }
+            if wait_for_exit(pid, Duration::from_secs(8)).await {
+                return ReclaimOutcome::ClosedGracefully;
+            }
+        }
+    }
+    signal(pid, "-TERM");
+    if !wait_for_exit(pid, Duration::from_secs(4)).await {
+        signal(pid, "-KILL");
+        wait_for_exit(pid, Duration::from_secs(2)).await;
+    }
+    ReclaimOutcome::Killed
+}
+
 /// Closes a Chrome left behind by a crashed or force-killed app, but only if the recorded pid still
 /// belongs to a process running with this exact `--user-data-dir` (never an unrelated process).
+/// Skips reclaim when that process still answers CDP — callers should attach/reuse instead.
 pub async fn reclaim_stale_chrome(profile_dir: &Path) -> ReclaimOutcome {
     let Some(rec) = read_record(profile_dir) else {
         return ReclaimOutcome::NothingToReclaim;
     };
     let owns = process_command_line(rec.pid)
-        .map(|cmd| cmd.contains(&format!("--user-data-dir={}", profile_dir.display())) || cmd.contains(&rec.profile_dir))
+        .map(|cmd| command_owns_profile(&cmd, profile_dir) || cmd.contains(&rec.profile_dir))
         .unwrap_or(false);
     if !owns {
         clear_record(profile_dir);
         return ReclaimOutcome::NothingToReclaim;
     }
 
-    if let Ok(v) = super::http::get_json(rec.port, "/json/version", Duration::from_secs(2)).await {
-        if let Some(url) = v["webSocketDebuggerUrl"].as_str() {
-            if let Ok(session) = super::cdp::CleanCdpSession::connect(url).await {
-                let _ = session.send("Browser.close", serde_json::json!({}), None).await;
-            }
-        }
-        if wait_for_exit(rec.pid, Duration::from_secs(8)).await {
-            clear_record(profile_dir);
-            return ReclaimOutcome::ClosedGracefully;
-        }
+    // Healthy CDP → leave it for attach/reuse (do not close a live managed window).
+    if cdp_port_is_alive(rec.port).await {
+        return ReclaimOutcome::NothingToReclaim;
     }
 
-    signal(rec.pid, "-TERM");
-    if !wait_for_exit(rec.pid, Duration::from_secs(4)).await {
-        signal(rec.pid, "-KILL");
-        wait_for_exit(rec.pid, Duration::from_secs(2)).await;
-    }
+    let outcome = terminate_profile_owner(rec.pid, Some(rec.port)).await;
     clear_record(profile_dir);
-    ReclaimOutcome::Killed
+    outcome
+}
+
+/// After attach failed: stop any Chrome still holding this profile **without** a usable CDP endpoint,
+/// so a fresh spawn is not blocked by SingletonLock. Never kills a process whose debugging port answers.
+pub async fn reclaim_unattachable_chrome(profile_dir: &Path) -> ReclaimOutcome {
+    let owners = find_processes_for_profile(profile_dir);
+    if owners.is_empty() {
+        return ReclaimOutcome::NothingToReclaim;
+    }
+    let mut last = ReclaimOutcome::NothingToReclaim;
+    for (pid, port) in owners {
+        if let Some(port) = port {
+            if cdp_port_is_alive(port).await {
+                continue;
+            }
+        }
+        last = terminate_profile_owner(pid, port).await;
+    }
+    if last != ReclaimOutcome::NothingToReclaim {
+        clear_record(profile_dir);
+    }
+    last
 }
 
 #[cfg(test)]
@@ -656,6 +831,55 @@ mod tests {
         assert!(!r.starts_with(p));
     }
 
+    #[test]
+    fn debug_port_is_parsed_from_chrome_argv() {
+        assert_eq!(
+            debug_port_from_command("/x/chrome --user-data-dir=/p --remote-debugging-port=56123 --app=https://x.com"),
+            Some(56123)
+        );
+        assert_eq!(debug_port_from_command("/x/chrome --user-data-dir=/p"), None);
+        assert_eq!(debug_port_from_command("--remote-debugging-port=0"), None);
+    }
+
+    #[test]
+    fn profile_ownership_matches_exact_user_data_dir() {
+        let p = Path::new("/data/browser-profiles/x-scout");
+        assert!(command_owns_profile(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/data/browser-profiles/x-scout --remote-debugging-port=9",
+            p
+        ));
+        assert!(!command_owns_profile(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/data/browser-profiles/x-default --remote-debugging-port=9",
+            p
+        ));
+    }
+
+    #[test]
+    fn stale_singleton_locks_are_cleared_only_without_a_live_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("x-scout");
+        std::fs::create_dir_all(&profile).unwrap();
+        for name in PROFILE_LOCK_NAMES {
+            std::fs::write(profile.join(name), b"stale").unwrap();
+        }
+        assert_eq!(clear_stale_profile_locks(&profile), 3);
+        for name in PROFILE_LOCK_NAMES {
+            assert!(!profile.join(name).exists(), "{name} should be gone");
+        }
+        // Idempotent when already clean.
+        assert_eq!(clear_stale_profile_locks(&profile), 0);
+    }
+
+    #[test]
+    fn devtools_active_port_reads_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("x-scout");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("DevToolsActivePort"), "45567\n/devtools/browser/abc\n").unwrap();
+        assert_eq!(read_devtools_active_port(&profile), Some(45567));
+        assert_eq!(read_devtools_active_port(&dir.path().join("missing")), None);
+    }
+
     #[cfg(unix)]
     mod unix {
         use super::*;
@@ -722,6 +946,90 @@ mod tests {
         async fn no_record_means_nothing_to_do() {
             let dir = tempfile::tempdir().unwrap();
             assert_eq!(reclaim_stale_chrome(&dir.path().join("p")).await, ReclaimOutcome::NothingToReclaim);
+        }
+
+        #[test]
+        fn live_profile_owner_keeps_singleton_locks() {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("x-scout");
+            std::fs::create_dir_all(&profile).unwrap();
+            for name in PROFILE_LOCK_NAMES {
+                std::fs::write(profile.join(name), b"held").unwrap();
+            }
+            let mut child = spawn_marker(&profile);
+            let marker = format!("--user-data-dir={}", profile.display());
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if process_command_line(child.id())
+                    .map(|cmd| cmd.contains(&marker))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert_eq!(clear_stale_profile_locks(&profile), 0, "must not remove locks while a process owns the profile");
+            assert!(profile.join("SingletonLock").exists());
+            child.kill().unwrap();
+            let _ = child.wait();
+        }
+
+        #[tokio::test]
+        async fn healthy_cdp_record_is_left_for_attach_reuse() {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("x-scout");
+            std::fs::create_dir_all(&profile).unwrap();
+            let mut child = spawn_marker(&profile);
+            let marker = format!("--user-data-dir={}", profile.display());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                if process_command_line(child.id())
+                    .map(|cmd| cmd.contains(&marker))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = listener.accept().await else { break };
+                    let mut b = [0u8; 512];
+                    let _ = s.read(&mut b).await;
+                    let body = format!(
+                        r#"{{"Browser":"Chrome/120","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/x"}}"#
+                    );
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            write_record(&StaleRecord {
+                pid: child.id(),
+                port,
+                profile_dir: profile.display().to_string(),
+            })
+            .unwrap();
+
+            assert_eq!(
+                reclaim_stale_chrome(&profile).await,
+                ReclaimOutcome::NothingToReclaim,
+                "live CDP must not be reclaimed so launch can attach"
+            );
+            assert!(read_record(&profile).is_some(), "record stays for attach");
+            assert!(
+                discover_attachable_chrome(&profile).await.is_some(),
+                "discover should find the live debugging port"
+            );
+
+            child.kill().unwrap();
+            let _ = child.wait();
         }
     }
 
