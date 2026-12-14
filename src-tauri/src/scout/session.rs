@@ -1369,8 +1369,8 @@ mod tests {
         let top: (f64, String) = f.db.lock().unwrap().query_row(
             "SELECT potential_score, model_used FROM scout_evaluations e JOIN observed_posts o ON o.id = e.observed_post_id WHERE o.platform_post_id = '1000'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         // Model returned 91; apply_outlier_and_preferences adds a breakout bonus once outlier ≥ 68
-        // (REPLY_WEIGHT 3.0 lifts this feed fixture over that floor → 91 + 2.05 = 93.05).
-        assert_eq!((top.0, top.1.as_str()), (93.05, "scripted"));
+        // (REPLY_WEIGHT 3.0 + BOOKMARK_WEIGHT 3.5 lift this feed fixture → 91 + 2.075 = 93.075).
+        assert_eq!((top.0, top.1.as_str()), (93.075, "scripted"));
         assert!(provider.requests.lock().unwrap()[0].user.starts_with(crate::guard::FENCE_OPEN));
     }
 

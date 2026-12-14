@@ -116,13 +116,20 @@ pub fn replies_are_concentrated(authors: &[String]) -> bool {
 ///
 /// Research / What worked use `5.0 * replies`. Scout kept `1.5` historically, which undervalued
 /// conversation relative to likes. This is a **modest step** (`1.5 → 3.0`, halfway to Research)
-/// so reply-heavy posts rise without wholesale retuning likes/reposts/bookmarks (and the 0..100
-/// outlier surface that depends on them). Further coeff alignment can follow with live queue evidence.
+/// so reply-heavy posts rise without wholesale retuning likes/reposts (and the 0..100 outlier
+/// surface that depends on them). Further coeff alignment can follow with live queue evidence.
 pub const REPLY_WEIGHT: f64 = 3.0;
+
+/// Bookmark / save weight in `weighted_engagement`.
+///
+/// Research / What worked use `3.5 * bookmarks`. Scout kept `2.5`, which undervalued save intent
+/// relative to likes. This step (`2.5 → 3.5`) matches Research saves without retuning likes or
+/// reposts (or jumping replies the rest of the way to Research's `5.0`).
+pub const BOOKMARK_WEIGHT: f64 = 3.5;
 
 /// Weighted engagement: replies and saves beat likes; reposts still count.
 pub fn weighted_engagement(m: &Metrics) -> f64 {
-    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + 2.5 * m.bookmarks as f64
+    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + BOOKMARK_WEIGHT * m.bookmarks as f64
 }
 
 pub fn has_open_loop_cue(text: &str) -> bool {
@@ -526,12 +533,43 @@ mod tests {
         let like_heavy = Metrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: 4_000 };
         let reply_eng = weighted_engagement(&reply_heavy);
         let like_eng = weighted_engagement(&like_heavy);
-        // At 3.0: reply_heavy = 10 + 4 + 60 + 10 = 84; like_heavy = 40 + 4 + 12 + 10 = 66.
+        // At reply 3.0 + bookmark 3.5: reply_heavy = 10 + 4 + 60 + 14 = 88; like_heavy = 40 + 4 + 12 + 14 = 70.
         assert!(reply_eng > like_eng + 15.0, "reply={reply_eng} like={like_eng}");
-        // Old 1.5 reply weight would have been: reply=10+4+30+10=54 vs like=40+4+6+10=60 (like wins).
-        let old_reply = reply_heavy.likes as f64 + 2.0 * reply_heavy.reposts as f64 + 1.5 * reply_heavy.replies as f64 + 2.5 * reply_heavy.bookmarks as f64;
-        let old_like = like_heavy.likes as f64 + 2.0 * like_heavy.reposts as f64 + 1.5 * like_heavy.replies as f64 + 2.5 * like_heavy.bookmarks as f64;
+        // Old 1.5 reply / 2.5 bookmark: reply=10+4+30+10=54 vs like=40+4+6+10=60 (like wins).
+        let old_reply = reply_heavy.likes as f64
+            + 2.0 * reply_heavy.reposts as f64
+            + 1.5 * reply_heavy.replies as f64
+            + 2.5 * reply_heavy.bookmarks as f64;
+        let old_like = like_heavy.likes as f64
+            + 2.0 * like_heavy.reposts as f64
+            + 1.5 * like_heavy.replies as f64
+            + 2.5 * like_heavy.bookmarks as f64;
         assert!(old_like > old_reply, "fixture assumes old formula preferred likes");
         assert!(reply_eng > like_eng, "new formula prefers replies");
+    }
+
+    #[test]
+    fn bookmark_weight_matches_research_saves() {
+        assert!((BOOKMARK_WEIGHT - 3.5).abs() < 1e-9);
+        // likes=10, bookmarks=10 → saves contribute 35 (was 25 at 2.5); likes still 10.
+        let m = Metrics { likes: 10, reposts: 0, replies: 0, bookmarks: 10, views: 1_000 };
+        assert!((weighted_engagement(&m) - 45.0).abs() < 1e-9);
+        let old_style = m.likes as f64 + 2.5 * m.bookmarks as f64;
+        assert!(weighted_engagement(&m) > old_style + 9.0);
+    }
+
+    #[test]
+    fn save_heavy_posts_outrank_like_heavy_more_than_before() {
+        let save_heavy = Metrics { likes: 10, reposts: 0, replies: 0, bookmarks: 12, views: 4_000 };
+        let like_heavy = Metrics { likes: 40, reposts: 0, replies: 0, bookmarks: 2, views: 4_000 };
+        let save_eng = weighted_engagement(&save_heavy);
+        let like_eng = weighted_engagement(&like_heavy);
+        // At 3.5: save = 10 + 42 = 52; like = 40 + 7 = 47.
+        assert!(save_eng > like_eng, "save={save_eng} like={like_eng}");
+        // Old 2.5 bookmark weight: save=10+30=40 vs like=40+5=45 (like wins).
+        let old_save = save_heavy.likes as f64 + 2.5 * save_heavy.bookmarks as f64;
+        let old_like = like_heavy.likes as f64 + 2.5 * like_heavy.bookmarks as f64;
+        assert!(old_like > old_save, "fixture assumes old formula preferred likes");
+        assert!(save_eng > like_eng, "new formula prefers saves");
     }
 }
