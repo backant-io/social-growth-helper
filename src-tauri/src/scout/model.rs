@@ -211,11 +211,19 @@ pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
 /// reply emphasis so conversation counts more than likes, without retuning repost/bookmark coeffs.
 pub const VELOCITY_REPLY_WEIGHT: f64 = 3.0;
 
+/// Bookmark / save weight in [`velocity`].
+///
+/// Matches scout outlier / Research saves (`2.0 → 3.5`) so save-intent posts rise in velocity
+/// without retuning likes, reposts, or the reply coeff already aligned at 3.0.
+pub const VELOCITY_BOOKMARK_WEIGHT: f64 = 3.5;
+
 /// Engagement per minute, weighted toward the signals that predict reply headroom. Age is floored at
 /// five minutes so a seconds-old post does not look infinitely fast.
 pub fn velocity(m: &Metrics, age_secs: i64) -> f64 {
-    let weighted =
-        m.likes as f64 + 2.0 * m.reposts as f64 + VELOCITY_REPLY_WEIGHT * m.replies as f64 + 2.0 * m.bookmarks as f64;
+    let weighted = m.likes as f64
+        + 2.0 * m.reposts as f64
+        + VELOCITY_REPLY_WEIGHT * m.replies as f64
+        + VELOCITY_BOOKMARK_WEIGHT * m.bookmarks as f64;
     weighted / (age_secs.max(300) as f64 / 60.0)
 }
 
@@ -314,7 +322,7 @@ mod tests {
         let age = 600; // 10 minutes
         let reply_v = velocity(&reply_heavy, age);
         let like_v = velocity(&like_heavy, age);
-        // At 3.0: reply = (10+4+60+8)/10 = 8.2; like = (40+4+12+8)/10 = 6.4.
+        // At reply 3.0 + bookmark 3.5: reply = (10+4+60+14)/10 = 8.8; like = (40+4+12+14)/10 = 7.0.
         assert!(reply_v > like_v + 1.5, "reply={reply_v} like={like_v}");
         let old_reply = (reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
@@ -328,5 +336,30 @@ mod tests {
             / 10.0;
         assert!(old_like > old_reply, "fixture assumes old formula preferred likes");
         assert!(reply_v > like_v, "new formula prefers replies");
+    }
+
+    #[test]
+    fn velocity_bookmark_weight_matches_research_saves() {
+        assert!((VELOCITY_BOOKMARK_WEIGHT - 3.5).abs() < 1e-9);
+        // Floor age = 5 min → divide by 5. likes=10, bookmarks=10 → weighted 10+35=45 → velocity 9.0.
+        let m = Metrics { likes: 10, bookmarks: 10, ..Default::default() };
+        assert!((velocity(&m, 300) - 9.0).abs() < 1e-9);
+        let old_style = (m.likes as f64 + 2.0 * m.bookmarks as f64) / 5.0;
+        assert!(velocity(&m, 300) > old_style + 2.0);
+    }
+
+    #[test]
+    fn velocity_prefers_save_heavy_over_like_heavy() {
+        let save_heavy = Metrics { likes: 10, bookmarks: 12, ..Default::default() };
+        let like_heavy = Metrics { likes: 40, bookmarks: 2, ..Default::default() };
+        let age = 600; // 10 minutes
+        let save_v = velocity(&save_heavy, age);
+        let like_v = velocity(&like_heavy, age);
+        // At 3.5: save = (10+42)/10 = 5.2; like = (40+7)/10 = 4.7.
+        assert!(save_v > like_v, "save={save_v} like={like_v}");
+        let old_save = (save_heavy.likes as f64 + 2.0 * save_heavy.bookmarks as f64) / 10.0;
+        let old_like = (like_heavy.likes as f64 + 2.0 * like_heavy.bookmarks as f64) / 10.0;
+        assert!(old_like > old_save, "fixture assumes old formula preferred likes");
+        assert!(save_v > like_v, "new formula prefers saves");
     }
 }
