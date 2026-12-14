@@ -209,27 +209,35 @@ pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
 ///
 /// Research / X rank likes weakly (`0.7` / `~0.708`). Velocity kept `1.0`, which let like-farms
 /// look as fast as save/reply depth. This step (`1.0 → 0.7`) matches Research without retuning
-/// reposts, `VELOCITY_REPLY_WEIGHT`, or `VELOCITY_BOOKMARK_WEIGHT`.
+/// `VELOCITY_REPOST_WEIGHT`, `VELOCITY_REPLY_WEIGHT`, or `VELOCITY_BOOKMARK_WEIGHT`.
 pub const VELOCITY_LIKE_WEIGHT: f64 = 0.7;
+
+/// Repost weight in [`velocity`].
+///
+/// Research / What worked / X treat reposts at `1.0` (same unit as Research `Sample.weighted`).
+/// Velocity kept `2.0`, which over-weighted repost farms vs conversation and saves. This step
+/// (`2.0 → 1.0`) finishes Research coeff parity on velocity without retuning likes, replies, or
+/// bookmarks.
+pub const VELOCITY_REPOST_WEIGHT: f64 = 1.0;
 
 /// Reply weight in [`velocity`].
 ///
 /// Research / What worked use `5.0 * replies`. Velocity stepped `1.5 → 3.0` with outlier; this
 /// finishes the Research match (`3.0 → 5.0`) so conversation outranks like/repost farms in
-/// velocity without retuning likes, reposts, or `VELOCITY_BOOKMARK_WEIGHT`.
+/// velocity without retuning likes, `VELOCITY_REPOST_WEIGHT`, or `VELOCITY_BOOKMARK_WEIGHT`.
 pub const VELOCITY_REPLY_WEIGHT: f64 = 5.0;
 
 /// Bookmark / save weight in [`velocity`].
 ///
 /// Matches scout outlier / Research saves (`2.0 → 3.5`) so save-intent posts rise in velocity
-/// without retuning likes, reposts, or the reply coeff.
+/// without retuning likes, `VELOCITY_REPOST_WEIGHT`, or the reply coeff.
 pub const VELOCITY_BOOKMARK_WEIGHT: f64 = 3.5;
 
 /// Engagement per minute, weighted toward the signals that predict reply headroom. Age is floored at
 /// five minutes so a seconds-old post does not look infinitely fast.
 pub fn velocity(m: &Metrics, age_secs: i64) -> f64 {
     let weighted = VELOCITY_LIKE_WEIGHT * m.likes as f64
-        + 2.0 * m.reposts as f64
+        + VELOCITY_REPOST_WEIGHT * m.reposts as f64
         + VELOCITY_REPLY_WEIGHT * m.replies as f64
         + VELOCITY_BOOKMARK_WEIGHT * m.bookmarks as f64;
     weighted / (age_secs.max(300) as f64 / 60.0)
@@ -341,7 +349,8 @@ mod tests {
         let age = 600; // 10 minutes
         let reply_v = velocity(&reply_heavy, age);
         let like_v = velocity(&like_heavy, age);
-        // At like 0.7 + reply 5.0 + bookmark 3.5: reply = (7+4+100+14)/10 = 12.5; like = (28+4+20+14)/10 = 6.6.
+        // At like 0.7 + repost 1.0 + reply 5.0 + bookmark 3.5:
+        // reply = (7+2+100+14)/10 = 12.3; like = (28+2+20+14)/10 = 6.4.
         assert!(reply_v > like_v + 4.0, "reply={reply_v} like={like_v}");
         let old_reply = (reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
@@ -355,6 +364,40 @@ mod tests {
             / 10.0;
         assert!(old_like > old_reply, "fixture assumes old formula preferred likes");
         assert!(reply_v > like_v, "new formula prefers replies");
+    }
+
+    #[test]
+    fn velocity_repost_weight_matches_research() {
+        assert!((VELOCITY_REPOST_WEIGHT - 1.0).abs() < 1e-9);
+        // Floor age = 5 min → divide by 5. likes=10, reposts=10 → weighted 7+10=17 → velocity 3.4.
+        let m = Metrics { likes: 10, reposts: 10, ..Default::default() };
+        assert!((velocity(&m, 300) - 3.4).abs() < 1e-9);
+        // Prior Scout step used repost 2.0 → weighted 7+20=27 → velocity 5.4.
+        let old_style = (VELOCITY_LIKE_WEIGHT * m.likes as f64 + 2.0 * m.reposts as f64) / 5.0;
+        assert!(old_style - velocity(&m, 300) > 1.5);
+    }
+
+    #[test]
+    fn velocity_prefers_reply_heavy_over_repost_heavy() {
+        let reply_heavy = Metrics { likes: 10, reposts: 2, replies: 20, bookmarks: 4, ..Default::default() };
+        let repost_heavy = Metrics { likes: 10, reposts: 40, replies: 2, bookmarks: 4, ..Default::default() };
+        let age = 600; // 10 minutes
+        let reply_v = velocity(&reply_heavy, age);
+        let repost_v = velocity(&repost_heavy, age);
+        // reply = (7+2+100+14)/10 = 12.3; repost = (7+40+10+14)/10 = 7.1.
+        assert!(reply_v > repost_v + 4.0, "reply={reply_v} repost={repost_v}");
+        let old_reply = (reply_heavy.likes as f64
+            + 2.0 * reply_heavy.reposts as f64
+            + 1.5 * reply_heavy.replies as f64
+            + 2.0 * reply_heavy.bookmarks as f64)
+            / 10.0;
+        let old_repost = (repost_heavy.likes as f64
+            + 2.0 * repost_heavy.reposts as f64
+            + 1.5 * repost_heavy.replies as f64
+            + 2.0 * repost_heavy.bookmarks as f64)
+            / 10.0;
+        assert!(old_repost > old_reply, "fixture assumes old formula preferred repost farms");
+        assert!(reply_v > repost_v, "new formula prefers replies over repost farms");
     }
 
     #[test]
