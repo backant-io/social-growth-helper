@@ -112,9 +112,17 @@ pub fn replies_are_concentrated(authors: &[String]) -> bool {
     top.iter().take(3).sum::<usize>() * 2 > authors.len()
 }
 
-/// Weighted engagement emphasizing explicit intent signals (bookmarks & reposts > replies > likes).
+/// Reply weight in `weighted_engagement`.
+///
+/// Research / What worked use `5.0 * replies`. Scout kept `1.5` historically, which undervalued
+/// conversation relative to likes. This is a **modest step** (`1.5 → 3.0`, halfway to Research)
+/// so reply-heavy posts rise without wholesale retuning likes/reposts/bookmarks (and the 0..100
+/// outlier surface that depends on them). Further coeff alignment can follow with live queue evidence.
+pub const REPLY_WEIGHT: f64 = 3.0;
+
+/// Weighted engagement: replies and saves beat likes; reposts still count.
 pub fn weighted_engagement(m: &Metrics) -> f64 {
-    m.likes as f64 + 2.0 * m.reposts as f64 + 1.5 * m.replies as f64 + 2.5 * m.bookmarks as f64
+    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + 2.5 * m.bookmarks as f64
 }
 
 pub fn has_open_loop_cue(text: &str) -> bool {
@@ -500,5 +508,30 @@ mod tests {
         let link = mid("Shipped the new parser today https://t.co/abc", Some(50_000), false, false, &[]);
         assert!(link.has_url && !plain.has_url);
         assert_eq!(link.outlier_score, plain.outlier_score);
+    }
+
+    #[test]
+    fn reply_weight_is_modest_step_toward_research() {
+        assert!((REPLY_WEIGHT - 3.0).abs() < 1e-9);
+        // likes=10, replies=10 → replies contribute 30 (was 15 at 1.5); likes still 10.
+        let m = Metrics { likes: 10, reposts: 0, replies: 10, bookmarks: 0, views: 1_000 };
+        assert!((weighted_engagement(&m) - 40.0).abs() < 1e-9);
+        let old_style = m.likes as f64 + 1.5 * m.replies as f64;
+        assert!(weighted_engagement(&m) > old_style + 10.0);
+    }
+
+    #[test]
+    fn reply_heavy_posts_outrank_like_heavy_more_than_before() {
+        let reply_heavy = Metrics { likes: 10, reposts: 2, replies: 20, bookmarks: 4, views: 4_000 };
+        let like_heavy = Metrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: 4_000 };
+        let reply_eng = weighted_engagement(&reply_heavy);
+        let like_eng = weighted_engagement(&like_heavy);
+        // At 3.0: reply_heavy = 10 + 4 + 60 + 10 = 84; like_heavy = 40 + 4 + 12 + 10 = 66.
+        assert!(reply_eng > like_eng + 15.0, "reply={reply_eng} like={like_eng}");
+        // Old 1.5 reply weight would have been: reply=10+4+30+10=54 vs like=40+4+6+10=60 (like wins).
+        let old_reply = reply_heavy.likes as f64 + 2.0 * reply_heavy.reposts as f64 + 1.5 * reply_heavy.replies as f64 + 2.5 * reply_heavy.bookmarks as f64;
+        let old_like = like_heavy.likes as f64 + 2.0 * like_heavy.reposts as f64 + 1.5 * like_heavy.replies as f64 + 2.5 * like_heavy.bookmarks as f64;
+        assert!(old_like > old_reply, "fixture assumes old formula preferred likes");
+        assert!(reply_eng > like_eng, "new formula prefers replies");
     }
 }
