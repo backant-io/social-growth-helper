@@ -212,6 +212,14 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules as media/hooks — own posts with a URL vs without (scout-style has_url).
+    if let Some((a, b)) = split(&scored, |p| Some(crate::scout::outlier::has_url(&p.text)), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 { "Posts with links did better than posts without.".into() } else { "Posts with links did worse than posts without.".into() };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -403,6 +411,42 @@ mod tests {
         assert!(patterns(&flat).iter().all(|p| !p.text.contains("media")));
         let lonely = vec![post(3.0, Some(true), "a"), post(1.0, Some(false), "c"), post(1.0, Some(false), "d")];
         assert!(patterns(&lonely).iter().all(|p| !p.text.contains("media")), "one media post is not a pattern");
+    }
+
+    #[test]
+    fn link_patterns_need_a_clear_gap_and_enough_posts() {
+        let link_wins = vec![
+            post(2.4, None, "Shipped the parser https://t.co/abc"),
+            post(2.0, None, "Write-up here https://example.com/post"),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&link_wins);
+        assert!(p.iter().any(|x| x.text == "Posts with links did better than posts without."), "{p:?}");
+
+        let link_worse = vec![
+            post(0.7, None, "Thread dump https://t.co/xyz"),
+            post(0.8, None, "Docs dump https://docs.example.io/x"),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&link_worse);
+        assert!(p.iter().any(|x| x.text == "Posts with links did worse than posts without."), "{p:?}");
+
+        let flat = vec![
+            post(1.0, None, "Link A https://t.co/a"),
+            post(1.1, None, "Link B https://t.co/b"),
+            post(1.0, None, "Plain statement without a link."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(patterns(&flat).iter().all(|x| !x.text.contains("links")), "flat scores must not invent a link pattern");
+
+        let lonely = vec![
+            post(3.0, None, "One linked post https://t.co/lonely"),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(patterns(&lonely).iter().all(|x| !x.text.contains("links")), "one link post is not a pattern");
     }
 
     #[test]
