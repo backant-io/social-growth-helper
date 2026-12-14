@@ -114,17 +114,16 @@ pub fn replies_are_concentrated(authors: &[String]) -> bool {
 
 /// Reply weight in `weighted_engagement`.
 ///
-/// Research / What worked use `5.0 * replies`. Scout kept `1.5` historically, which undervalued
-/// conversation relative to likes. This is a **modest step** (`1.5 → 3.0`, halfway to Research)
-/// so reply-heavy posts rise without wholesale retuning likes/reposts (and the 0..100 outlier
-/// surface that depends on them). Further coeff alignment can follow with live queue evidence.
-pub const REPLY_WEIGHT: f64 = 3.0;
+/// Research / What worked use `5.0 * replies`. Scout outlier stepped `1.5 → 3.0` with velocity;
+/// this finishes the Research match (`3.0 → 5.0`) so conversation outranks like/repost farms in
+/// outlier ranking without retuning likes, reposts, or `BOOKMARK_WEIGHT`.
+pub const REPLY_WEIGHT: f64 = 5.0;
 
 /// Bookmark / save weight in `weighted_engagement`.
 ///
 /// Research / What worked use `3.5 * bookmarks`. Scout kept `2.5`, which undervalued save intent
-/// relative to likes. This step (`2.5 → 3.5`) matches Research saves without retuning likes or
-/// reposts (or jumping replies the rest of the way to Research's `5.0`).
+/// relative to likes. This step (`2.5 → 3.5`) matches Research saves without retuning likes,
+/// reposts, or the reply coeff.
 pub const BOOKMARK_WEIGHT: f64 = 3.5;
 
 /// Like weight in `weighted_engagement`.
@@ -528,13 +527,14 @@ mod tests {
     }
 
     #[test]
-    fn reply_weight_is_modest_step_toward_research() {
-        assert!((REPLY_WEIGHT - 3.0).abs() < 1e-9);
-        // likes=10, replies=10 → replies contribute 30; likes at 0.7 → 7; total 37.
+    fn reply_weight_matches_research() {
+        assert!((REPLY_WEIGHT - 5.0).abs() < 1e-9);
+        // likes=10, replies=10 → replies contribute 50; likes at 0.7 → 7; total 57.
         let m = Metrics { likes: 10, reposts: 0, replies: 10, bookmarks: 0, views: 1_000 };
-        assert!((weighted_engagement(&m) - 37.0).abs() < 1e-9);
-        let old_style = m.likes as f64 + 1.5 * m.replies as f64;
-        assert!(weighted_engagement(&m) > old_style + 10.0);
+        assert!((weighted_engagement(&m) - 57.0).abs() < 1e-9);
+        // Prior halfway step used reply 3.0 → likes 7 + replies 30 = 37.
+        let halfway = LIKE_WEIGHT * m.likes as f64 + 3.0 * m.replies as f64;
+        assert!(weighted_engagement(&m) > halfway + 15.0);
     }
 
     #[test]
@@ -543,9 +543,9 @@ mod tests {
         let like_heavy = Metrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: 4_000 };
         let reply_eng = weighted_engagement(&reply_heavy);
         let like_eng = weighted_engagement(&like_heavy);
-        // At like 0.7 + reply 3.0 + bookmark 3.5:
-        // reply_heavy = 7 + 4 + 60 + 14 = 85; like_heavy = 28 + 4 + 12 + 14 = 58.
-        assert!(reply_eng > like_eng + 20.0, "reply={reply_eng} like={like_eng}");
+        // At like 0.7 + reply 5.0 + bookmark 3.5:
+        // reply_heavy = 7 + 4 + 100 + 14 = 125; like_heavy = 28 + 4 + 20 + 14 = 66.
+        assert!(reply_eng > like_eng + 40.0, "reply={reply_eng} like={like_eng}");
         // Old 1.0 like / 1.5 reply / 2.5 bookmark: reply=10+4+30+10=54 vs like=40+4+6+10=60 (like wins).
         let old_reply = reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
@@ -601,11 +601,11 @@ mod tests {
         let like_eng = weighted_engagement(&like_only);
         let save_eng = weighted_engagement(&save_lean);
         let reply_eng = weighted_engagement(&reply_lean);
-        // like_only = 70; save_lean = 14 + 70 = 84; reply_lean = 14 + 60 = 74.
+        // like_only = 70; save_lean = 14 + 70 = 84; reply_lean = 14 + 100 = 114.
         assert!((like_eng - 70.0).abs() < 1e-9);
         assert!(save_eng > like_eng, "save={save_eng} like={like_eng}");
         assert!(reply_eng > like_eng, "reply={reply_eng} like={like_eng}");
-        // Old 1.0 likes: like_only=100 beat save=20+70=90 and reply=20+60=80.
+        // Old 1.0 likes at halfway reply 3.0: like_only=100 beat save=20+70=90 and reply=20+60=80.
         assert!(100.0 > 20.0 + 3.5 * 20.0);
         assert!(100.0 > 20.0 + 3.0 * 20.0);
     }
