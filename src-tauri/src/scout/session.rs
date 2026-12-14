@@ -632,6 +632,149 @@ fn is_endless(target: &str) -> bool {
     target == X_HOME_URL || target == X_FOLLOWING_URL
 }
 
+async fn eval_feed_read(d: &crate::browser::service::BrowserGuard<'_>, js: &str) -> Result<FeedRead, String> {
+    let v = d.eval_json(js).await.map_err(|e| e.to_string())?;
+    serde_json::from_value::<FeedRead>(v).map_err(|e| format!("unexpected page data: {e}"))
+}
+
+/// Stock extract, then on empty+DOM-signal: persisted / local resilient / Browser Navigation model.
+/// Soft-fails calmly; never ends the session by itself. Updates `session_js` when a reusable extract works.
+async fn read_feed_with_adapt(
+    env: &ScoutEnv<'_>,
+    session_id: &str,
+    session_js: &mut Option<String>,
+    model_adapts: &mut u32,
+) -> Result<FeedRead, String> {
+    use super::adapt::{
+        ask_model, load_persisted_js, local_extract_js, persist_extract_js, probe_dom_js, should_adapt, AdaptPlan, DomSignal,
+    };
+
+    let primary = session_js.clone().unwrap_or_else(selectors::extract_feed_js);
+    let read = {
+        let d = env.browser.lock().await;
+        if !d.is_running() {
+            return Err("the browser window is not open".into());
+        }
+        eval_feed_read(&d, &primary).await?
+    };
+
+    if !should_adapt(&read) {
+        return Ok(read);
+    }
+
+    // Probe without ending the session if it fails.
+    let signal = {
+        let d = env.browser.lock().await;
+        if !d.is_running() {
+            return Ok(read);
+        }
+        match d.eval_json(&probe_dom_js()).await {
+            Ok(v) => serde_json::from_value::<DomSignal>(v).unwrap_or_default(),
+            Err(e) => {
+                log::info!("scout {session_id}: adapt probe failed ({e}); continuing");
+                return Ok(read);
+            }
+        }
+    };
+    if !signal.looks_broken() {
+        return Ok(read);
+    }
+    log::info!(
+        "scout {session_id}: empty extract with {} status permalinks (articles={}, tweet_testids={}); adapting",
+        signal.status_permalinks,
+        signal.articles,
+        signal.tweet_testids
+    );
+
+    // 1) Session override already empty → try persisted JS from a prior session (skip if same as primary).
+    if session_js.is_none() {
+        let persisted = {
+            let db = env.db.lock().unwrap();
+            load_persisted_js(&db)
+        };
+        if let Some(js) = persisted {
+            let d = env.browser.lock().await;
+            if d.is_running() {
+                if let Ok(adapted) = eval_feed_read(&d, &js).await {
+                    if !adapted.posts.is_empty() {
+                        log::info!("scout {session_id}: recovered feed via persisted adaptive extract");
+                        *session_js = Some(js);
+                        return Ok(adapted);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Local resilient extract (no model required).
+    {
+        let local = local_extract_js();
+        let d = env.browser.lock().await;
+        if d.is_running() {
+            if let Ok(adapted) = eval_feed_read(&d, &local).await {
+                if !adapted.posts.is_empty() {
+                    log::info!("scout {session_id}: recovered feed via local adaptive extract");
+                    if let Ok(()) = {
+                        let db = env.db.lock().unwrap();
+                        persist_extract_js(&db, &local)
+                    } {
+                        // kept across sessions
+                    }
+                    *session_js = Some(local);
+                    return Ok(adapted);
+                }
+            }
+        }
+    }
+
+    // 3) Browser Navigation model (in-app picker): reusable JS or one-shot cards.
+    if *model_adapts > 0 && env.completion.is_configured(crate::completion::TaskSlot::BrowserNavigation) {
+        *model_adapts -= 1;
+        let plan = env.cancellable(ask_model(&*env.completion, &signal)).await.flatten();
+        match plan {
+            Some(AdaptPlan::ExtractJs(js)) => {
+                let d = env.browser.lock().await;
+                if d.is_running() {
+                    match eval_feed_read(&d, &js).await {
+                        Ok(adapted) if !adapted.posts.is_empty() => {
+                            log::info!("scout {session_id}: recovered feed via model extract_js");
+                            let _ = {
+                                let db = env.db.lock().unwrap();
+                                persist_extract_js(&db, &js)
+                            };
+                            *session_js = Some(js);
+                            return Ok(adapted);
+                        }
+                        Ok(_) => log::info!("scout {session_id}: model extract_js still empty; continuing"),
+                        Err(e) => log::info!("scout {session_id}: model extract_js failed ({e}); continuing"),
+                    }
+                }
+            }
+            Some(AdaptPlan::Cards(cards)) => {
+                log::info!("scout {session_id}: recovered {} posts via model cards (one-shot)", cards.posts.len());
+                // Seed session/local store with the resilient extract so the next scroll does not re-ask.
+                if session_js.is_none() {
+                    let local = local_extract_js();
+                    let _ = {
+                        let db = env.db.lock().unwrap();
+                        persist_extract_js(&db, &local)
+                    };
+                    *session_js = Some(local);
+                }
+                return Ok(cards);
+            }
+            Some(AdaptPlan::GiveUp(reason)) => {
+                log::info!("scout {session_id}: model gave up adapting ({reason}); continuing");
+            }
+            None => {
+                log::info!("scout {session_id}: model adapt unavailable; continuing");
+            }
+        }
+    }
+
+    Ok(read)
+}
+
 pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionParams) -> SessionSummary {
     let started = Instant::now();
     let max_duration = Duration::from_secs(params.max_duration_sec.max(0) as u64);
@@ -645,6 +788,9 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let mut fresh_evaluated = 0i64;
     let mut last_scroll_ok = true;
     let mut model_recoveries = super::recover::MAX_MODEL_RECOVERIES;
+    let mut model_adapts = super::adapt::MAX_MODEL_ADAPTS;
+    // Set after a successful adaptive extract so later scrolls reuse it (also written to app_settings).
+    let mut session_adapt_js: Option<String> = None;
     let mut new_this_cycle = 0usize;
     let mut idle_cycles = 0u32;
     let mut max_age_secs = DEFAULT_MAX_AGE_SECS;
@@ -782,17 +928,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         }
 
         let Some(read) = env
-            .cancellable(async {
-                let d = env.browser.lock().await;
-                if !d.is_running() {
-                    Err("the browser window is not open".into())
-                } else {
-                    match d.eval_json(&selectors::extract_feed_js()).await {
-                        Ok(v) => serde_json::from_value::<FeedRead>(v).map_err(|e| format!("unexpected page data: {e}")),
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-            })
+            .cancellable(read_feed_with_adapt(env, session_id, &mut session_adapt_js, &mut model_adapts))
             .await
         else {
             continue 'main;
@@ -1291,6 +1427,87 @@ mod tests {
         assert_eq!(n, 8);
         let events = f.sink.0.lock().unwrap();
         assert!(events.iter().any(|(e, _)| e == "scout:progress") && events.last().unwrap().0 == "scout:finished");
+    }
+
+    /// Stock extract empty + status permalinks → local adaptive extract recovers without ending the session.
+    #[tokio::test]
+    async fn empty_stock_extract_self_heals_via_local_adaptive_js() {
+        let stock_empty = json!({ "state": "ok", "me": "me", "url": "https://x.com/home", "posts": [], "empty": false });
+        let probe = json!({
+            "articles": 19, "tweet_testids": 0, "status_permalinks": 5,
+            "samples": [{ "href": "/a/status/1", "text": "hi" }]
+        });
+        let healed = feed(5, 0);
+        let mock = MockDriver::new().with_eval_fn(move |js| {
+            if super::super::adapt::is_probe_js(js) {
+                return probe.clone();
+            }
+            if super::super::adapt::is_local_adapt_js(js) || js.contains("scout.adaptive") {
+                return healed.clone();
+            }
+            // Stock extract_feed_js and unrelated page scripts.
+            if js.contains("posts.push") {
+                return stock_empty.clone();
+            }
+            json!(null)
+        });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(4, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert!(s.scanned >= 4, "adaptive extract should surface posts: {s:?}");
+        assert_ne!(s.reason, "browser_error");
+        let persisted = crate::storage::repo::get_setting(&f.db.lock().unwrap(), super::super::adapt::SETTING_EXTRACT_JS)
+            .unwrap()
+            .expect("local adapt JS persisted for later sessions");
+        assert!(super::super::adapt::is_local_adapt_js(&persisted));
+    }
+
+    /// Model cards path recovers one viewport and does not burn the session when stock is empty.
+    #[tokio::test]
+    async fn empty_stock_extract_uses_model_cards_when_local_also_empty() {
+        let stock_empty = json!({ "state": "ok", "me": "me", "url": "https://x.com/home", "posts": [], "empty": false });
+        let probe = json!({
+            "articles": 12, "tweet_testids": 0, "status_permalinks": 4,
+            "samples": [{ "href": "/b/status/2", "text": "yo" }]
+        });
+        let local_empty = json!({ "state": "ok", "me": "me", "posts": [], "empty": false });
+        let mock = MockDriver::new().with_eval_fn(move |js| {
+            if super::super::adapt::is_probe_js(js) {
+                return probe.clone();
+            }
+            if super::super::adapt::is_local_adapt_js(js) {
+                return local_empty.clone();
+            }
+            if js.contains("posts.push") {
+                return stock_empty.clone();
+            }
+            json!(null)
+        });
+        let now = crate::util::now_rfc3339();
+        let cards = format!(
+            r#"{{"action":"cards","posts":[
+            {{"id":"2001","handle":"n","author":"N","text":"adapted one?","lang":"en","promoted":false,"time":"{now}","metrics_label":"1 replies, 1 reposts, 10 likes, 1 bookmarks, 100 views"}},
+            {{"id":"2002","handle":"n","author":"N","text":"adapted two?","lang":"en","promoted":false,"time":"{now}","metrics_label":"1 replies, 1 reposts, 10 likes, 1 bookmarks, 100 views"}},
+            {{"id":"2003","handle":"n","author":"N","text":"adapted three?","lang":"en","promoted":false,"time":"{now}","metrics_label":"1 replies, 1 reposts, 10 likes, 1 bookmarks, 100 views"}}
+        ]}}"#
+        );
+        // ScriptedProvider: first complete() gets the first vec entry (rev-collected then pop).
+        let scores = r#"{"scores":[
+            {"id":"2001","score":90,"angle":"a","reasoning":"r"},
+            {"id":"2002","score":90,"angle":"a","reasoning":"r"},
+            {"id":"2003","score":90,"angle":"a","reasoning":"r"}
+        ]}"#;
+        let provider = Arc::new(ScriptedProvider::new(vec![cards.as_str(), scores, scores]));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(3, Some(1));
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, provider.clone()), &sid, &p).await;
+        assert!(provider.call_count() >= 1, "Browser Navigation slot should be asked");
+        assert!(s.scanned >= 1, "model cards should queue: {s:?}");
+        assert_ne!(s.reason, "browser_error");
     }
 
     #[tokio::test]
