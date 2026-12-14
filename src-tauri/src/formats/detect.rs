@@ -74,28 +74,36 @@ pub struct ViralVerdict {
 /// Research / What worked use `5.0 * replies`. Creators detect stepped `1.0 → 3.0` with Scout
 /// outlier/velocity; this finishes the Research match (`3.0 → 5.0`) so conversation outranks
 /// like/repost farms at the Scout/watchlist → viral-library gate without retuning likes,
-/// reposts, or `BOOKMARK_WEIGHT` (or the `min_engagement` / reach floors beyond the reply term).
+/// `REPOST_WEIGHT`, or `BOOKMARK_WEIGHT` (or the `min_engagement` / reach floors beyond the reply term).
 pub const REPLY_WEIGHT: f64 = 5.0;
 
 /// Bookmark / save weight in [`weighted_engagement`].
 ///
 /// Research / What worked use `3.5 * bookmarks`. Creators detect kept `2.0`, which undervalued
 /// save intent at the Scout/watchlist → viral-library gate. This step (`2.0 → 3.5`) matches
-/// Research / Scout velocity saves without retuning likes, reposts, or `REPLY_WEIGHT`.
+/// Research / Scout velocity saves without retuning likes, `REPOST_WEIGHT`, or `REPLY_WEIGHT`.
 pub const BOOKMARK_WEIGHT: f64 = 3.5;
 
 /// Like weight in [`weighted_engagement`].
 ///
 /// Research / What worked / X treat likes as weak (`0.7 * likes` / `~0.708`). Creators detect
 /// kept `1.0`, which overvalued like-farms at the Scout/watchlist → viral-library gate. This
-/// demotion (`1.0 → 0.7`) matches Research without retuning reposts, `REPLY_WEIGHT`, or
+/// demotion (`1.0 → 0.7`) matches Research without retuning `REPOST_WEIGHT`, `REPLY_WEIGHT`, or
 /// `BOOKMARK_WEIGHT` (or the `min_engagement` / reach floors beyond the like term itself).
 pub const LIKE_WEIGHT: f64 = 0.7;
 
-/// Weighted engagement: replies and saves beat likes; reposts still count.
+/// Repost weight in [`weighted_engagement`].
+///
+/// Research / What worked / X treat reposts at `1.0` (same unit as Research `Sample.weighted`).
+/// Creators detect kept `2.0`, which over-weighted repost farms vs conversation and saves. This
+/// demotion (`2.0 → 1.0`) finishes Research coeff parity on detect without retuning likes, replies,
+/// or bookmarks.
+pub const REPOST_WEIGHT: f64 = 1.0;
+
+/// Weighted engagement: replies and saves beat likes; reposts still count at Research parity.
 pub fn weighted_engagement(m: &PostMetrics) -> f64 {
     LIKE_WEIGHT * m.likes as f64
-        + 2.0 * m.reposts as f64
+        + REPOST_WEIGHT * m.reposts as f64
         + REPLY_WEIGHT * m.replies as f64
         + BOOKMARK_WEIGHT * m.bookmarks as f64
 }
@@ -225,8 +233,8 @@ mod tests {
         let like_heavy = PostMetrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: None };
         let reply_eng = weighted_engagement(&reply_heavy);
         let like_eng = weighted_engagement(&like_heavy);
-        // At like 0.7 + reply 5.0 + bookmark 3.5:
-        // reply_heavy = 7 + 4 + 100 + 14 = 125; like_heavy = 28 + 4 + 20 + 14 = 66.
+        // At like 0.7 + repost 1.0 + reply 5.0 + bookmark 3.5:
+        // reply_heavy = 7 + 2 + 100 + 14 = 123; like_heavy = 28 + 2 + 20 + 14 = 64.
         assert!(reply_eng > like_eng + 40.0, "reply={reply_eng} like={like_eng}");
         // Old 1.0 like / 1.0 reply / 2.0 bookmark: reply=10+4+20+8=42 vs like=40+4+4+8=56 (like wins).
         let old_reply = reply_heavy.likes as f64
@@ -290,5 +298,35 @@ mod tests {
         // Old 1.0 likes at halfway reply 3.0: like_only=100 beat save=20+70=90 and reply=20+60=80.
         assert!(100.0 > 20.0 + 3.5 * 20.0);
         assert!(100.0 > 20.0 + 3.0 * 20.0);
+    }
+
+    #[test]
+    fn repost_weight_matches_research() {
+        assert!((REPOST_WEIGHT - 1.0).abs() < 1e-9);
+        // likes=10, reposts=10 → likes 7 + reposts 10 = 17 (was 27 at repost 2.0).
+        let m = PostMetrics { likes: 10, reposts: 10, replies: 0, bookmarks: 0, views: None };
+        assert!((weighted_engagement(&m) - 17.0).abs() < 1e-9);
+        let old_style = LIKE_WEIGHT * m.likes as f64 + 2.0 * m.reposts as f64;
+        assert!(old_style - weighted_engagement(&m) > 9.0);
+    }
+
+    #[test]
+    fn reply_heavy_posts_outrank_repost_heavy_more_than_before() {
+        let reply_heavy = PostMetrics { likes: 10, reposts: 2, replies: 20, bookmarks: 4, views: None };
+        let repost_heavy = PostMetrics { likes: 10, reposts: 40, replies: 2, bookmarks: 4, views: None };
+        let reply_eng = weighted_engagement(&reply_heavy);
+        let repost_eng = weighted_engagement(&repost_heavy);
+        // reply = 7+2+100+14 = 123; repost = 7+40+10+14 = 71.
+        assert!(reply_eng > repost_eng + 40.0, "reply={reply_eng} repost={repost_eng}");
+        let old_reply = reply_heavy.likes as f64
+            + 2.0 * reply_heavy.reposts as f64
+            + 1.0 * reply_heavy.replies as f64
+            + 2.0 * reply_heavy.bookmarks as f64;
+        let old_repost = repost_heavy.likes as f64
+            + 2.0 * repost_heavy.reposts as f64
+            + 1.0 * repost_heavy.replies as f64
+            + 2.0 * repost_heavy.bookmarks as f64;
+        assert!(old_repost > old_reply, "fixture assumes old formula preferred repost farms");
+        assert!(reply_eng > repost_eng, "new formula prefers replies over repost farms");
     }
 }
