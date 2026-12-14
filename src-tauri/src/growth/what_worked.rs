@@ -19,7 +19,7 @@ const MIN_GROUP: usize = 2;
 
 /// Same spirit as Research `Sample.weighted`: replies and saves beat likes; reposts still count.
 fn depth_weighted(p: &OwnPost) -> f64 {
-    5.0 * p.replies as f64 + p.reposts as f64 + 2.0 * p.bookmarks as f64 + 0.7 * p.likes as f64
+    5.0 * p.replies as f64 + p.reposts as f64 + 3.5 * p.bookmarks as f64 + 0.7 * p.likes as f64
 }
 
 /// Depth engagement per 1k impressions so reach alone cannot dominate the rank.
@@ -410,9 +410,9 @@ mod tests {
             mature: true,
             score: None,
         };
-        // 5*4 + 2 + 2*3 + 0.7*10 = 20+2+6+7 = 35 per 1k
-        assert!((depth_weighted(&p) - 35.0).abs() < 1e-9);
-        assert!((depth_per_1k(&p).unwrap() - 35.0).abs() < 1e-9);
+        // 5*4 + 2 + 3.5*3 + 0.7*10 = 20+2+10.5+7 = 39.5 per 1k (matches Research Sample.weighted)
+        assert!((depth_weighted(&p) - 39.5).abs() < 1e-9);
+        assert!((depth_per_1k(&p).unwrap() - 39.5).abs() < 1e-9);
         assert!(depth_per_1k(&OwnPost { impressions: Some(0), ..p.clone() }).is_none());
     }
 }
