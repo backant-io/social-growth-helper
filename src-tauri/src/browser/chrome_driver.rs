@@ -168,6 +168,7 @@ impl ChromeCdpDriver {
     async fn find_page_target(session: &CleanCdpSession, start_url: &str) -> Result<String, BrowserError> {
         let host = start_url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or("");
         let deadline = tokio::time::Instant::now() + TARGET_WAIT;
+        let mut created = false;
         loop {
             let r = session.send("Target.getTargets", json!({}), None).await?;
             let pages: Vec<&Value> = r["targetInfos"]
@@ -183,10 +184,113 @@ impl ChromeCdpDriver {
                     return Ok(id.to_string());
                 }
             }
+            // Stuck managed Chrome can answer CDP with zero page targets (e.g. empty login window).
+            // Open a fresh page instead of failing attach and forcing the user to quit by hand.
+            if pages.is_empty() && !created {
+                created = true;
+                match session
+                    .send("Target.createTarget", json!({ "url": start_url }), None)
+                    .await
+                {
+                    Ok(created_target) => {
+                        if let Some(id) = created_target["targetId"].as_str() {
+                            log::info!("Chrome had no page targets; created {id} at {start_url}");
+                            return Ok(id.to_string());
+                        }
+                    }
+                    Err(e) => log::warn!("Target.createTarget after empty target list failed: {e}"),
+                }
+            }
             if tokio::time::Instant::now() >= deadline {
                 return Err(BrowserError::NoPageTarget);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Connects to an already-running Chrome on `port` and builds a [`Live`] session.
+    async fn connect_live(cfg: &ChromeLaunchConfig, port: u16) -> Result<Live, BrowserError> {
+        let version = super::http::get_json(port, "/json/version", Duration::from_secs(2)).await?;
+        let ws = version["webSocketDebuggerUrl"]
+            .as_str()
+            .ok_or_else(|| BrowserError::Other("Chrome debugging endpoint had no webSocketDebuggerUrl".into()))?;
+        let session = Arc::new(CleanCdpSession::connect(ws).await?);
+        let target_id = Self::find_page_target(&session, &cfg.start_url).await?;
+        let attached = session
+            .send("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None)
+            .await?;
+        let page_session = attached["sessionId"]
+            .as_str()
+            .ok_or_else(|| BrowserError::Other("attachToTarget returned no sessionId".into()))?
+            .to_string();
+        let mut ua_override = None;
+        if cfg.invisible {
+            let v = session.send("Browser.getVersion", json!({}), None).await?;
+            ua_override = v["userAgent"].as_str().and_then(headless_user_agent_override);
+            if let Some(over) = &ua_override {
+                session.send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session)).await?;
+            }
+        }
+        // Always navigate on attach/reuse so a stuck login (or blank) page is replaced with start_url.
+        let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
+        if let Some(err) = nav["errorText"].as_str() {
+            return Err(BrowserError::Other(format!("navigation failed: {err}")));
+        }
+        Ok(Live {
+            session,
+            target_id,
+            page_session,
+            profile_dir: cfg.profile_dir.clone(),
+            ua_override,
+        })
+    }
+
+    /// Attaches to a Chrome that already holds this profile (CDP reuse). Returns `Ok(true)` when attached.
+    async fn try_attach_existing(&mut self, cfg: &ChromeLaunchConfig) -> Result<bool, BrowserError> {
+        let Some(found) = launcher::discover_attachable_chrome(&cfg.profile_dir).await else {
+            return Ok(false);
+        };
+        log::info!(
+            "reusing Chrome already on profile {} (pid={}, port={})",
+            cfg.profile_dir.display(),
+            found.pid,
+            found.port
+        );
+        match Self::connect_live(cfg, found.port).await {
+            Ok(live) => {
+                let pid = if found.pid > 0 {
+                    found.pid
+                } else {
+                    launcher::find_processes_for_profile(&cfg.profile_dir)
+                        .into_iter()
+                        .next()
+                        .map(|(p, _)| p)
+                        .unwrap_or(0)
+                };
+                if pid > 0 {
+                    let _ = launcher::write_record(&StaleRecord {
+                        pid,
+                        port: found.port,
+                        profile_dir: cfg.profile_dir.display().to_string(),
+                    });
+                    if let Some(child) = launcher::adopt_running_chrome(pid) {
+                        *self.child.lock().unwrap() = Some(child);
+                    } else {
+                        *self.child.lock().unwrap() = None;
+                    }
+                } else {
+                    *self.child.lock().unwrap() = None;
+                }
+                self.live = Some(live);
+                Ok(true)
+            }
+            Err(e) => {
+                log::warn!(
+                    "attach to existing Chrome on port {} failed ({e}); will spawn if possible",
+                    found.port
+                );
+                Ok(false)
+            }
         }
     }
 }
@@ -208,10 +312,44 @@ impl BrowserDriver for ChromeCdpDriver {
             return Err(BrowserError::AlreadyRunning);
         }
         self.live = None;
+        *self.child.lock().unwrap() = None;
+
+        // Another Chrome already on this profile → attach to its CDP instead of spawning a doomed second process.
+        // Soft-recovers stuck windows with zero page targets via Target.createTarget + navigate.
+        if self.try_attach_existing(&cfg).await? {
+            return Ok(());
+        }
+
+        // Dead leftovers / no-CDP holders first. If a CDP-alive Chrome still blocked attach (empty
+        // targets that refused createTarget), force-reclaim so spawn is not exit-0 forever.
         launcher::reclaim_stale_chrome(&cfg.profile_dir).await;
+        launcher::reclaim_unattachable_chrome(&cfg.profile_dir).await;
+        if launcher::discover_attachable_chrome(&cfg.profile_dir).await.is_some() {
+            log::warn!(
+                "Chrome on {} still answers CDP but attach failed; force-reclaiming for a clean spawn",
+                cfg.profile_dir.display()
+            );
+            launcher::force_reclaim_profile_owners(&cfg.profile_dir).await;
+        }
+        let cleared = launcher::clear_stale_profile_locks(&cfg.profile_dir);
+        if cleared > 0 {
+            log::info!(
+                "cleared {cleared} stale Chrome profile lock(s) under {}",
+                cfg.profile_dir.display()
+            );
+        }
 
         let port = launcher::allocate_loopback_port()?;
-        let child = launcher::spawn_clean_chrome(&cfg, port)?;
+        let child = match launcher::spawn_clean_chrome(&cfg, port) {
+            Ok(c) => c,
+            Err(e) => {
+                // Launch Services timeout / spawn failure while another Chrome grabbed the profile.
+                if self.try_attach_existing(&cfg).await? {
+                    return Ok(());
+                }
+                return Err(e);
+            }
+        };
         launcher::write_record(&StaleRecord {
             pid: child.id(),
             port,
@@ -220,30 +358,8 @@ impl BrowserDriver for ChromeCdpDriver {
         *self.child.lock().unwrap() = Some(child);
 
         let result: Result<Live, BrowserError> = async {
-            let version = self.wait_for_endpoint(port).await?;
-            let ws = version["webSocketDebuggerUrl"].as_str().expect("checked in wait_for_endpoint");
-            let session = Arc::new(CleanCdpSession::connect(ws).await?);
-            let target_id = Self::find_page_target(&session, &cfg.start_url).await?;
-            let attached = session
-                .send("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None)
-                .await?;
-            let page_session = attached["sessionId"]
-                .as_str()
-                .ok_or_else(|| BrowserError::Other("attachToTarget returned no sessionId".into()))?
-                .to_string();
-            let mut ua_override = None;
-            if cfg.invisible {
-                let v = session.send("Browser.getVersion", json!({}), None).await?;
-                ua_override = v["userAgent"].as_str().and_then(headless_user_agent_override);
-                if let Some(over) = &ua_override {
-                    session.send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session)).await?;
-                }
-                let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
-                if let Some(err) = nav["errorText"].as_str() {
-                    return Err(BrowserError::Other(format!("navigation failed: {err}")));
-                }
-            }
-            Ok(Live { session, target_id, page_session, profile_dir: cfg.profile_dir.clone(), ua_override })
+            let _version = self.wait_for_endpoint(port).await?;
+            Self::connect_live(&cfg, port).await
         }
         .await;
 
@@ -253,7 +369,20 @@ impl BrowserDriver for ChromeCdpDriver {
                 Ok(())
             }
             Err(e) => {
-                if let Some(mut c) = self.take_child() {
+                // Profile lock → second Chrome exits 0 immediately; attach to the process that kept the profile.
+                let early = matches!(
+                    &e,
+                    BrowserError::ChromeExitedEarly(_) | BrowserError::Timeout(_) | BrowserError::NoPageTarget
+                );
+                if early {
+                    if let Some(mut c) = self.take_child() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    if self.try_attach_existing(&cfg).await.unwrap_or(false) {
+                        return Ok(());
+                    }
+                } else if let Some(mut c) = self.take_child() {
                     let _ = c.kill();
                     let _ = c.wait();
                 }

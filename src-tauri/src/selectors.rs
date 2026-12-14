@@ -216,6 +216,23 @@ const avatarUrl = (a) => {{
   const u = q ? (q.currentSrc || q.src || '') : '';
   return /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(u) ? u.replace(/_(normal|mini|bigger)\./, '_bigger.') : null;
 }};
+// Prefer the engagement group (digits + reply/like/repost/bookmark/view). Skip media chrome like "Video".
+const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
+const metricsLabel = (root) => {{
+  const groups = [...root.querySelectorAll({metrics}[0])];
+  const hit = groups.find(g => {{
+    const label = (g.getAttribute('aria-label') || '').trim();
+    return label && /\d/.test(label) && ENGAGE_KIND.test(label);
+  }});
+  if (hit) return hit.getAttribute('aria-label');
+  // Fall back to first group that is not bare media chrome.
+  const skip = /^(video|gif|photo|image|media|play|pause|audio)$/i;
+  const other = groups.find(g => {{
+    const label = (g.getAttribute('aria-label') || '').trim();
+    return label && !skip.test(label);
+  }});
+  return other ? other.getAttribute('aria-label') : null;
+}};
 const posts = [];
 let prev = null;
 for (const {{ a, s }} of feedCards()) {{
@@ -269,7 +286,7 @@ for (const {{ a, s }} of feedCards()) {{
     reply_restricted: !!$all({restricted}, a),
     has_media: !!$all({media_sel}, a),
     time: cardTime(a, s.link),
-    metrics_label: ($all({metrics}, a) || {{ getAttribute: () => null }}).getAttribute('aria-label'),
+    metrics_label: metricsLabel(a),
     quoted,
     parent,
     replying_to: replying,
@@ -715,6 +732,23 @@ mod tests {
         assert!(!js.contains("a[href*=\"/status/\"] time\")?.closest"), "status id must not require a nested <time>");
         assert!(sel::TWEET.fallbacks.contains(&"article"), "plain article is a tweet-card fallback");
         assert!(js.contains("\"article\""), "TW list embeds the plain article fallback");
+    }
+
+    #[test]
+    fn metrics_label_prefers_engagement_group_over_video() {
+        let js = extract_feed_js();
+        assert!(js.contains("metricsLabel"), "feed extract must pick metrics via metricsLabel");
+        assert!(js.contains("ENGAGE_KIND"), "engagement language matcher missing");
+        assert!(
+            js.contains("video|gif|photo|image|media") || js.contains("^(video|gif|photo|image|media"),
+            "must skip bare media chrome labels like Video"
+        );
+        // Must not take the first role=group blindly (Video often precedes real metrics).
+        assert!(
+            !js.contains("metrics_label: ($all(") && !js.contains("metrics_label:($all("),
+            "must not use $all(METRICS_GROUP) first-match for metrics_label"
+        );
+        assert!(js.contains("metrics_label: metricsLabel(a)"), "posts must use metricsLabel(a)");
     }
 
     #[test]
