@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { btnGhost, btnPrimary, input, muted } from "../../components/ui";
+import { growthApi, type WhatWorked } from "../../lib/growth";
 import { researchApi, type Learned, type LearnedFrom, type MetaStat, type ResearchApi, type ResearchRun, type TemplateStat } from "../../lib/researchApi";
+import type { Generated } from "../../lib/types";
+import { WhatWorkedBody, whatWorkedHasContent, type WhatWorkedActions } from "./WhatWorkedView";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const row = "border-t border-zinc-200 py-3 dark:border-zinc-800";
@@ -69,7 +72,7 @@ function StatRow({ name, signal, action, busy, onAction }: { name: string; signa
   );
 }
 
-/** What landed for the user: own-post patterns, reply-structure hit rates and template win rates, with Retire. */
+/** What landed: folded What worked (own posts) + reply/template stats + earlier runs. */
 export function WhatLanded({
   learned,
   currentRunId,
@@ -77,31 +80,55 @@ export function WhatLanded({
   onRetireMeta,
   onRetireTemplate,
   now,
+  whatWorked,
+  whatWorkedError,
+  whatWorkedLoading,
+  worked,
 }: {
-  learned: Learned;
+  learned: Learned | null;
   currentRunId?: string;
   busy: string | null;
   onRetireMeta: (id: string, retired: boolean) => void;
   onRetireTemplate: (id: string, retired: boolean) => void;
   now?: number;
+  whatWorked?: WhatWorked | null;
+  whatWorkedError?: string | null;
+  whatWorkedLoading?: boolean;
+  worked?: WhatWorkedActions;
 }) {
-  const metas = learned.metas.filter((m) => !m.retired);
-  const templates = learned.templates.filter((t) => !t.retired);
-  const retiredMetas = learned.metas.filter((m) => m.retired);
-  const retiredTemplates = learned.templates.filter((t) => t.retired);
+  const metas = learned?.metas.filter((m) => !m.retired) ?? [];
+  const templates = learned?.templates.filter((t) => !t.retired) ?? [];
+  const retiredMetas = learned?.metas.filter((m) => m.retired) ?? [];
+  const retiredTemplates = learned?.templates.filter((t) => t.retired) ?? [];
   const retiredCount = retiredMetas.length + retiredTemplates.length;
-  const earlier = learned.runs.filter((r) => r.id !== currentRunId);
-  if (learned.patterns.length === 0 && metas.length === 0 && templates.length === 0 && retiredCount === 0 && earlier.length === 0) return null;
+  const earlier = learned?.runs.filter((r) => r.id !== currentRunId) ?? [];
+  const ownPatterns = whatWorked && whatWorkedHasContent(whatWorked);
+  const showLearnedPatterns = !ownPatterns && (learned?.patterns.length ?? 0) > 0;
+  const hasWorkedSlot = worked != null;
+  const hasLearnedBits = showLearnedPatterns || metas.length > 0 || templates.length > 0 || retiredCount > 0 || earlier.length > 0;
+  if (!hasWorkedSlot && !hasLearnedBits && !whatWorkedLoading) return null;
+
+  const ownPosts = learned?.own_posts ?? whatWorked?.mature_posts ?? 0;
+  const early = learned?.early ?? whatWorked?.early ?? true;
+
   return (
     <section aria-label="What landed" className="space-y-4" data-testid="research-landed">
       <div>
         <h3 className={heading}>What landed</h3>
         <p className={`text-xs ${muted}`}>
-          {learned.own_posts > 0 ? `${learned.early ? "Early read from" : "From"} ${learned.own_posts} of your posts with 24h stats. ` : ""}
+          {ownPosts > 0 ? `${early ? "Early read from" : "From"} ${ownPosts} of your posts with 24h stats. ` : ""}
           Research weighs this on its next run.
         </p>
       </div>
-      {learned.patterns.length > 0 && (
+      {hasWorkedSlot && (
+        <WhatWorkedBody
+          data={whatWorked ?? null}
+          error={whatWorkedError ?? null}
+          loading={whatWorkedLoading ?? false}
+          {...worked}
+        />
+      )}
+      {showLearnedPatterns && learned && (
         <ul className="space-y-1 text-sm">
           {learned.patterns.map((p) => (
             <li key={p}>{p}</li>
@@ -238,7 +265,23 @@ export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRu
 }
 
 /** Growth hacking > Research. Opening it reads the last stored run only; `Run research` calls the model once. */
-export function ResearchView({ locked, onGoToSettings, api: given }: { locked: boolean; onGoToSettings?: () => void; api?: ResearchApi }) {
+export function ResearchView({
+  locked,
+  onGoToSettings,
+  api: given,
+  onVariation,
+  onTemplate,
+  onCompose,
+  onOpenAnalytics,
+}: {
+  locked: boolean;
+  onGoToSettings?: () => void;
+  api?: ResearchApi;
+  onVariation: (g: Generated, label: string) => void;
+  onTemplate: (formatId: string) => void;
+  onCompose: () => void;
+  onOpenAnalytics?: () => void;
+}) {
   const api = useMemo(() => given ?? researchApi(), [given]);
   const [run, setRun] = useState<ResearchRun | null>(null);
   const [topic, setTopic] = useState("");
@@ -247,6 +290,9 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
   const [learned, setLearned] = useState<Learned | null>(null);
   const [retiring, setRetiring] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [whatWorked, setWhatWorked] = useState<WhatWorked | null>(null);
+  const [whatWorkedError, setWhatWorkedError] = useState<string | null>(null);
+  const [whatWorkedLoading, setWhatWorkedLoading] = useState(true);
 
   useEffect(() => {
     let alive = true;
@@ -262,6 +308,18 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
       .learned()
       .then((l) => alive && setLearned(l))
       .catch(() => undefined);
+    growthApi()
+      .whatWorked()
+      .then((w) => {
+        if (!alive) return;
+        setWhatWorked(w);
+        setWhatWorkedLoading(false);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setWhatWorkedError(message(e));
+        setWhatWorkedLoading(false);
+      });
     return () => {
       alive = false;
     };
@@ -338,15 +396,17 @@ export function ResearchView({ locked, onGoToSettings, api: given }: { locked: b
       ) : (
         !error && <p className={`text-sm ${muted}`}>Compares posts Scout already captured in your niches. Nothing is read from X when you run it.</p>
       )}
-      {learned && (
-        <WhatLanded
-          learned={learned}
-          currentRunId={run?.id}
-          busy={retiring}
-          onRetireMeta={(id, r) => void retire("meta", id, r)}
-          onRetireTemplate={(id, r) => void retire("template", id, r)}
-        />
-      )}
+      <WhatLanded
+        learned={learned}
+        currentRunId={run?.id}
+        busy={retiring}
+        onRetireMeta={(id, r) => void retire("meta", id, r)}
+        onRetireTemplate={(id, r) => void retire("template", id, r)}
+        whatWorked={whatWorked}
+        whatWorkedError={whatWorkedError}
+        whatWorkedLoading={whatWorkedLoading}
+        worked={{ locked, onVariation, onTemplate, onCompose, onOpenAnalytics }}
+      />
     </div>
   );
 }

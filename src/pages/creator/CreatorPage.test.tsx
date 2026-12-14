@@ -5,7 +5,7 @@ import type { FirstHourPost } from "../../lib/growth";
 import type { BestTimeSuggestion, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { BestTimeBody } from "./BestTimePanel";
 import { templateStat, untouched } from "./ComposeView";
-import { CreatorPage, GROWTH_VIEWS, liveStripPost } from "./CreatorPage";
+import { CreatorPage, GROWTH_VIEWS, liveStripPost, storedGrowthView } from "./CreatorPage";
 import { DraftRow, outcomeLine } from "./DraftRow";
 import { QueuePanel } from "./QueuePanel";
 import { SavedDraftsPanel } from "./SavedDraftsPanel";
@@ -36,7 +36,29 @@ describe("Creator shell", () => {
     const html = renderToStaticMarkup(<CreatorPage locked={false} />);
     expect(html).toContain(">Compose<");
     expect(html).toContain(">Growth hacking<");
-    expect(GROWTH_VIEWS.map((v) => v.label)).toEqual(["First hour", "Viral posts", "Library", "Research", "Profiles", "What worked", "DMs"]);
+    expect(GROWTH_VIEWS.map((v) => v.label)).toEqual(["First hour", "Viral posts", "Library", "Research", "Profiles", "DMs"]);
+    expect(GROWTH_VIEWS.map((v) => v.id)).not.toContain("what-worked");
+  });
+
+  it("opens Research when a prior build had stored the removed What worked tab", () => {
+    const store = new Map<string, string>([["creator.growthView", "what-worked"]]);
+    const stub = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+      key: (_i: number) => null as string | null,
+      length: 0,
+    } satisfies Storage;
+    const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: stub });
+    expect(storedGrowthView()).toBe("research");
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else Reflect.deleteProperty(globalThis, "localStorage");
   });
 
   it("shows the live strip only for a hot post with replies waiting", () => {

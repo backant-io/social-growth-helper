@@ -12,10 +12,9 @@ import { ProfilesView } from "./ProfilesView";
 import { ResearchView } from "./ResearchView";
 import { LibraryView } from "./LibraryView";
 import { ViralPostsView } from "./ViralPostsView";
-import { WhatWorkedView } from "./WhatWorkedView";
 
 export type CreatorTab = "compose" | "growth";
-export type GrowthView = "first-hour" | "viral" | "library" | "research" | "profiles" | "what-worked" | "dms";
+export type GrowthView = "first-hour" | "viral" | "library" | "research" | "profiles" | "dms";
 
 export const GROWTH_VIEWS: Array<{ id: GrowthView; label: string }> = [
   { id: "first-hour", label: "First hour" },
@@ -23,7 +22,6 @@ export const GROWTH_VIEWS: Array<{ id: GrowthView; label: string }> = [
   { id: "library", label: "Library" },
   { id: "research", label: "Research" },
   { id: "profiles", label: "Profiles" },
-  { id: "what-worked", label: "What worked" },
   { id: "dms", label: "DMs" },
 ];
 
@@ -38,6 +36,17 @@ function stored<T extends string>(key: string, allowed: readonly T[], fallback: 
   } catch {
     return fallback;
   }
+}
+
+/** Prefer Research when a prior build had stored the removed What worked tab. */
+export function storedGrowthView(): GrowthView {
+  try {
+    const v = localStorage.getItem(VIEW_KEY);
+    if (v === "what-worked") return "research";
+  } catch {
+    /* storage is a convenience */
+  }
+  return stored(VIEW_KEY, GROWTH_VIEWS.map((x) => x.id), "first-hour");
 }
 
 function remember(key: string, v: string) {
@@ -77,7 +86,7 @@ function GrowthSwitch({ value, onChange, waiting }: { value: GrowthView; onChang
 export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locked: boolean; onGoToSettings?: () => void; onOpenAnalytics?: () => void }) {
   const capi = creatorApi();
   const [tab, setTabState] = useState<CreatorTab>(() => stored(TAB_KEY, ["compose", "growth"] as const, "compose"));
-  const [view, setViewState] = useState<GrowthView>(() => stored(VIEW_KEY, GROWTH_VIEWS.map((v) => v.id), "first-hour"));
+  const [view, setViewState] = useState<GrowthView>(() => storedGrowthView());
   const [request, setRequest] = useState<ComposeRequest | null>(null);
   const [pending, setPending] = useState(0);
   const [hot, setHot] = useState<FirstHourPost | null>(null);
@@ -221,11 +230,10 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
               {view === "first-hour" && <FirstHourView onGoToSettings={onGoToSettings} />}
               {view === "viral" && <ViralPostsView locked={locked} refreshKey={viralKey} onVariation={toCompose} onCreateTemplates={createTemplates} onPendingChange={onPendingChange} />}
               {view === "library" && <LibraryView locked={locked} onGoToSettings={onGoToSettings} onRewrite={toCompose} />}
-              {view === "research" && <ResearchView locked={locked} onGoToSettings={onGoToSettings} />}
-              {view === "profiles" && <ProfilesView locked={locked} onVariation={toCompose} onGoToSettings={onGoToSettings} />}
-              {view === "what-worked" && (
-                <WhatWorkedView
+              {view === "research" && (
+                <ResearchView
                   locked={locked}
+                  onGoToSettings={onGoToSettings}
                   onVariation={toCompose}
                   onTemplate={(formatId) => {
                     setRequest({ kind: "template", formatId });
@@ -235,6 +243,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
                   onOpenAnalytics={onOpenAnalytics}
                 />
               )}
+              {view === "profiles" && <ProfilesView locked={locked} onVariation={toCompose} onGoToSettings={onGoToSettings} />}
               {view === "dms" && <AutoDmQueue locked={locked} onGoToSettings={onGoToSettings} />}
             </div>
           )}

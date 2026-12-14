@@ -1,11 +1,70 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { WhatWorked } from "../../lib/growth";
 import { createMockResearch } from "../../lib/researchApi";
 import { ago, metaSignal, ResearchResults, ResearchView, sampleLine, templateSignal, weighedLine, WhatLanded } from "./ResearchView";
 
+const workedActions = {
+  locked: false,
+  onVariation: () => undefined,
+  onTemplate: () => undefined,
+  onCompose: () => undefined,
+};
+
+const sampleWhatWorked = (): WhatWorked => ({
+  total_posts: 9,
+  mature_posts: 7,
+  early: true,
+  patterns: [
+    { text: "Posts with media reached 2.1x your usual.", template_id: null },
+    { text: "Question hooks did worse than statements.", template_id: "fmt-q" },
+  ],
+  worked: [
+    {
+      platform_post_id: "1800",
+      text: "Shipping one small improvement every Friday compounds faster.",
+      posted_at: "2026-12-11T10:00:00Z",
+      url: "https://x.com/you/status/1800",
+      template_id: null,
+      template_name: "Contrarian take",
+      template_from: "bob",
+      has_media: true,
+      answered_first_hour: true,
+      impressions: 5100,
+      likes: 120,
+      replies: 38,
+      reposts: 12,
+      bookmarks: 30,
+      mature: true,
+      score: 2.4,
+    },
+  ],
+  didnt: [
+    {
+      platform_post_id: "1700",
+      text: "Five questions to ask before you build anything.",
+      posted_at: "2026-12-09T10:00:00Z",
+      url: "https://x.com/you/status/1700",
+      template_id: null,
+      template_name: "Question list",
+      template_from: null,
+      has_media: false,
+      answered_first_hour: false,
+      impressions: 410,
+      likes: 3,
+      replies: 1,
+      reposts: 0,
+      bookmarks: 0,
+      mature: true,
+      score: 0.4,
+    },
+  ],
+  latest_capture: "2026-12-11T09:30:00Z",
+});
+
 describe("ResearchView", () => {
   it("starts with one quiet explanation and a single primary action", () => {
-    const html = renderToStaticMarkup(<ResearchView locked={false} api={createMockResearch()} />);
+    const html = renderToStaticMarkup(<ResearchView api={createMockResearch()} {...workedActions} />);
     expect(html).toContain("Run research");
     expect(html).toContain("Nothing is read from X");
     expect(html.match(/type="submit"/g)).toHaveLength(1);
@@ -86,6 +145,34 @@ describe("ResearchView", () => {
     const restored = await api.retireMeta("m2", false);
     expect(restored.metas.find((m) => m.id === "m2")?.retired).toBe(false);
     await expect(api.retireTemplate("gone", true)).rejects.toThrow();
+  });
+
+  it("folds What worked posts into What landed without duplicating learned patterns", async () => {
+    const api = createMockResearch();
+    await api.run("rust");
+    const learned = await api.learned();
+    const html = renderToStaticMarkup(
+      <WhatLanded
+        learned={learned}
+        busy={null}
+        onRetireMeta={() => undefined}
+        onRetireTemplate={() => undefined}
+        whatWorked={sampleWhatWorked()}
+        whatWorkedLoading={false}
+        worked={workedActions}
+      />,
+    );
+    expect(html).toContain('data-testid="what-worked-landed"');
+    expect(html).toContain("What landed");
+    expect(html).toContain("Worked");
+    expect(html).toContain("Didn&#x27;t");
+    expect(html).toContain("Make a template");
+    expect(html).toContain("Write a variation");
+    expect(html).toContain("Try this pattern");
+    expect(html).toContain("Shipping one small improvement every Friday");
+    // One pattern line from What worked, not a second learned duplicate list item.
+    expect(html.match(/Posts with media reached 2\.1x your usual\./g)).toHaveLength(1);
+    expect(html).not.toMatch(/rounded-full|rounded-2xl/);
   });
 
   it("stays out of the way when nothing has been learned yet", () => {

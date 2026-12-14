@@ -15,7 +15,6 @@ describe("Auto DM queue UI", () => {
       "Library",
       "Research",
       "Profiles",
-      "What worked",
       "DMs",
     ]);
   });
