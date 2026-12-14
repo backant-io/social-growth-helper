@@ -1,6 +1,7 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { composeQualityFlags } from "../../lib/composeQuality";
+import { COMPOSE_EMOJI, insertAtCaret } from "../../lib/composeEmoji";
 import { canEdit, canQueue, canSave, hasPlaceholders, mediaChipLabel, parsePaths, postConfirmMediaLine, postLength, similarityNote } from "../../lib/creator";
 import { pickComposeMediaFiles } from "../../lib/pickComposeMedia";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
@@ -62,15 +63,26 @@ export function DraftRow({
 }: Props) {
   const api = creatorApi();
   const online = useOnlineStatus();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(draft.edited_text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<OgcDraft | null>(null);
   const [mediaOpen, setMediaOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [pathInput, setPathInput] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => setText(draft.edited_text), [draft.edited_text]);
+
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setEmojiOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [emojiOpen]);
 
   const editable = canEdit(draft.status);
   const dirty = text !== draft.edited_text;
@@ -157,6 +169,18 @@ export function DraftRow({
     if (d) onChanged(d);
   }
 
+  function insertEmoji(glyph: string) {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? start;
+    const { text: next, caret } = insertAtCaret(text, glyph, start, end);
+    setText(next);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(caret, caret);
+    });
+  }
+
   async function confirmPublish() {
     if (!online || !confirming) return;
     const target = confirming;
@@ -175,6 +199,7 @@ export function DraftRow({
   return (
     <article className="py-4" data-draft-id={draft.id} aria-label="Draft">
       <textarea
+        ref={textareaRef}
         aria-label="Post text"
         className="block w-full resize-none bg-transparent text-[15px] leading-[1.4] outline-none disabled:opacity-70"
         style={{ fieldSizing: "content", minHeight: "3rem" } as CSSProperties}
@@ -230,6 +255,30 @@ export function DraftRow({
         </form>
       )}
 
+      {emojiOpen && editable && (
+        <div
+          id={`draft-emoji-${draft.id}`}
+          role="listbox"
+          aria-label="Emoji"
+          className="mt-2 flex flex-wrap gap-0.5"
+        >
+          {COMPOSE_EMOJI.map((glyph) => (
+            <button
+              key={glyph}
+              type="button"
+              role="option"
+              className={`${iconBtn} text-base leading-none`}
+              disabled={busy}
+              aria-label={`Insert ${glyph}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertEmoji(glyph)}
+            >
+              {glyph}
+            </button>
+          ))}
+        </div>
+      )}
+
       {editable && (
         <div className="mt-1 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1">
@@ -241,6 +290,17 @@ export function DraftRow({
               onClick={() => void chooseMediaFiles()}
             >
               + Media
+            </button>
+            <button
+              type="button"
+              className={`${iconBtn} px-2.5 text-xs font-medium`}
+              disabled={busy}
+              aria-expanded={emojiOpen}
+              aria-controls={`draft-emoji-${draft.id}`}
+              title="Insert emoji at the cursor"
+              onClick={() => setEmojiOpen((v) => !v)}
+            >
+              Emoji
             </button>
             <button
               type="button"
