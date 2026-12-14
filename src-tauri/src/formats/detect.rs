@@ -74,13 +74,20 @@ pub struct ViralVerdict {
 /// Research / What worked use `5.0 * replies`. Creators detect kept `1.0` historically, which
 /// undervalued conversation at the Scout/watchlist → viral-library gate. This is a **modest step**
 /// (`1.0 → 3.0`, halfway toward Research) matching Scout outlier/velocity reply steps, so
-/// reply-heavy posts rise without wholesale retuning likes/reposts/bookmarks (and `min_engagement`
-/// / reach_multiple floors that depend on them).
+/// reply-heavy posts rise without wholesale retuning likes/reposts (and `min_engagement` /
+/// reach_multiple floors that depend on them).
 pub const REPLY_WEIGHT: f64 = 3.0;
+
+/// Bookmark / save weight in [`weighted_engagement`].
+///
+/// Research / What worked use `3.5 * bookmarks`. Creators detect kept `2.0`, which undervalued
+/// save intent at the Scout/watchlist → viral-library gate. This step (`2.0 → 3.5`) matches
+/// Research / Scout velocity saves without retuning likes, reposts, or `REPLY_WEIGHT`.
+pub const BOOKMARK_WEIGHT: f64 = 3.5;
 
 /// Weighted engagement: replies and saves beat likes; reposts still count.
 pub fn weighted_engagement(m: &PostMetrics) -> f64 {
-    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + 2.0 * m.bookmarks as f64
+    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + BOOKMARK_WEIGHT * m.bookmarks as f64
 }
 
 pub fn evaluate(signals: &PostSignals, t: &ViralThresholds) -> ViralVerdict {
@@ -207,9 +214,9 @@ mod tests {
         let like_heavy = PostMetrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: None };
         let reply_eng = weighted_engagement(&reply_heavy);
         let like_eng = weighted_engagement(&like_heavy);
-        // At 3.0: reply_heavy = 10 + 4 + 60 + 8 = 82; like_heavy = 40 + 4 + 12 + 8 = 64.
+        // At reply 3.0 + bookmark 3.5: reply_heavy = 10 + 4 + 60 + 14 = 88; like_heavy = 40 + 4 + 12 + 14 = 70.
         assert!(reply_eng > like_eng + 15.0, "reply={reply_eng} like={like_eng}");
-        // Old 1.0 reply weight: reply=10+4+20+8=42 vs like=40+4+4+8=56 (like wins).
+        // Old 1.0 reply / 2.0 bookmark: reply=10+4+20+8=42 vs like=40+4+4+8=56 (like wins).
         let old_reply = reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
             + 1.0 * reply_heavy.replies as f64
@@ -220,5 +227,30 @@ mod tests {
             + 2.0 * like_heavy.bookmarks as f64;
         assert!(old_like > old_reply, "fixture assumes old formula preferred likes");
         assert!(reply_eng > like_eng, "new formula prefers replies");
+    }
+
+    #[test]
+    fn bookmark_weight_matches_research_saves() {
+        assert!((BOOKMARK_WEIGHT - 3.5).abs() < 1e-9);
+        // likes=10, bookmarks=10 → saves contribute 35 (was 20 at 2.0); likes still 10 → 45.
+        let m = PostMetrics { likes: 10, reposts: 0, replies: 0, bookmarks: 10, views: None };
+        assert!((weighted_engagement(&m) - 45.0).abs() < 1e-9);
+        let old_style = m.likes as f64 + 2.0 * m.bookmarks as f64;
+        assert!(weighted_engagement(&m) > old_style + 10.0);
+    }
+
+    #[test]
+    fn save_heavy_posts_outrank_like_heavy_more_than_before() {
+        let save_heavy = PostMetrics { likes: 10, reposts: 0, replies: 0, bookmarks: 12, views: None };
+        let like_heavy = PostMetrics { likes: 40, reposts: 0, replies: 0, bookmarks: 2, views: None };
+        let save_eng = weighted_engagement(&save_heavy);
+        let like_eng = weighted_engagement(&like_heavy);
+        // At 3.5: save = 10 + 42 = 52; like = 40 + 7 = 47.
+        assert!(save_eng > like_eng, "save={save_eng} like={like_eng}");
+        // Old 2.0 bookmark weight: save=10+24=34 vs like=40+4=44 (like wins).
+        let old_save = save_heavy.likes as f64 + 2.0 * save_heavy.bookmarks as f64;
+        let old_like = like_heavy.likes as f64 + 2.0 * like_heavy.bookmarks as f64;
+        assert!(old_like > old_save, "fixture assumes old formula preferred likes");
+        assert!(save_eng > like_eng, "new formula prefers saves");
     }
 }
