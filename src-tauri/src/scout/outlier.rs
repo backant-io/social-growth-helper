@@ -42,6 +42,9 @@ pub struct OutlierReport {
     /// The text asks for engagement ("reply with", "like if", "drop your", ...).
     #[serde(default)]
     pub bait: bool,
+    /// Three or more hashtags — stuffing proxy shared with Research/Compose.
+    #[serde(default)]
+    pub hashtag_stuffing: bool,
     /// Format trait only: link posts earn fewer replies, but links are never penalized.
     #[serde(default)]
     pub has_url: bool,
@@ -49,17 +52,45 @@ pub struct OutlierReport {
 
 /// Research §3.1 deterministic deltas, applied on top of the metric score.
 pub const BAIT_PENALTY: f64 = 15.0;
+pub const HASHTAG_STUFFING_PENALTY: f64 = 5.0;
+pub const HASHTAG_STUFFING_MIN: usize = 3;
 pub const SMALL_ORIGINAL_BONUS: f64 = 5.0;
 pub const SMALL_ORIGINAL_MAX_FOLLOWERS: i64 = 10_000;
 pub const REPLY_CONCENTRATION_PENALTY: f64 = 5.0;
 
-static BAIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r#"(?i)\breply (with|yes|")|\brt if\b|\blike if\b|\bcomment\b.*\b(for|and i'?ll)\b|\bdrop your\b|\bfollow me\b"#).unwrap()
-});
+/// Same engagement-ask phrases as Research (`research/mod.rs` `BAIT`) and Compose (`composeQuality.ts`).
+const BAIT: &[&str] = &[
+    "reply yes",
+    "reply with",
+    "comment yes",
+    "comment below",
+    "drop your",
+    "rt if",
+    "retweet if",
+    "like if",
+    "like this if",
+    "follow me",
+    "follow for",
+    "tag a friend",
+    "tag someone",
+    "for the link",
+    "and i'll send",
+    "and i'll dm",
+];
 
 /// Engagement-ask patterns; replying under bait threads helps nobody.
 pub fn is_engagement_bait(text: &str) -> bool {
-    BAIT_RE.is_match(text)
+    let lower = text.to_ascii_lowercase();
+    BAIT.iter().any(|p| lower.contains(p))
+}
+
+/// Count of `#tag` tokens (same rule as Research/Compose).
+pub fn hashtag_count(text: &str) -> usize {
+    text.split_whitespace().filter(|w| w.starts_with('#') && w.len() > 1).count()
+}
+
+pub fn is_hashtag_stuffing(text: &str) -> bool {
+    hashtag_count(text) >= HASHTAG_STUFFING_MIN
 }
 
 pub fn has_url(text: &str) -> bool {
@@ -194,6 +225,10 @@ pub fn evaluate_outlier(sig: &OutlierSignals<'_>) -> OutlierReport {
     if bait {
         raw -= BAIT_PENALTY;
     }
+    let hashtag_stuffing = is_hashtag_stuffing(sig.text);
+    if hashtag_stuffing {
+        raw -= HASHTAG_STUFFING_PENALTY;
+    }
     if !sig.is_reply && !sig.is_repost && sig.author_followers.is_some_and(|f| f > 0 && f <= SMALL_ORIGINAL_MAX_FOLLOWERS) {
         raw += SMALL_ORIGINAL_BONUS;
     }
@@ -241,6 +276,7 @@ pub fn evaluate_outlier(sig: &OutlierSignals<'_>) -> OutlierReport {
         reply_headroom,
         why,
         bait,
+        hashtag_stuffing,
         has_url: has_url(sig.text),
     }
 }
@@ -388,15 +424,42 @@ mod tests {
             "Shipped the new parser today. Comment below and I'll send it",
             "Shipped the new parser today. Drop your repo",
             "Shipped the new parser today. Follow me for more",
-            "Shipped the new parser today. Reply \"yes\"",
+            "Shipped the new parser today. Reply yes if you want it",
+            // Phrases Research/Compose already flag that Scout's old regex missed:
+            "Shipped the new parser today. Comment yes",
+            "Shipped the new parser today. Comment below",
+            "Shipped the new parser today. Retweet if you agree",
+            "Shipped the new parser today. Like this if you ship",
+            "Shipped the new parser today. Follow for more tips",
+            "Shipped the new parser today. Tag a friend who needs this",
+            "Shipped the new parser today. Tag someone on your team",
+            "Shipped the new parser today and I'll send the gist",
+            "Shipped the new parser today and I'll dm the link",
         ] {
             let r = mid(bait, Some(50_000), false, false, &[]);
             assert!(r.bait, "{bait}");
+            assert!(!r.hashtag_stuffing, "{bait}");
             assert_eq!(delta(&plain, &r), BAIT_PENALTY, "{bait}");
         }
         for clean in ["Replying to your thread now", "Followed the docs", "Like it or not, tests matter", "Commenting on PRs is a skill"] {
             assert!(!is_engagement_bait(clean), "{clean}");
         }
+    }
+
+    #[test]
+    fn three_or_more_hashtags_cost_exactly_five_points() {
+        let plain = mid("Shipped the new parser today", Some(50_000), false, false, &[]);
+        let one = mid("Shipped the new parser today #rust", Some(50_000), false, false, &[]);
+        let two = mid("Shipped the new parser today #rust #tauri", Some(50_000), false, false, &[]);
+        let three = mid("Shipped the new parser today #rust #tauri #localfirst", Some(50_000), false, false, &[]);
+        assert!(!one.hashtag_stuffing && !two.hashtag_stuffing);
+        assert_eq!(delta(&plain, &one), 0.0);
+        assert_eq!(delta(&plain, &two), 0.0);
+        assert!(three.hashtag_stuffing);
+        assert!(!three.bait);
+        assert_eq!(delta(&plain, &three), HASHTAG_STUFFING_PENALTY);
+        assert_eq!(hashtag_count("#a #b #c"), 3);
+        assert!(!is_hashtag_stuffing("# alone #x"));
     }
 
     #[test]
