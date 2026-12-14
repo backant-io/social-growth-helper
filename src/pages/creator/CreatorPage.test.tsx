@@ -73,8 +73,19 @@ describe("Draft row", () => {
     expect(html).not.toContain("Open the X window");
     expect(html).toContain(">Post<");
     expect(html).toContain("+ Media");
+    expect(html).toContain(">Emoji<");
     expect(html).toContain(">Path<");
     expect(html).toContain(">Queue<");
+  });
+
+  it("shows the Emoji control beside Media without opening Post confirm", () => {
+    const html = renderToStaticMarkup(
+      <DraftRow draft={draft()} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} />,
+    );
+    expect(html).toContain(">Emoji<");
+    expect(html).toContain("Insert emoji at the cursor");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain("Post this to X?");
   });
 
   it("labels GIF attachments and keeps Post confirm as the gate", () => {
