@@ -434,6 +434,13 @@ pub(crate) fn is_transient_page_load(err: &str) -> bool {
     err.to_ascii_lowercase().contains("timed out: page load")
 }
 
+/// `ChromeCdpDriver::navigate` / launch `Page.navigate` returned CDP `errorText` (net::ERR_*, aborted, etc.).
+/// Display form of `BrowserError::Other("navigation failed: …")`. Same flaky class as page-load timeouts —
+/// must not burn the hard soft-error budget; always re-visit.
+pub(crate) fn is_transient_navigation(err: &str) -> bool {
+    err.to_ascii_lowercase().contains("navigation failed")
+}
+
 /// Handles a transient browser error: logs it, waits with growing delays, reopens the window if it is gone, reloads
 /// the feed page, and tells the caller to carry on. Returns `false` only when the error is not recoverable
 /// (retries used up, or the window cannot be reopened). The session is never finished by a single error.
@@ -459,7 +466,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
     // Only skip the hard budget when Scout can reopen the managed browser; otherwise disconnects still fail out.
     let reconnectable = env.relaunch.is_some() && is_reconnectable_disconnect(err);
     let page_load = is_transient_page_load(err);
-    let ride_out = transient_timeout || reconnectable || page_load;
+    let navigation = is_transient_navigation(err);
+    let ride_out = transient_timeout || reconnectable || page_load || navigation;
     let first_in_streak = !strikes.any();
     let attempt = if ride_out {
         strikes.transient = strikes.transient.saturating_add(1);
@@ -467,6 +475,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
             log::warn!("scout {session_id}: browser disconnected while trying to {what} ({err}); reopening (attempt {})", strikes.transient);
         } else if page_load {
             log::warn!("scout {session_id}: page load timed out while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
+        } else if navigation {
+            log::warn!("scout {session_id}: navigation failed while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
         } else {
             log::warn!("scout {session_id}: transient focus/input timeout while trying to {what} ({err}); backing off (attempt {})", strikes.transient);
         }
@@ -514,8 +524,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         }
         relaunched = true;
     }
-    // Focus timeouts leave the feed where it is; disconnects, page-load timeouts, and hard errors reload.
-    if !transient_timeout || relaunched || reconnectable || page_load {
+    // Focus timeouts leave the feed where it is; disconnects, page-load/nav failures, and hard errors reload.
+    if !transient_timeout || relaunched || reconnectable || page_load || navigation {
         let _ = env
             .cancellable(async {
                 let d = env.browser.lock().await;
@@ -2298,6 +2308,7 @@ mod tests {
             assert!(is_transient_page_load(e), "{e}");
             assert!(!is_transient_input_timeout(e), "page load is not a focus/input timeout: {e}");
             assert!(!is_reconnectable_disconnect(e), "page load is not a CDP disconnect: {e}");
+            assert!(!is_transient_navigation(e), "page load is not a navigation failure: {e}");
         }
         for e in [
             "timed out: CDP Input.dispatchMouseEvent",
@@ -2305,6 +2316,7 @@ mod tests {
             "browser not connected",
             "mock wheel failure",
             "mock evaluation failure",
+            "navigation failed: net::ERR_ABORTED",
         ] {
             assert!(!is_transient_page_load(e), "{e}");
         }
@@ -2336,6 +2348,68 @@ mod tests {
         assert!(
             soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
             "a hard error after a page-load burst still gets its full retries"
+        );
+        assert_eq!(strikes.hard, 1);
+    }
+
+    #[test]
+    fn navigation_failed_wording_is_transient_navigation() {
+        for e in [
+            "navigation failed: net::ERR_ABORTED",
+            "navigation failed: net::ERR_FAILED",
+            "NAVIGATION FAILED: net::ERR_NAME_NOT_RESOLVED",
+        ] {
+            assert!(is_transient_navigation(e), "{e}");
+            assert!(!is_transient_input_timeout(e), "navigation failed is not a focus/input timeout: {e}");
+            assert!(!is_reconnectable_disconnect(e), "navigation failed is not a CDP disconnect: {e}");
+            assert!(!is_transient_page_load(e), "navigation failed is not a page-load timeout: {e}");
+        }
+        for e in [
+            "timed out: page load",
+            "timed out: CDP Input.dispatchMouseEvent",
+            "browser not connected",
+            "mock wheel failure",
+            "mock evaluation failure",
+        ] {
+            assert!(!is_transient_navigation(e), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_navigation_failures_never_burn_the_hard_budget() {
+        // Page.navigate errorText flaps more times than MAX_SOFT_ERRORS while Chrome stays up. Those must not
+        // consume the hard budget — re-visit the feed and keep going.
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = env(&f, &b, Arc::new(UnconfiguredProvider));
+        let mut strikes = Strikes::default();
+        let navs_before = navigations(&mock).len();
+        for _ in 0..MAX_SOFT_ERRORS + 4 {
+            assert!(
+                soft_fail(
+                    &e,
+                    &sid,
+                    &mut strikes,
+                    "open the next feed",
+                    "navigation failed: net::ERR_ABORTED",
+                    X_HOME_URL,
+                    false
+                )
+                .await,
+                "navigation failed must keep going"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert!(
+            navigations(&mock).len() >= navs_before + (MAX_SOFT_ERRORS + 4) as usize,
+            "each navigation-failed ride-out must re-visit the feed"
+        );
+        assert!(
+            soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+            "a hard error after a navigation-failed burst still gets its full retries"
         );
         assert_eq!(strikes.hard, 1);
     }
