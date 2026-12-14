@@ -47,6 +47,80 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "webp"]);
+const VIDEO_EXT = new Set(["mp4", "mov"]);
+
+/** Mirrors `drafts.rs` media classification for calm UI labels. */
+export function mediaKindFromPath(path: string): "image" | "gif" | "video" | "unknown" {
+  const ext = (fileName(path).split(".").pop() ?? "").toLowerCase();
+  if (ext === "gif") return "gif";
+  if (VIDEO_EXT.has(ext)) return "video";
+  if (IMAGE_EXT.has(ext)) return "image";
+  return "unknown";
+}
+
+export function mediaKindLabel(kind: ReturnType<typeof mediaKindFromPath>): string {
+  switch (kind) {
+    case "gif":
+      return "GIF";
+    case "video":
+      return "Video";
+    case "image":
+      return "Image";
+    default:
+      return "File";
+  }
+}
+
+/** Short chip text: `GIF · chart.gif`. */
+export function mediaChipLabel(path: string): string {
+  const kind = mediaKindFromPath(path);
+  const name = fileName(path);
+  return kind === "unknown" ? name : `${mediaKindLabel(kind)} · ${name}`;
+}
+
+function countMediaKinds(paths: string[]): { images: number; gifs: number; videos: number } {
+  let images = 0;
+  let gifs = 0;
+  let videos = 0;
+  for (const p of paths) {
+    switch (mediaKindFromPath(p)) {
+      case "gif":
+        gifs += 1;
+        break;
+      case "video":
+        videos += 1;
+        break;
+      case "image":
+        images += 1;
+        break;
+      default:
+        break;
+    }
+  }
+  return { images, gifs, videos };
+}
+
+/** One calm confirm line, e.g. `With 1 GIF` or `With 2 images and a video`. */
+export function postConfirmMediaLine(paths: string[]): string | null {
+  if (!paths.length) return null;
+  const { images, gifs, videos } = countMediaKinds(paths);
+  const parts: string[] = [];
+  if (gifs) parts.push(gifs === 1 ? "1 GIF" : `${gifs} GIFs`);
+  if (images) parts.push(images === 1 ? "1 image" : `${images} images`);
+  if (videos) parts.push(videos === 1 ? "a video" : `${videos} videos`);
+  if (!parts.length) {
+    return paths.length === 1 ? "With 1 attachment" : `With ${paths.length} attachments`;
+  }
+  if (parts.length === 1) return `With ${parts[0]}`;
+  if (parts.length === 2) return `With ${parts[0]} and ${parts[1]}`;
+  return `With ${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+}
+
+/** `accept` attribute for the browser fallback file input. */
+export const COMPOSE_MEDIA_ACCEPT =
+  "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov";
+
 export function similarityNote(score: number | null, threshold: number): { tone: "ok" | "warn" | "none"; text: string } {
   if (score === null) return { tone: "none", text: "No source to compare against." };
   const pct = Math.round(score * 100);

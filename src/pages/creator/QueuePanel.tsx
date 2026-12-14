@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { btn, btnPrimary, muted, Modal } from "../../components/ui";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
-import { queueWhenLabel, scheduleFromLocalInput, scheduleToLocalInput } from "../../lib/creator";
+import { postConfirmMediaLine, queueWhenLabel, scheduleFromLocalInput, scheduleToLocalInput } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { OgcDraft, PostQueueItem } from "../../lib/types";
 
@@ -71,6 +71,9 @@ export function QueuePanel({ items, locked, onChanged, onDraftChanged }: Props) 
           return (
             <li key={item.id} className="py-3">
               <p className="text-sm leading-snug whitespace-pre-wrap">{preview(item.draft.edited_text)}</p>
+              {postConfirmMediaLine(item.draft.media_paths) && (
+                <p className={`mt-1 text-xs ${muted}`}>{postConfirmMediaLine(item.draft.media_paths)}</p>
+              )}
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                 <span className={muted}>{when}</span>
                 <button
@@ -178,6 +181,9 @@ export function QueuePanel({ items, locked, onChanged, onDraftChanged }: Props) 
           <blockquote className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm whitespace-pre-wrap dark:border-zinc-800 dark:bg-zinc-900">
             {confirming.draft.edited_text}
           </blockquote>
+          {postConfirmMediaLine(confirming.draft.media_paths) && (
+            <p className={`mt-2 text-xs ${muted}`}>{postConfirmMediaLine(confirming.draft.media_paths)}</p>
+          )}
         </Modal>
       )}
     </section>
