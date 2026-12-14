@@ -69,9 +69,18 @@ pub struct ViralVerdict {
     pub reasons: Vec<String>,
 }
 
-/// Replies and reposts show intent to join in or share; bookmarks show lasting value.
+/// Reply weight in [`weighted_engagement`].
+///
+/// Research / What worked use `5.0 * replies`. Creators detect kept `1.0` historically, which
+/// undervalued conversation at the Scout/watchlist → viral-library gate. This is a **modest step**
+/// (`1.0 → 3.0`, halfway toward Research) matching Scout outlier/velocity reply steps, so
+/// reply-heavy posts rise without wholesale retuning likes/reposts/bookmarks (and `min_engagement`
+/// / reach_multiple floors that depend on them).
+pub const REPLY_WEIGHT: f64 = 3.0;
+
+/// Weighted engagement: replies and saves beat likes; reposts still count.
 pub fn weighted_engagement(m: &PostMetrics) -> f64 {
-    m.likes as f64 + 2.0 * m.reposts as f64 + m.replies as f64 + 2.0 * m.bookmarks as f64
+    m.likes as f64 + 2.0 * m.reposts as f64 + REPLY_WEIGHT * m.replies as f64 + 2.0 * m.bookmarks as f64
 }
 
 pub fn evaluate(signals: &PostSignals, t: &ViralThresholds) -> ViralVerdict {
@@ -180,5 +189,36 @@ mod tests {
     fn thresholds_reject_nonsense() {
         assert!(ViralThresholds { reach_multiple: 0.0, ..Default::default() }.validate().is_err());
         assert!(ViralThresholds::default().validate().is_ok());
+    }
+
+    #[test]
+    fn reply_weight_is_modest_step_toward_research() {
+        assert!((REPLY_WEIGHT - 3.0).abs() < 1e-9);
+        // likes=10, replies=10 → replies contribute 30 (was 10 at 1.0); likes still 10 → 40.
+        let m = PostMetrics { likes: 10, reposts: 0, replies: 10, bookmarks: 0, views: None };
+        assert!((weighted_engagement(&m) - 40.0).abs() < 1e-9);
+        let old_style = m.likes as f64 + 1.0 * m.replies as f64;
+        assert!(weighted_engagement(&m) > old_style + 15.0);
+    }
+
+    #[test]
+    fn reply_heavy_posts_outrank_like_heavy_more_than_before() {
+        let reply_heavy = PostMetrics { likes: 10, reposts: 2, replies: 20, bookmarks: 4, views: None };
+        let like_heavy = PostMetrics { likes: 40, reposts: 2, replies: 4, bookmarks: 4, views: None };
+        let reply_eng = weighted_engagement(&reply_heavy);
+        let like_eng = weighted_engagement(&like_heavy);
+        // At 3.0: reply_heavy = 10 + 4 + 60 + 8 = 82; like_heavy = 40 + 4 + 12 + 8 = 64.
+        assert!(reply_eng > like_eng + 15.0, "reply={reply_eng} like={like_eng}");
+        // Old 1.0 reply weight: reply=10+4+20+8=42 vs like=40+4+4+8=56 (like wins).
+        let old_reply = reply_heavy.likes as f64
+            + 2.0 * reply_heavy.reposts as f64
+            + 1.0 * reply_heavy.replies as f64
+            + 2.0 * reply_heavy.bookmarks as f64;
+        let old_like = like_heavy.likes as f64
+            + 2.0 * like_heavy.reposts as f64
+            + 1.0 * like_heavy.replies as f64
+            + 2.0 * like_heavy.bookmarks as f64;
+        assert!(old_like > old_reply, "fixture assumes old formula preferred likes");
+        assert!(reply_eng > like_eng, "new formula prefers replies");
     }
 }
