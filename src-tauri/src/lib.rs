@@ -303,6 +303,7 @@ pub fn run() {
             growth::commands::growth_library_unsave,
             growth::commands::growth_library_search,
             growth::commands::growth_library_picked,
+            growth::commands::growth_library_candidate,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
             auto_dm::commands::auto_dm_get_settings,

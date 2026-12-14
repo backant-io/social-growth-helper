@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ExcludeChips, LibraryView, librarySignal } from "./LibraryView";
+import { asCandidate, ExcludeChips, LibraryView, librarySignal } from "./LibraryView";
 
 describe("Library", () => {
   it("renders search, exclude chips, and picked-for-you without a publish action", () => {
@@ -9,10 +9,40 @@ describe("Library", () => {
     expect(html).toContain("Exclude");
     expect(html).toContain("Picked for you");
     expect(html).toContain("Refresh picks");
-    expect(html).toContain("Saving never posts");
+    expect(html).toContain("Save and Rewrite never post");
     expect(html).toContain("Loading library");
     expect(html).not.toContain(">Publish<");
     expect(html).not.toContain(">Post<");
+  });
+
+  it("documents Rewrite → Compose without Post/Publish when onRewrite is wired", () => {
+    const html = renderToStaticMarkup(<LibraryView locked={false} onRewrite={() => undefined} />);
+    expect(html).toContain("Save and Rewrite never post");
+    expect(html).toContain("Rewrite opens Compose with editable drafts");
+    expect(html).not.toContain(">Publish<");
+    expect(html).not.toContain(">Post<");
+  });
+
+  it("maps a library row into candidate fields for rewrite", () => {
+    expect(
+      asCandidate({
+        post_id: "42",
+        handle: "naval",
+        text: "Specific knowledge",
+        metrics: { likes: 1, reposts: 0, replies: 0, bookmarks: 0, views: 100 },
+        author_name: "Naval",
+        avatar_url: null,
+        posted_at: "2026-12-01T00:00:00Z",
+      }),
+    ).toEqual({
+      post_id: "42",
+      handle: "naval",
+      text: "Specific knowledge",
+      metrics: { likes: 1, reposts: 0, replies: 0, bookmarks: 0, views: 100 },
+      author_name: "Naval",
+      avatar_url: null,
+      posted_at: "2026-12-01T00:00:00Z",
+    });
   });
 
   it("builds a muted metrics line for saved rows", () => {

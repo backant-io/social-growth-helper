@@ -265,6 +265,12 @@ pub async fn growth_library_picked(state: State<'_, AppState>) -> AppResult<libr
     library::rank_picks(candidates, niches, patterns, state.llm.as_ref()).await
 }
 
+/// Format candidate for Library Rewrite → Compose. Force-stores; never posts.
+#[tauri::command]
+pub fn growth_library_candidate(state: State<'_, AppState>, item: library::CandidateInput) -> AppResult<String> {
+    library::candidate_from_post(&state.db.lock().unwrap(), &state.profile_id, item)
+}
+
 // --- What worked ---
 
 #[tauri::command]
