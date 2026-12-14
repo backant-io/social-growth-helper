@@ -256,6 +256,18 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules — Scout engagement-ask bait vs posts without (Research Avoid-now language).
+    if let Some((a, b)) = split(&scored, |p| Some(crate::scout::outlier::is_engagement_bait(&p.text)), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 {
+                "Engagement-ask posts did better than posts without.".into()
+            } else {
+                "Engagement-ask posts did worse than posts without.".into()
+            };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -609,6 +621,54 @@ mod tests {
         assert!(
             patterns(&lonely).iter().all(|x| !x.text.contains("emoji")),
             "one emoji post is not a pattern"
+        );
+    }
+
+    #[test]
+    fn engagement_ask_patterns_need_a_clear_gap_and_enough_posts() {
+        let bait_wins = vec![
+            post(2.4, None, "Reply with your biggest shipping lesson."),
+            post(2.0, None, "Like if quiet depth still beats vanity."),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&bait_wins);
+        assert!(
+            p.iter().any(|x| x.text == "Engagement-ask posts did better than posts without."),
+            "{p:?}"
+        );
+
+        let bait_worse = vec![
+            post(0.7, None, "Drop your hottest take below."),
+            post(0.8, None, "Like if you want the checklist."),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&bait_worse);
+        assert!(
+            p.iter().any(|x| x.text == "Engagement-ask posts did worse than posts without."),
+            "{p:?}"
+        );
+
+        let flat = vec![
+            post(1.0, None, "Reply with something that stayed flat."),
+            post(1.1, None, "Drop your note with no lift."),
+            post(1.0, None, "Plain statement without an engagement ask."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(
+            patterns(&flat).iter().all(|x| !x.text.contains("Engagement-ask")),
+            "flat scores must not invent an engagement-ask pattern"
+        );
+
+        let lonely = vec![
+            post(3.0, None, "Reply with one lonely ask."),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(
+            patterns(&lonely).iter().all(|x| !x.text.contains("Engagement-ask")),
+            "one engagement-ask post is not a pattern"
         );
     }
 
