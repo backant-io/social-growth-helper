@@ -408,9 +408,9 @@ pub(crate) fn is_transient_input_timeout(err: &str) -> bool {
 }
 
 /// CDP / Chrome vanished mid-session: the websocket dropped, the driver reports disconnected, the window is
-/// gone, or launch/attach flaps (`Chrome exited…` / `no page target…`). With a [`BrowserRelauncher`] these must
-/// not burn the hard soft-error budget — reopen and keep going. Without a relauncher they still count as hard
-/// failures (nothing to reconnect to).
+/// gone, or launch/attach flaps (`Chrome exited…` / `no page target…` / debugging-endpoint timeout). With a
+/// [`BrowserRelauncher`] these must not burn the hard soft-error budget — reopen and keep going. Without a
+/// relauncher they still count as hard failures (nothing to reconnect to).
 pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     [
@@ -423,9 +423,12 @@ pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
         "connection closed",
         "target closed",
         "session closed",
-        // Launch/attach flaps (`ChromeExitedEarly` / `NoPageTarget`) — same ride-out class when a relauncher exists.
+        // Launch/attach flaps (`ChromeExitedEarly` / `NoPageTarget` / endpoint wait) — same ride-out class when a
+        // relauncher exists.
         "chrome exited",
         "no page target",
+        // `BrowserError::Timeout("Chrome's debugging endpoint")` → Display `timed out: Chrome's debugging endpoint`.
+        "chrome's debugging endpoint",
     ]
     .iter()
     .any(|k| lower.contains(k))
@@ -2314,13 +2317,23 @@ mod tests {
             "Chrome exited immediately (exit 0). Another Chrome may already be using the app's profile; close it and try again",
             "no page target found in Chrome",
             "NO PAGE TARGET found in Chrome",
+            "timed out: Chrome's debugging endpoint",
+            "TIMED OUT: CHROME'S DEBUGGING ENDPOINT",
+            "Timed Out: Chrome's Debugging Endpoint",
         ] {
             assert!(is_reconnectable_disconnect(e), "{e}");
             assert!(!is_transient_input_timeout(e), "disconnects are reconnectable, not focus timeouts: {e}");
             assert!(!is_transient_page_load(e), "launch/target flaps are not page-load timeouts: {e}");
             assert!(!is_transient_navigation(e), "launch/target flaps are not navigation failures: {e}");
         }
-        for e in ["mock evaluation failure", "mock wheel failure", "timed out: page load", "cdp error -32000: Target window is not focused"] {
+        for e in [
+            "mock evaluation failure",
+            "mock wheel failure",
+            "timed out: page load",
+            "cdp error -32000: Target window is not focused",
+            "navigation failed: net::ERR_ABORTED",
+            "timed out: CDP Input.dispatchMouseEvent",
+        ] {
             assert!(!is_reconnectable_disconnect(e), "{e}");
         }
     }
@@ -2440,6 +2453,99 @@ mod tests {
         assert!(
             !soft_fail(&e, &sid, &mut strikes, "open the next feed", chrome_exited, X_HOME_URL, false).await,
             "without relauncher, chrome-exited must burn hard and stop"
+        );
+        assert!(f.sink.0.lock().unwrap().iter().any(|(ev, _)| ev == "scout:error"));
+    }
+
+    #[tokio::test]
+    async fn repeated_debugging_endpoint_timeout_with_relaunch_never_burn_the_hard_budget() {
+        // Hung Chrome that never exposes CDP flaps more times than MAX_SOFT_ERRORS. With a relauncher
+        // those must not consume the hard budget — reopen and keep going.
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let svc = Arc::new(browser(&mock).await);
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let reopen = Reopen { svc: svc.clone(), times: times.clone(), fail: None };
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = ScoutEnv { relaunch: Some(&reopen), ..env(&f, &svc, Arc::new(UnconfiguredProvider)) };
+        let mut strikes = Strikes::default();
+        let endpoint_timeout = "timed out: Chrome's debugging endpoint";
+        for _ in 0..MAX_SOFT_ERRORS + 4 {
+            mock.crash();
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "open the next feed", endpoint_timeout, X_HOME_URL, false).await,
+                "debugging-endpoint timeout must keep going with a relauncher"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert_eq!(times.load(Ordering::SeqCst), MAX_SOFT_ERRORS + 4);
+        assert!(
+            soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+            "a hard error after an endpoint-timeout burst still gets its full retries"
+        );
+        assert_eq!(strikes.hard, 1);
+    }
+
+    #[tokio::test]
+    async fn relaunch_err_debugging_endpoint_timeout_rides_out_instead_of_one_shot_stop() {
+        // AppRelauncher → ensure_scout_browser_ready mapped Timeout("Chrome's debugging endpoint") to String;
+        // soft_fail must not give_up on first relaunch Err when the wording is reconnectable.
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let svc = Arc::new(browser(&mock).await);
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let endpoint_timeout = "timed out: Chrome's debugging endpoint";
+        let reopen = Reopen { svc: svc.clone(), times: times.clone(), fail: Some(endpoint_timeout) };
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = ScoutEnv { relaunch: Some(&reopen), ..env(&f, &svc, Arc::new(UnconfiguredProvider)) };
+        let mut strikes = Strikes::default();
+        for _ in 0..MAX_SOFT_ERRORS + 4 {
+            mock.crash();
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "open the next feed", "browser not connected", X_HOME_URL, false).await,
+                "reconnectable relaunch Err (endpoint timeout) must ride out, not one-shot stop"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert_eq!(times.load(Ordering::SeqCst), MAX_SOFT_ERRORS + 4);
+        // Hard wording still gets a full hard budget (give_up fires before relaunch when hard is exhausted).
+        for _ in 0..MAX_SOFT_ERRORS {
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+                "hard error under hard budget must continue"
+            );
+        }
+        assert_eq!(strikes.hard, MAX_SOFT_ERRORS);
+        assert!(
+            !soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+            "hard budget exhaustion must still stop Scout"
+        );
+        assert!(f.sink.0.lock().unwrap().iter().any(|(ev, _)| ev == "scout:error"));
+    }
+
+    #[tokio::test]
+    async fn debugging_endpoint_timeout_without_relauncher_still_uses_the_hard_budget() {
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        // No relauncher: same endpoint-timeout wording, but nothing to reopen → hard budget applies.
+        let e = env(&f, &b, Arc::new(UnconfiguredProvider));
+        let mut strikes = Strikes::default();
+        let endpoint_timeout = "timed out: Chrome's debugging endpoint";
+        for _ in 0..MAX_SOFT_ERRORS {
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "open the next feed", endpoint_timeout, X_HOME_URL, false).await,
+                "under hard budget must continue"
+            );
+        }
+        assert_eq!(strikes.hard, MAX_SOFT_ERRORS);
+        assert!(
+            !soft_fail(&e, &sid, &mut strikes, "open the next feed", endpoint_timeout, X_HOME_URL, false).await,
+            "without relauncher, debugging-endpoint timeout must burn hard and stop"
         );
         assert!(f.sink.0.lock().unwrap().iter().any(|(ev, _)| ev == "scout:error"));
     }
