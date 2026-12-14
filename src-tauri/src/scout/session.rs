@@ -448,6 +448,14 @@ pub(crate) fn is_transient_navigation(err: &str) -> bool {
     err.to_ascii_lowercase().contains("navigation failed")
 }
 
+/// `ChromeCdpDriver::create_world` got an empty frame tree or no isolated-world context id (Display forms of
+/// `BrowserError::Other(...)`). Same flaky focus/half-rendered class as createIsolatedWorld *timeouts* (already
+/// covered by [`is_transient_input_timeout`]), but renamed — must not burn the hard soft-error budget; always re-visit.
+pub(crate) fn is_transient_isolated_world(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("frame tree had no main frame") || lower.contains("no executioncontextid from createisolatedworld")
+}
+
 /// Handles a transient browser error: logs it, waits with growing delays, reopens the window if it is gone, reloads
 /// the feed page, and tells the caller to carry on. Returns `false` only when the error is not recoverable
 /// (retries used up, or the window cannot be reopened). The session is never finished by a single error.
@@ -474,7 +482,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
     let reconnectable = env.relaunch.is_some() && is_reconnectable_disconnect(err);
     let page_load = is_transient_page_load(err);
     let navigation = is_transient_navigation(err);
-    let ride_out = transient_timeout || reconnectable || page_load || navigation;
+    let isolated_world = is_transient_isolated_world(err);
+    let ride_out = transient_timeout || reconnectable || page_load || navigation || isolated_world;
     let first_in_streak = !strikes.any();
     let attempt = if ride_out {
         strikes.transient = strikes.transient.saturating_add(1);
@@ -484,6 +493,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
             log::warn!("scout {session_id}: page load timed out while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
         } else if navigation {
             log::warn!("scout {session_id}: navigation failed while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
+        } else if isolated_world {
+            log::warn!("scout {session_id}: isolated world missing while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
         } else {
             log::warn!("scout {session_id}: transient focus/input timeout while trying to {what} ({err}); backing off (attempt {})", strikes.transient);
         }
@@ -540,8 +551,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         }
         relaunched = true;
     }
-    // Focus timeouts leave the feed where it is; disconnects, page-load/nav failures, and hard errors reload.
-    if !transient_timeout || relaunched || reconnectable || page_load || navigation {
+    // Focus timeouts leave the feed where it is; disconnects, page-load/nav/world failures, and hard errors reload.
+    if !transient_timeout || relaunched || reconnectable || page_load || navigation || isolated_world {
         let _ = env
             .cancellable(async {
                 let d = env.browser.lock().await;
@@ -2660,6 +2671,70 @@ mod tests {
         assert!(
             soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
             "a hard error after a navigation-failed burst still gets its full retries"
+        );
+        assert_eq!(strikes.hard, 1);
+    }
+
+    #[test]
+    fn isolated_world_empty_response_wording_is_transient() {
+        for e in [
+            "frame tree had no main frame",
+            "FRAME TREE HAD NO MAIN FRAME",
+            "no executionContextId from createIsolatedWorld",
+            "NO EXECUTIONCONTEXTID FROM CREATEISOLATEDWORLD",
+        ] {
+            assert!(is_transient_isolated_world(e), "{e}");
+            assert!(!is_transient_input_timeout(e), "empty world response is not a focus/input timeout: {e}");
+            assert!(!is_reconnectable_disconnect(e), "empty world response is not a CDP disconnect: {e}");
+            assert!(!is_transient_page_load(e), "empty world response is not a page-load timeout: {e}");
+            assert!(!is_transient_navigation(e), "empty world response is not a navigation failure: {e}");
+        }
+        for e in [
+            "timed out: CDP Page.createIsolatedWorld",
+            "timed out: CDP Page.getFrameTree",
+            "timed out: page load",
+            "navigation failed: net::ERR_ABORTED",
+            "browser not connected",
+            "mock wheel failure",
+            "mock evaluation failure",
+        ] {
+            assert!(!is_transient_isolated_world(e), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_isolated_world_empty_responses_never_burn_the_hard_budget() {
+        // create_world empty frame/context flaps more times than MAX_SOFT_ERRORS while Chrome stays up.
+        // Those must not consume the hard budget — re-visit the feed and keep going.
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = env(&f, &b, Arc::new(UnconfiguredProvider));
+        let mut strikes = Strikes::default();
+        let navs_before = navigations(&mock).len();
+        for msg in [
+            "frame tree had no main frame",
+            "no executionContextId from createIsolatedWorld",
+        ]
+        .into_iter()
+        .cycle()
+        .take((MAX_SOFT_ERRORS + 4) as usize)
+        {
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "read the page", msg, X_HOME_URL, false).await,
+                "isolated-world empty response must keep going: {msg}"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert!(
+            navigations(&mock).len() >= navs_before + (MAX_SOFT_ERRORS + 4) as usize,
+            "each isolated-world ride-out must re-visit the feed"
+        );
+        assert!(
+            soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+            "a hard error after an isolated-world burst still gets its full retries"
         );
         assert_eq!(strikes.hard, 1);
     }
