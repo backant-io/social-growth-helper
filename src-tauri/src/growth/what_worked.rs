@@ -244,6 +244,18 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules — own posts with emoji vs without (learning textdiff emoji_count).
+    if let Some((a, b)) = split(&scored, |p| Some(crate::learning::textdiff::emoji_count(&p.text) > 0), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 {
+                "Posts with emoji did better than posts without.".into()
+            } else {
+                "Posts with emoji did worse than posts without.".into()
+            };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -555,6 +567,48 @@ mod tests {
         assert!(
             patterns(&lonely).iter().all(|x| !x.text.contains("hashtag")),
             "one hashtag post is not a pattern"
+        );
+    }
+
+    #[test]
+    fn emoji_patterns_need_a_clear_gap_and_enough_posts() {
+        let emoji_wins = vec![
+            post(2.4, None, "Quiet shipping compounds \u{1F680}"),
+            post(2.0, None, "Measure depth not vanity \u{1F525}"),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&emoji_wins);
+        assert!(p.iter().any(|x| x.text == "Posts with emoji did better than posts without."), "{p:?}");
+
+        let emoji_worse = vec![
+            post(0.7, None, "Emoji stuffing rarely helps \u{1F600}\u{1F389}"),
+            post(0.8, None, "Another emoji flop \u{1F44D}"),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&emoji_worse);
+        assert!(p.iter().any(|x| x.text == "Posts with emoji did worse than posts without."), "{p:?}");
+
+        let flat = vec![
+            post(1.0, None, "An emoji post that stayed flat \u{1F610}"),
+            post(1.1, None, "Another emoji with no lift \u{1F4A1}"),
+            post(1.0, None, "Plain statement without an emoji."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(
+            patterns(&flat).iter().all(|x| !x.text.contains("emoji")),
+            "flat scores must not invent an emoji pattern"
+        );
+
+        let lonely = vec![
+            post(3.0, None, "One lonely emoji note \u{1F31F}"),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(
+            patterns(&lonely).iter().all(|x| !x.text.contains("emoji")),
+            "one emoji post is not a pattern"
         );
     }
 
