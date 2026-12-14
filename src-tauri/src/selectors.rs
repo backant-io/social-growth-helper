@@ -28,10 +28,10 @@ macro_rules! sel {
 
 pub mod sel {
     use super::Selector;
-    sel!(TWEET, "article[data-testid=\"tweet\"]", ["article[role=\"article\"]"]);
+    sel!(TWEET, "article[data-testid=\"tweet\"]", ["article[role=\"article\"]", "article"]);
     sel!(TWEET_TEXT, "[data-testid=\"tweetText\"]", ["article div[lang][dir=\"auto\"]"]);
     sel!(AUTHOR, "[data-testid=\"User-Name\"]", []);
-    sel!(PERMALINK_TIME, "a[href*=\"/status/\"] time", ["time[datetime]"]);
+    sel!(PERMALINK_TIME, "a[href*=\"/status/\"] time", ["time[datetime]", "a[href*=\"/status/\"]"]);
     sel!(PROMOTED, "[data-testid=\"placementTracking\"]", []);
     sel!(REPLY_RESTRICTED, "[data-testid=\"replyRestriction\"]", []);
     sel!(METRICS_GROUP, "[role=\"group\"][aria-label]", []);
@@ -119,7 +119,61 @@ fn prelude() -> String {
         r#"
 const $all = (sels, root) => {{ for (const s of sels) {{ const el = (root || document).querySelector(s); if (el) return el; }} return null; }};
 const TW = {tweet};
-const articleFor = (id) => [...document.querySelectorAll(TW[0])].find(a => a.querySelector('a[href*="/status/' + id + '"]')) || null;
+const STATUS_RE = /^\/([^\/?#]+)\/status\/(\d+)(?:\/|$|\?|#)/;
+const statusOf = (a) => {{
+  for (const link of a.querySelectorAll('a[href*="/status/"]')) {{
+    const href = (link.getAttribute('href') || '').split('?')[0].split('#')[0];
+    const m = href.match(STATUS_RE);
+    if (!m) continue;
+    if (/\/status\/\d+\/(photo|video|analytics)(?:\/|$)/.test(href)) continue;
+    return {{ link, handle: m[1], id: m[2] }};
+  }}
+  return null;
+}};
+const feedCards = () => {{
+  const out = [];
+  const seen = new Set();
+  for (const sel of TW) {{
+    for (const a of document.querySelectorAll(sel)) {{
+      const s = statusOf(a);
+      if (!s || seen.has(s.id)) continue;
+      seen.add(s.id);
+      out.push({{ a, s }});
+    }}
+    if (out.length) break;
+  }}
+  return out;
+}};
+const articleFor = (id) => {{
+  const needle = '/status/' + id;
+  for (const sel of TW) {{
+    const hit = [...document.querySelectorAll(sel)].find(a => {{
+      const s = statusOf(a);
+      return s && s.id === String(id);
+    }});
+    if (hit) return hit;
+  }}
+  return [...document.querySelectorAll('article')].find(a => a.querySelector('a[href*="' + needle + '"]')) || null;
+}};
+const relativeIso = (raw) => {{
+  const t = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  if (/^(now|jetzt|ahora|maintenant|ora)$/i.test(t)) return new Date().toISOString();
+  const m = t.match(/^(\d+)\s*([smhd])\b/i) || t.match(/^(\d+)\s*(secs?|seconds?|mins?|minutes?|hrs?|hours?|days?)\b/i);
+  if (!m) return null;
+  const n = +m[1];
+  const u = m[2].toLowerCase();
+  const sec = (u === 's' || u.startsWith('sec')) ? n
+    : (u === 'm' || u.startsWith('min')) ? n * 60
+    : (u === 'h' || u.startsWith('hr') || u.startsWith('hour')) ? n * 3600
+    : n * 86400;
+  return new Date(Date.now() - sec * 1000).toISOString();
+}};
+const cardTime = (a, link) => {{
+  const dt = a.querySelector('time')?.getAttribute('datetime');
+  if (dt) return dt;
+  return relativeIso(link ? (link.getAttribute('aria-label') || link.innerText || link.textContent || '') : '');
+}};
 const visible = (el) => {{ const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }};
 const pageState = () => {{
   const p = location.pathname;
@@ -164,16 +218,14 @@ const avatarUrl = (a) => {{
 }};
 const posts = [];
 let prev = null;
-for (const a of document.querySelectorAll({tweet}[0])) {{
-  const link = a.querySelector('a[href*="/status/"] time')?.closest('a');
-  const m = (link?.getAttribute('href') || '').match(/^\/([^/]+)\/status\/(\d+)/);
+for (const {{ a, s }} of feedCards()) {{
   const quote = $all({quote}, a);
   const bodies = [];
-  for (const s of {ttext}) for (const el of a.querySelectorAll(s)) if (!bodies.includes(el)) bodies.push(el);
+  for (const sel of {ttext}) for (const el of a.querySelectorAll(sel)) if (!bodies.includes(el)) bodies.push(el);
   const body = bodies.find(el => !quote || !quote.contains(el)) || null;
   const quoted = quote ? ((bodies.find(el => quote.contains(el)) || quote).innerText || '') : null;
   const replying = (a.innerText.match(REPLYING) || [])[1] || null;
-  const handle = m ? m[1] : null;
+  const handle = s.handle;
   const parent = replying && prev && prev.handle && prev.handle.toLowerCase() === replying.toLowerCase() ? prev.text : null;
   const imageUrls = [...a.querySelectorAll({image}[0])].filter(i => !quote || !quote.contains(i)).map(i => i.src).filter(u => /^https:\/\/pbs\.twimg\.com\//.test(u)).slice(0, 4);
   const media = [];
@@ -193,8 +245,8 @@ for (const a of document.querySelectorAll({tweet}[0])) {{
       try {{
         for (const k of Object.keys(vp)) {{
           if (!k.startsWith('__reactProps$') && !k.startsWith('__reactFiber$')) continue;
-          const s = JSON.stringify(vp[k], (key, val) => (key === 'children' || key === 'return' || key === 'stateNode' ? undefined : val));
-          const mp4s = s ? s.match(/https:\/\/video\.twimg\.com\/[^"\\]+\.mp4[^"\\]*/g) : null;
+          const raw = JSON.stringify(vp[k], (key, val) => (key === 'children' || key === 'return' || key === 'stateNode' ? undefined : val));
+          const mp4s = raw ? raw.match(/https:\/\/video\.twimg\.com\/[^"\\]+\.mp4[^"\\]*/g) : null;
           if (mp4s && mp4s.length) {{ src = mp4s[mp4s.length - 1]; break; }}
         }}
       }} catch (_e) {{}}
@@ -205,7 +257,7 @@ for (const a of document.querySelectorAll({tweet}[0])) {{
     if (src || poster) media.push({{ kind: isGif ? 'gif' : 'video', url: src, poster_url: poster, alt: null, duration: durMatch ? durMatch[0] : null }});
   }}
   posts.push({{
-    id: m ? m[2] : null,
+    id: s.id,
     handle,
     author: text(a, {author}).split('\n')[0],
     avatar_url: avatarUrl(a),
@@ -216,7 +268,7 @@ for (const a of document.querySelectorAll({tweet}[0])) {{
     promoted: !!$all({promo}, a),
     reply_restricted: !!$all({restricted}, a),
     has_media: !!$all({media_sel}, a),
-    time: a.querySelector('time')?.getAttribute('datetime') || null,
+    time: cardTime(a, s.link),
     metrics_label: ($all({metrics}, a) || {{ getAttribute: () => null }}).getAttribute('aria-label'),
     quoted,
     parent,
@@ -233,7 +285,6 @@ return {{ state: pageState(), me, url: location.href, posts, empty: !!$all({empt
         prelude = prelude(),
         empty = list(&sel::EMPTY_STATE),
         acct = list(&sel::ACCOUNT_SWITCHER),
-        tweet = list(&sel::TWEET),
         ttext = list(&sel::TWEET_TEXT),
         author = list(&sel::AUTHOR),
         verified = list(&sel::VERIFIED),
@@ -281,7 +332,7 @@ return {{
   reposts: label({retweet}.concat({unretweet})),
   bookmarks: label({bookmark}.concat({unbookmark})),
   tweetText: a ? (($all({ttext}, a) || {{}}).innerText || null) : null,
-  postedAt: a && a.querySelector('time') ? a.querySelector('time').getAttribute('datetime') : null,
+  postedAt: a ? cardTime(a, (statusOf(a) || {{}}).link) : null,
   bodySnippet: body
 }};
 }})()"#,
@@ -507,13 +558,11 @@ const profileLink = $all({profile});
 const own = norm({me} || (profileLink ? (profileLink.getAttribute('href') || '').split('/')[1] : '')).replace(/^@/, '');
 let foundId = null;
 if (want) {{
-  for (const a of document.querySelectorAll({tweet}.join(','))) {{
-    const link = a.querySelector('a[href*="/status/"] time')?.closest('a');
-    const m = (link?.getAttribute('href') || '').match(/^\/([^/]+)\/status\/(\d+)/);
-    if (!m || m[2] === targetId) continue;
-    if (own && m[1].toLowerCase() !== own) continue;
+  for (const {{ a, s }} of feedCards()) {{
+    if (s.id === targetId) continue;
+    if (own && s.handle.toLowerCase() !== own) continue;
     const body = [...a.querySelectorAll({ttext}.join(','))].map(e => e.innerText).join(' ');
-    if (norm(body).includes(want)) {{ foundId = m[2]; break; }}
+    if (norm(body).includes(want)) {{ foundId = s.id; break; }}
   }}
 }}
 "#,
@@ -521,7 +570,6 @@ if (want) {{
         post = json!(post_id),
         me = me.map(|m| json!(m).to_string()).unwrap_or_else(|| "null".into()),
         profile = list(&sel::PROFILE_LINK),
-        tweet = list(&sel::TWEET),
         ttext = list(&sel::TWEET_TEXT),
     )
 }
@@ -655,6 +703,29 @@ mod tests {
         for needle in ["quoteTweet", "show-more-link", "quoted", "parent", "image_urls", "truncated", "sensitive", "Replying to"] {
             assert!(js.contains(needle), "feed script lacks {needle}");
         }
+    }
+
+    #[test]
+    fn feed_cards_match_status_permalinks_without_tweet_testid_or_time() {
+        let js = extract_feed_js();
+        for needle in ["feedCards", "statusOf", "cardTime", "relativeIso", "STATUS_RE"] {
+            assert!(js.contains(needle), "feed script lacks {needle}");
+        }
+        assert!(!js.contains("querySelectorAll(TW[0])"), "must not rely only on the primary tweet testid");
+        assert!(!js.contains("a[href*=\"/status/\"] time\")?.closest"), "status id must not require a nested <time>");
+        assert!(sel::TWEET.fallbacks.contains(&"article"), "plain article is a tweet-card fallback");
+        assert!(js.contains("\"article\""), "TW list embeds the plain article fallback");
+    }
+
+    #[test]
+    fn relative_age_text_becomes_iso_when_datetime_missing() {
+        let js = extract_feed_js();
+        assert!(js.contains("relativeIso"), "relative age helper missing");
+        assert!(js.contains("cardTime(a, s.link)"), "feed cards must pass the status link into cardTime");
+        assert!(js.contains("[smhd]"), "compact ages like 28m / 2h must parse");
+        let prelude_js = prelude();
+        assert!(prelude_js.contains("articleFor"), "articleFor stays in the shared prelude");
+        assert!(prelude_js.contains("for (const sel of TW)"), "articleFor walks every tweet selector");
     }
 
     #[test]
