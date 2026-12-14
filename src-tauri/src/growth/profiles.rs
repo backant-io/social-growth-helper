@@ -72,8 +72,17 @@ pub struct SeenPost {
 }
 
 impl SeenPost {
-    pub fn engagements(&self) -> u64 {
-        self.likes + self.reposts + self.replies + self.bookmarks
+    /// Research / What worked / X: `5*replies + reposts + 3.5*bookmarks + 0.7*likes`.
+    ///
+    /// Profiles kept a flat sum (`likes + reposts + replies + bookmarks`), which let like-farms
+    /// outrank conversation and saves when ranking “what works for them” and suggestion engagement.
+    /// This matches Research `Sample.weighted` / What worked `depth_weighted` without retuning
+    /// niche gates or pattern buckets.
+    pub fn engagements(&self) -> f64 {
+        5.0 * self.replies as f64
+            + self.reposts as f64
+            + 3.5 * self.bookmarks as f64
+            + 0.7 * self.likes as f64
     }
     fn from_scanned(p: &ScannedPost) -> Self {
         Self {
@@ -237,7 +246,7 @@ fn engagement(c: &Candidate) -> Option<f64> {
         .iter()
         .filter_map(|p| {
             let base = c.followers.filter(|f| *f > 0).or(p.views.filter(|v| *v > 0))? as f64;
-            Some(p.engagements() as f64 / base)
+            Some(p.engagements() / base)
         })
         .collect();
     median(&mut v)
@@ -792,7 +801,7 @@ fn share<F: Fn(&SeenPost) -> bool>(posts: &[&SeenPost], f: F) -> f64 {
 /// What works for them, from one stored read. Plain sentences only, never causal claims.
 pub fn analyze(i: &Insight) -> Analysis {
     let mut sorted: Vec<&SeenPost> = i.posts.iter().collect();
-    sorted.sort_by(|a, b| b.engagements().cmp(&a.engagements()));
+    sorted.sort_by(|a, b| b.engagements().partial_cmp(&a.engagements()).unwrap_or(std::cmp::Ordering::Equal));
     let top_n = (sorted.len() / 5).max(1).min(sorted.len());
     let top: Vec<&SeenPost> = sorted.iter().take(top_n.max(2).min(sorted.len())).copied().collect();
     let all: Vec<&SeenPost> = sorted.clone();
@@ -890,7 +899,71 @@ mod tests {
         assert!(score(&cand("d", 1000, flood), &niches, None, false, now()).is_none(), "flooding");
         let s = score(&cand("e", 1000, vec![on(1), on(3), on(5)]), &niches, Some(900), false, now()).unwrap();
         assert_eq!(s.niches, vec!["rust"]);
-        assert_eq!(s.engagement, Some(0.05));
+        // likes=50 only → Research 0.7*50 / 1000 followers = 0.035 (was 0.05 at flat like weight 1.0).
+        assert!((s.engagement.unwrap() - 0.035).abs() < 1e-9);
+    }
+
+    #[test]
+    fn engagements_match_research_weighted_formula() {
+        let p = SeenPost {
+            likes: 10,
+            reposts: 1,
+            replies: 4,
+            bookmarks: 3,
+            ..Default::default()
+        };
+        // 5*4 + 1 + 3.5*3 + 0.7*10 = 20+1+10.5+7 = 38.5 (matches Research Sample.weighted)
+        assert!((p.engagements() - 38.5).abs() < 1e-9);
+        let reply_heavy = SeenPost { likes: 10, reposts: 2, replies: 20, bookmarks: 4, ..Default::default() };
+        let like_heavy = SeenPost { likes: 100, reposts: 2, replies: 2, bookmarks: 4, ..Default::default() };
+        // reply = 7+2+100+14 = 123; like = 70+2+10+14 = 96
+        assert!(reply_heavy.engagements() > like_heavy.engagements() + 20.0);
+        let old_reply = reply_heavy.likes + reply_heavy.reposts + reply_heavy.replies + reply_heavy.bookmarks;
+        let old_like = like_heavy.likes + like_heavy.reposts + like_heavy.replies + like_heavy.bookmarks;
+        assert!(old_like > old_reply, "fixture assumes flat sum preferred like farms");
+    }
+
+    #[test]
+    fn analysis_ranks_reply_depth_above_like_farms() {
+        let reply_win = SeenPost {
+            id: "reply-win".into(),
+            text: "11 weeks of building a sync engine".into(),
+            likes: 10,
+            replies: 15,
+            bookmarks: 2,
+            ..Default::default()
+        };
+        let like_farm = SeenPost {
+            id: "like-farm".into(),
+            text: "Shipping notes from this week".into(),
+            likes: 80,
+            ..Default::default()
+        };
+        // Flat sum: like-farm 80 > reply-win 27. Research: reply-win 89 > like-farm 56.
+        let old_reply = reply_win.likes + reply_win.reposts + reply_win.replies + reply_win.bookmarks;
+        let old_like = like_farm.likes + like_farm.reposts + like_farm.replies + like_farm.bookmarks;
+        assert!(old_like > old_reply);
+        assert!(reply_win.engagements() > like_farm.engagements());
+
+        let mut posts: Vec<SeenPost> = (0..8)
+            .map(|i| SeenPost {
+                id: format!("p{i}"),
+                text: "A plain statement about building.".into(),
+                likes: 20,
+                ..Default::default()
+            })
+            .collect();
+        posts[0] = reply_win;
+        posts[1] = like_farm;
+        let a = analyze(&Insight {
+            handle: "alice".into(),
+            followers: Some(8000),
+            posts,
+            replies: vec![],
+            read_at: NOW.into(),
+        });
+        assert_eq!(a.best_posts[0].id, "reply-win");
+        assert_eq!(a.best_posts[1].id, "like-farm");
     }
 
     #[test]
