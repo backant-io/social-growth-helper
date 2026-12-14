@@ -71,9 +71,9 @@ struct StoredMetrics {
 }
 
 impl Sample {
-    /// Replies, quotes-in-reposts and saves weigh far more than likes in X's ranker (see the research doc).
+    /// Replies stay strongest; saves (bookmarks) outrank likes by a wider margin (X favors save intent).
     pub fn weighted(&self) -> f64 {
-        5.0 * self.replies as f64 + self.reposts as f64 + 2.0 * self.bookmarks as f64 + 0.7 * self.likes as f64
+        5.0 * self.replies as f64 + self.reposts as f64 + 3.5 * self.bookmarks as f64 + 0.7 * self.likes as f64
     }
 
     /// Performance comparable across account sizes: per 1k views when views are known, else per follower.
@@ -488,6 +488,43 @@ mod tests {
         let f = features("Big news! Reply YES and I'll send it. https://x.y #a #b #c", true);
         assert!(f.bait && f.link && f.media && f.hashtags == 3);
         assert!(!features("Replying to everyone later today with notes.", false).bait);
+    }
+
+    #[test]
+    fn weighted_formula_keeps_replies_strongest_and_saves_above_likes() {
+        let base = Sample {
+            platform_post_id: "w".into(),
+            text: "weighted formula fixture".into(),
+            followers: Some(1000),
+            has_media: false,
+            likes: 0,
+            reposts: 0,
+            replies: 0,
+            bookmarks: 0,
+            views: Some(1000),
+        };
+        assert_eq!(
+            Sample { replies: 1, ..base.clone() }.weighted(),
+            5.0,
+            "one reply is the unit reply weight"
+        );
+        assert_eq!(
+            Sample { bookmarks: 1, ..base.clone() }.weighted(),
+            3.5,
+            "one save weighs 3.5 (above like, below reply)"
+        );
+        assert_eq!(Sample { likes: 1, ..base.clone() }.weighted(), 0.7);
+        assert_eq!(Sample { reposts: 1, ..base }.weighted(), 1.0);
+        // Same count of saves beats the same count of likes; replies still beat saves.
+        let likes_heavy = Sample { likes: 10, bookmarks: 0, replies: 0, reposts: 0, ..s("l", "likes heavy post text here", 0, 1000) };
+        let saves_heavy = Sample { likes: 0, bookmarks: 10, replies: 0, reposts: 0, ..s("b", "saves heavy post text here", 0, 1000) };
+        let replies_heavy = Sample { likes: 0, bookmarks: 0, replies: 10, reposts: 0, ..s("r", "replies heavy post text here", 0, 1000) };
+        assert!(saves_heavy.weighted() > likes_heavy.weighted());
+        assert!(replies_heavy.weighted() > saves_heavy.weighted());
+        assert_eq!(
+            Sample { likes: 10, bookmarks: 2, replies: 3, reposts: 1, ..s("full", "full weighted post text here", 0, 1000) }.weighted(),
+            5.0 * 3.0 + 1.0 + 3.5 * 2.0 + 0.7 * 10.0
+        );
     }
 
     #[test]
