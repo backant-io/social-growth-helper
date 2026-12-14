@@ -232,6 +232,18 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules — own posts with a hashtag vs without (scout-style hashtag_count).
+    if let Some((a, b)) = split(&scored, |p| Some(crate::scout::outlier::hashtag_count(&p.text) > 0), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 {
+                "Posts with hashtags did better than posts without.".into()
+            } else {
+                "Posts with hashtags did worse than posts without.".into()
+            };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -501,6 +513,48 @@ mod tests {
         assert!(
             patterns(&lonely).iter().all(|x| !x.text.contains("open-loop")),
             "one open-loop post is not a pattern"
+        );
+    }
+
+    #[test]
+    fn hashtag_patterns_need_a_clear_gap_and_enough_posts() {
+        let tag_wins = vec![
+            post(2.4, None, "Quiet shipping compounds #buildinpublic"),
+            post(2.0, None, "Measure depth not vanity #growth"),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&tag_wins);
+        assert!(p.iter().any(|x| x.text == "Posts with hashtags did better than posts without."), "{p:?}");
+
+        let tag_worse = vec![
+            post(0.7, None, "Tag stuffing rarely helps #spam #noise"),
+            post(0.8, None, "Another tagged flop #meh"),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&tag_worse);
+        assert!(p.iter().any(|x| x.text == "Posts with hashtags did worse than posts without."), "{p:?}");
+
+        let flat = vec![
+            post(1.0, None, "A tagged post that stayed flat #flat"),
+            post(1.1, None, "Another tag with no lift #also"),
+            post(1.0, None, "Plain statement without a hashtag."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(
+            patterns(&flat).iter().all(|x| !x.text.contains("hashtag")),
+            "flat scores must not invent a hashtag pattern"
+        );
+
+        let lonely = vec![
+            post(3.0, None, "One lonely tagged note #solo"),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(
+            patterns(&lonely).iter().all(|x| !x.text.contains("hashtag")),
+            "one hashtag post is not a pattern"
         );
     }
 
