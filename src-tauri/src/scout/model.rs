@@ -214,14 +214,15 @@ pub const VELOCITY_LIKE_WEIGHT: f64 = 0.7;
 
 /// Reply weight in [`velocity`].
 ///
-/// Matches scout outlier `REPLY_WEIGHT` (`1.5 → 3.0`): a modest step toward Research's heavier
-/// reply emphasis so conversation counts more than likes, without retuning repost/bookmark coeffs.
-pub const VELOCITY_REPLY_WEIGHT: f64 = 3.0;
+/// Research / What worked use `5.0 * replies`. Velocity stepped `1.5 → 3.0` with outlier; this
+/// finishes the Research match (`3.0 → 5.0`) so conversation outranks like/repost farms in
+/// velocity without retuning likes, reposts, or `VELOCITY_BOOKMARK_WEIGHT`.
+pub const VELOCITY_REPLY_WEIGHT: f64 = 5.0;
 
 /// Bookmark / save weight in [`velocity`].
 ///
 /// Matches scout outlier / Research saves (`2.0 → 3.5`) so save-intent posts rise in velocity
-/// without retuning likes, reposts, or the reply coeff already aligned at 3.0.
+/// without retuning likes, reposts, or the reply coeff.
 pub const VELOCITY_BOOKMARK_WEIGHT: f64 = 3.5;
 
 /// Engagement per minute, weighted toward the signals that predict reply headroom. Age is floored at
@@ -323,13 +324,14 @@ mod tests {
     }
 
     #[test]
-    fn velocity_reply_weight_matches_outlier_spirit() {
-        assert!((VELOCITY_REPLY_WEIGHT - 3.0).abs() < 1e-9);
-        // Floor age = 5 min → divide by 5. likes=10, replies=10 → weighted 7+30=37 → velocity 7.4.
+    fn velocity_reply_weight_matches_research() {
+        assert!((VELOCITY_REPLY_WEIGHT - 5.0).abs() < 1e-9);
+        // Floor age = 5 min → divide by 5. likes=10, replies=10 → weighted 7+50=57 → velocity 11.4.
         let m = Metrics { likes: 10, replies: 10, ..Default::default() };
-        assert!((velocity(&m, 300) - 7.4).abs() < 1e-9);
-        let old_style = (m.likes as f64 + 1.5 * m.replies as f64) / 5.0;
-        assert!(velocity(&m, 300) > old_style + 1.5);
+        assert!((velocity(&m, 300) - 11.4).abs() < 1e-9);
+        // Prior halfway step used reply 3.0 → weighted 7+30=37 → velocity 7.4.
+        let halfway = (VELOCITY_LIKE_WEIGHT * m.likes as f64 + 3.0 * m.replies as f64) / 5.0;
+        assert!(velocity(&m, 300) > halfway + 3.0);
     }
 
     #[test]
@@ -339,8 +341,8 @@ mod tests {
         let age = 600; // 10 minutes
         let reply_v = velocity(&reply_heavy, age);
         let like_v = velocity(&like_heavy, age);
-        // At like 0.7 + reply 3.0 + bookmark 3.5: reply = (7+4+60+14)/10 = 8.5; like = (28+4+12+14)/10 = 5.8.
-        assert!(reply_v > like_v + 1.5, "reply={reply_v} like={like_v}");
+        // At like 0.7 + reply 5.0 + bookmark 3.5: reply = (7+4+100+14)/10 = 12.5; like = (28+4+20+14)/10 = 6.6.
+        assert!(reply_v > like_v + 4.0, "reply={reply_v} like={like_v}");
         let old_reply = (reply_heavy.likes as f64
             + 2.0 * reply_heavy.reposts as f64
             + 1.5 * reply_heavy.replies as f64
