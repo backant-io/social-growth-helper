@@ -1,5 +1,7 @@
-//! What worked: our own published posts with mature stats, normalized against our own median, the posts that
-//! worked and the ones that didn't, and up to three plain-sentence patterns. Reads SQLite only.
+//! What worked: our own published posts with mature stats, ranked by engagement depth per 1k
+//! impressions (replies / bookmarks / reposts outweigh likes), normalized against our own median.
+//! Surfaces the posts that worked and the ones that didn't, plus up to three plain-sentence patterns.
+//! Reads SQLite only.
 
 use super::profiles::hook_kind;
 use crate::error::{AppError, AppResult};
@@ -14,6 +16,17 @@ const WORKED_AT: f64 = 1.2;
 const DIDNT_AT: f64 = 0.8;
 const EARLY_BELOW: usize = 10;
 const MIN_GROUP: usize = 2;
+
+/// Same spirit as Research `Sample.weighted`: replies and saves beat likes; reposts still count.
+fn depth_weighted(p: &OwnPost) -> f64 {
+    5.0 * p.replies as f64 + p.reposts as f64 + 2.0 * p.bookmarks as f64 + 0.7 * p.likes as f64
+}
+
+/// Depth engagement per 1k impressions so reach alone cannot dominate the rank.
+fn depth_per_1k(p: &OwnPost) -> Option<f64> {
+    let impressions = p.impressions.filter(|&v| v > 0)?;
+    Some(depth_weighted(p) * 1000.0 / impressions as f64)
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct OwnPost {
@@ -142,11 +155,11 @@ pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OwnPost>, Opt
             score: None,
         });
     }
-    let mut base: Vec<f64> = out.iter().filter(|p| p.mature).filter_map(|p| p.impressions.map(|v| v as f64)).collect();
+    let mut base: Vec<f64> = out.iter().filter(|p| p.mature).filter_map(depth_per_1k).collect();
     if base.len() >= MIN_BASELINE_ITEMS {
         if let Some(m) = median(&mut base).filter(|m| *m > 0.0) {
             for p in out.iter_mut().filter(|p| p.mature) {
-                p.score = p.impressions.map(|v| ((v as f64 / m) * 10.0).round() / 10.0);
+                p.score = depth_per_1k(p).map(|d| ((d / m) * 10.0).round() / 10.0);
             }
         }
     }
@@ -271,11 +284,34 @@ mod tests {
     use super::*;
     use crate::drafts::repo::testutil::db;
 
-    fn snap(conn: &Connection, profile: &str, post: &str, draft: Option<&str>, impressions: i64, replies: i64, text: &str) {
+    fn snap(
+        conn: &Connection,
+        profile: &str,
+        post: &str,
+        draft: Option<&str>,
+        impressions: i64,
+        likes: i64,
+        replies: i64,
+        reposts: i64,
+        bookmarks: i64,
+        text: &str,
+    ) {
         conn.execute(
             "INSERT INTO analytics_snapshots (id, profile_id, scope, platform_post_id, draft_kind, draft_id, captured_at, age_hours, impressions, likes, replies, reposts, bookmarks, raw_json)
-             VALUES (?1, ?2, 'post', ?3, ?4, ?5, '2026-12-10T10:00:00Z', 30, ?6, 1, ?7, 0, 0, ?8)",
-            params![format!("s{post}"), profile, post, if draft.is_some() { "ogc" } else { "external" }, draft, impressions, replies, serde_json::json!({ "text": text }).to_string()],
+             VALUES (?1, ?2, 'post', ?3, ?4, ?5, '2026-12-10T10:00:00Z', 30, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                format!("s{post}"),
+                profile,
+                post,
+                if draft.is_some() { "ogc" } else { "external" },
+                draft,
+                impressions,
+                likes,
+                replies,
+                reposts,
+                bookmarks,
+                serde_json::json!({ "text": text }).to_string()
+            ],
         )
         .unwrap();
     }
@@ -305,19 +341,42 @@ mod tests {
     fn needs_three_mature_posts_then_splits_worked_and_didnt() {
         let (conn, profile) = db();
         conn.execute("UPDATE profiles SET handle = 'pavel' WHERE id = ?1", [&profile]).unwrap();
-        snap(&conn, &profile, "1", None, 1000, 2, "first post");
-        snap(&conn, &profile, "2", None, 1000, 2, "second post");
+        // Same depth/1k on the first two → baseline; post 3 deep replies; post 4 flat.
+        snap(&conn, &profile, "1", None, 1000, 1, 2, 0, 0, "first post");
+        snap(&conn, &profile, "2", None, 1000, 1, 2, 0, 0, "second post");
         let v = view(&conn, &profile).unwrap();
         assert_eq!((v.mature_posts, v.worked.len(), v.didnt.len()), (2, 0, 0), "no baseline below 3 posts");
-        snap(&conn, &profile, "3", None, 3000, 9, "third post went well");
-        snap(&conn, &profile, "4", None, 200, 0, "fourth flopped");
+        snap(&conn, &profile, "3", None, 1000, 1, 9, 0, 0, "third post went well");
+        snap(&conn, &profile, "4", None, 1000, 1, 0, 0, 0, "fourth flopped");
         let v = view(&conn, &profile).unwrap();
         assert!(v.early);
         assert_eq!(v.worked[0].platform_post_id, "3");
-        assert_eq!(v.worked[0].score, Some(3.0));
+        // depth/1k: [10.7, 10.7, 45.7, 0.7]; median 10.7 → 45.7/10.7 ≈ 4.3
+        assert_eq!(v.worked[0].score, Some(4.3));
         assert_eq!(v.didnt[0].platform_post_id, "4");
         assert_eq!(v.worked[0].url, "https://x.com/pavel/status/3");
         assert!(!own_candidate(&conn, &profile, "3").unwrap().is_empty());
+    }
+
+    #[test]
+    fn high_impressions_low_depth_loses_to_deeper_lower_reach() {
+        let (conn, profile) = db();
+        conn.execute("UPDATE profiles SET handle = 'pavel' WHERE id = ?1", [&profile]).unwrap();
+        // Viral reach but almost no replies/saves/reposts.
+        snap(&conn, &profile, "reach", None, 50_000, 200, 1, 0, 0, "huge impressions thin depth");
+        // Modest reach, strong reply + bookmark depth.
+        snap(&conn, &profile, "depth", None, 2_000, 10, 20, 5, 15, "lower reach deeper engagement");
+        // Two more mature posts so baseline exists; mid depth.
+        snap(&conn, &profile, "mid_a", None, 5_000, 20, 4, 1, 2, "mid a");
+        snap(&conn, &profile, "mid_b", None, 5_000, 20, 4, 1, 2, "mid b");
+        let v = view(&conn, &profile).unwrap();
+        assert_eq!(v.worked[0].platform_post_id, "depth", "depth per 1k must beat raw impressions");
+        let depth_score = v.worked[0].score.unwrap();
+        let (posts, _) = load(&conn, &profile).unwrap();
+        let reach_score = posts.iter().find(|p| p.platform_post_id == "reach").and_then(|p| p.score).unwrap();
+        assert!(depth_score > reach_score, "depth {depth_score} should beat reach {reach_score}");
+        assert!(reach_score <= DIDNT_AT, "thin depth on huge reach should rank as didn't work");
+        assert_eq!(v.didnt[0].platform_post_id, "reach");
     }
 
     #[test]
@@ -329,5 +388,31 @@ mod tests {
         assert!(patterns(&flat).iter().all(|p| !p.text.contains("media")));
         let lonely = vec![post(3.0, Some(true), "a"), post(1.0, Some(false), "c"), post(1.0, Some(false), "d")];
         assert!(patterns(&lonely).iter().all(|p| !p.text.contains("media")), "one media post is not a pattern");
+    }
+
+    #[test]
+    fn depth_per_1k_matches_research_weighted_spirit() {
+        let p = OwnPost {
+            platform_post_id: "x".into(),
+            text: "x".into(),
+            posted_at: None,
+            url: String::new(),
+            template_id: None,
+            template_name: None,
+            template_from: None,
+            has_media: None,
+            answered_first_hour: None,
+            impressions: Some(1000),
+            likes: 10,
+            replies: 4,
+            reposts: 2,
+            bookmarks: 3,
+            mature: true,
+            score: None,
+        };
+        // 5*4 + 2 + 2*3 + 0.7*10 = 20+2+6+7 = 35 per 1k
+        assert!((depth_weighted(&p) - 35.0).abs() < 1e-9);
+        assert!((depth_per_1k(&p).unwrap() - 35.0).abs() < 1e-9);
+        assert!(depth_per_1k(&OwnPost { impressions: Some(0), ..p.clone() }).is_none());
     }
 }
