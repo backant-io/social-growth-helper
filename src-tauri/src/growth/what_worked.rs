@@ -219,11 +219,12 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
-    // Same gap rules as question — design §3.2 hook_type (number / contrarian / list) must accumulate for own posts.
+    // Same gap rules as question — design §3.2 hook_type (number / contrarian / list / story) must accumulate for own posts.
     for (kind, better, worse) in [
         ("number", "Number-led hooks did better than other openings.", "Number-led hooks did worse than other openings."),
         ("contrarian", "Contrarian hooks did better than other openings.", "Contrarian hooks did worse than other openings."),
         ("list", "List posts did better than other openings.", "List posts did worse than other openings."),
+        ("story", "Story hooks did better than other openings.", "Story hooks did worse than other openings."),
     ] {
         if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == kind), score) {
             let r = ratio(a, b);
@@ -447,6 +448,42 @@ mod tests {
             post(1.0, None, "Plain B"),
         ];
         assert!(patterns(&lonely_number).iter().all(|x| !x.text.contains("Number-led")), "one number post is not a pattern");
+    }
+
+    #[test]
+    fn story_hooks_accumulate_when_the_gap_is_clear() {
+        let story_wins = vec![
+            post(2.4, None, "I shipped one quiet fix every day for a month."),
+            post(2.1, None, "Last week I stopped guessing and measured replies."),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&story_wins);
+        assert!(p.iter().any(|x| x.text == "Story hooks did better than other openings."), "{p:?}");
+
+        let story_worse = vec![
+            post(0.7, None, "I opened with my own story and it fell flat."),
+            post(0.8, None, "Yesterday I told a long anecdote nobody finished."),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&story_worse);
+        assert!(p.iter().any(|x| x.text == "Story hooks did worse than other openings."), "{p:?}");
+
+        let flat_stories = vec![
+            post(1.0, None, "I barely moved the needle this week."),
+            post(1.1, None, "My usual cadence stayed flat."),
+            post(1.0, None, "Plain statement without a story lead."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(patterns(&flat_stories).iter().all(|x| !x.text.contains("Story")), "flat scores must not invent a story pattern");
+
+        let lonely_story = vec![
+            post(3.0, None, "When I finally measured depth, the ranking flipped."),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(patterns(&lonely_story).iter().all(|x| !x.text.contains("Story")), "one story post is not a pattern");
     }
 
     #[test]
