@@ -220,6 +220,18 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules — Scout open-loop cues (lesson / framework / ask / hot take) vs posts without.
+    if let Some((a, b)) = split(&scored, |p| Some(crate::scout::outlier::has_open_loop_cue(&p.text)), score) {
+        let r = ratio(a, b);
+        if strength(r) >= 1.3 {
+            let text = if r > 1.0 {
+                "Posts with open-loop cues did better than posts without.".into()
+            } else {
+                "Posts with open-loop cues did worse than posts without.".into()
+            };
+            found.push((strength(r), Pattern { text, template_id: None }));
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == "question"), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -447,6 +459,49 @@ mod tests {
             post(1.0, None, "Plain B"),
         ];
         assert!(patterns(&lonely).iter().all(|x| !x.text.contains("links")), "one link post is not a pattern");
+    }
+
+    #[test]
+    fn open_loop_patterns_need_a_clear_gap_and_enough_posts() {
+        // Prefer lesson/framework cues so this bucket is not confused with ? question hooks.
+        let cue_wins = vec![
+            post(2.4, None, "One framework that kept replies honest."),
+            post(2.0, None, "The lesson from a quiet week of shipping."),
+            post(0.8, None, "Quiet shipping still compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&cue_wins);
+        assert!(p.iter().any(|x| x.text == "Posts with open-loop cues did better than posts without."), "{p:?}");
+
+        let cue_worse = vec![
+            post(0.7, None, "A framework nobody asked for."),
+            post(0.8, None, "Hard lesson from oversharing process."),
+            post(2.2, None, "Quiet shipping still works."),
+            post(2.0, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&cue_worse);
+        assert!(p.iter().any(|x| x.text == "Posts with open-loop cues did worse than posts without."), "{p:?}");
+
+        let flat = vec![
+            post(1.0, None, "A framework that barely moved anything."),
+            post(1.1, None, "A lesson that stayed flat."),
+            post(1.0, None, "Plain statement without an open loop."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(
+            patterns(&flat).iter().all(|x| !x.text.contains("open-loop")),
+            "flat scores must not invent an open-loop pattern"
+        );
+
+        let lonely = vec![
+            post(3.0, None, "One lonely framework note."),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(
+            patterns(&lonely).iter().all(|x| !x.text.contains("open-loop")),
+            "one open-loop post is not a pattern"
+        );
     }
 
     #[test]
