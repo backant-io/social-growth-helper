@@ -10,7 +10,10 @@ import {
   statusLabel,
   fillSkeleton,
   fileName,
+  mediaChipLabel,
+  mediaKindFromPath,
   parsePaths,
+  postConfirmMediaLine,
   percent,
   postLength,
   bestTimeHourLabel,
@@ -55,6 +58,21 @@ describe("parsePaths", () => {
   it("takes the last segment as the file name", () => {
     expect(fileName("/a/b/c.png")).toBe("c.png");
     expect(fileName("C:\\a\\c.png")).toBe("c.png");
+  });
+});
+
+describe("compose media labels", () => {
+  it("classifies gif, video and image paths", () => {
+    expect(mediaKindFromPath("/tmp/demo.gif")).toBe("gif");
+    expect(mediaKindFromPath("/tmp/clip.MP4")).toBe("video");
+    expect(mediaKindFromPath("chart.webp")).toBe("image");
+  });
+
+  it("labels chips and confirm lines calmly", () => {
+    expect(mediaChipLabel("/a/loop.gif")).toBe("GIF · loop.gif");
+    expect(postConfirmMediaLine(["/a/x.gif"])).toBe("With 1 GIF");
+    expect(postConfirmMediaLine(["/a/1.png", "/a/2.jpg"])).toBe("With 2 images");
+    expect(postConfirmMediaLine(["/a/1.png", "/a/v.mov"])).toBe("With 1 image and a video");
   });
 });
 

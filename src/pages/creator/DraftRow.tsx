@@ -1,7 +1,8 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { composeQualityFlags } from "../../lib/composeQuality";
-import { canEdit, canQueue, canSave, fileName, hasPlaceholders, parsePaths, postLength, similarityNote } from "../../lib/creator";
+import { canEdit, canQueue, canSave, hasPlaceholders, mediaChipLabel, parsePaths, postConfirmMediaLine, postLength, similarityNote } from "../../lib/creator";
+import { pickComposeMediaFiles } from "../../lib/pickComposeMedia";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { creatorApi } from "../../lib/creatorApi";
 import type { OgcDraft } from "../../lib/types";
@@ -132,8 +133,7 @@ export function DraftRow({
     }
   }
 
-  async function attach() {
-    const paths = parsePaths(pathInput);
+  async function attachPaths(paths: string[]) {
     if (!paths.length) return;
     const d = await run(() => api.setMedia(draft.id, [...draft.media_paths, ...paths]));
     if (d) {
@@ -141,6 +141,15 @@ export function DraftRow({
       setPathInput("");
       setMediaOpen(false);
     }
+  }
+
+  async function attach() {
+    await attachPaths(parsePaths(pathInput));
+  }
+
+  async function chooseMediaFiles() {
+    const picked = await pickComposeMediaFiles();
+    await attachPaths(picked);
   }
 
   async function removeMedia(path: string) {
@@ -187,9 +196,9 @@ export function DraftRow({
         <ul className="mt-2 flex flex-wrap gap-1.5 text-xs" aria-label="Attached media">
           {draft.media_paths.map((p) => (
             <li key={p} className="flex items-center gap-1 rounded-full border border-zinc-300 px-2 py-0.5 dark:border-zinc-700" title={p}>
-              {fileName(p)}
+              {mediaChipLabel(p)}
               {editable && (
-                <button type="button" aria-label={`Remove ${fileName(p)}`} className="opacity-60 hover:opacity-100" disabled={busy} onClick={() => removeMedia(p)}>
+                <button type="button" aria-label={`Remove ${mediaChipLabel(p)}`} className="opacity-60 hover:opacity-100" disabled={busy} onClick={() => removeMedia(p)}>
                   ×
                 </button>
               )}
@@ -214,7 +223,7 @@ export function DraftRow({
             void attach();
           }}
         >
-          <input aria-label="Media file path" className={`${field} font-mono text-xs`} value={pathInput} onChange={(e) => setPathInput(e.target.value)} placeholder="Drop files on the draft, or paste a file path" autoFocus />
+          <input aria-label="Media file path" className={`${field} font-mono text-xs`} value={pathInput} onChange={(e) => setPathInput(e.target.value)} placeholder="Paste an absolute file path" autoFocus />
           <button type="submit" className={btn} disabled={busy || !pathInput.trim()}>
             Attach
           </button>
@@ -224,8 +233,24 @@ export function DraftRow({
       {editable && (
         <div className="mt-1 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1">
-            <button type="button" className={`${iconBtn} px-2.5 text-xs font-medium`} disabled={busy} onClick={() => setMediaOpen((v) => !v)} aria-expanded={mediaOpen}>
+            <button
+              type="button"
+              className={`${iconBtn} px-2.5 text-xs font-medium`}
+              disabled={busy}
+              title="Attach images, a GIF or video — or drop files on the draft"
+              onClick={() => void chooseMediaFiles()}
+            >
               + Media
+            </button>
+            <button
+              type="button"
+              className={`${iconBtn} px-2 text-xs`}
+              disabled={busy}
+              onClick={() => setMediaOpen((v) => !v)}
+              aria-expanded={mediaOpen}
+              title="Paste an absolute file path"
+            >
+              Path
             </button>
             {onRewrite && (
               <button
@@ -366,10 +391,8 @@ export function DraftRow({
           }
         >
           <blockquote className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm whitespace-pre-wrap dark:border-zinc-800 dark:bg-zinc-900">{confirming.edited_text}</blockquote>
-          {confirming.media_paths.length > 0 && (
-            <p className={`mt-2 text-xs ${muted}`}>
-              With {confirming.media_paths.length} {confirming.media_paths.length === 1 ? "attachment" : "attachments"}
-            </p>
+          {postConfirmMediaLine(confirming.media_paths) && (
+            <p className={`mt-2 text-xs ${muted}`}>{postConfirmMediaLine(confirming.media_paths)}</p>
           )}
           {warnings.map((w) => (
             <p key={w} className="mt-2 text-sm text-amber-600 dark:text-amber-400">

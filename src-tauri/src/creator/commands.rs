@@ -103,6 +103,17 @@ pub fn creator_set_media(state: State<'_, AppState>, id: String, paths: Vec<Stri
     drafts::set_media(&db, &state.profile_id, &id, &paths)
 }
 
+/// Native file picker for Compose media. Returns absolute paths only; cancel yields an empty list.
+#[tauri::command]
+pub fn creator_pick_media_files() -> AppResult<Vec<String>> {
+    let paths = rfd::FileDialog::new()
+        .set_title("Attach images, a GIF or video")
+        .add_filter("All supported", &["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov"])
+        .pick_files()
+        .unwrap_or_default();
+    Ok(paths.into_iter().map(|p| p.display().to_string()).collect())
+}
+
 #[tauri::command]
 pub fn creator_discard(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();

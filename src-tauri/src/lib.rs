@@ -268,6 +268,7 @@ pub fn run() {
             creator::commands::creator_drafts,
             creator::commands::creator_edit,
             creator::commands::creator_set_media,
+            creator::commands::creator_pick_media_files,
             creator::commands::creator_discard,
             creator::commands::creator_reopen,
             creator::commands::creator_publish,

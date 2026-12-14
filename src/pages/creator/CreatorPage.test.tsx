@@ -73,7 +73,24 @@ describe("Draft row", () => {
     expect(html).not.toContain("Open the X window");
     expect(html).toContain(">Post<");
     expect(html).toContain("+ Media");
+    expect(html).toContain(">Path<");
     expect(html).toContain(">Queue<");
+  });
+
+  it("labels GIF attachments and keeps Post confirm as the gate", () => {
+    const html = renderToStaticMarkup(
+      <DraftRow
+        draft={draft({ media_paths: ["/tmp/loop.gif"] })}
+        threshold={0.5}
+        maxChars={280}
+        locked={false}
+        onChanged={() => undefined}
+        onRemoved={() => undefined}
+      />,
+    );
+    expect(html).toContain("GIF · loop.gif");
+    expect(html).toContain("Attach images, a GIF or video");
+    expect(html).not.toContain("Post this to X?");
   });
 
   it("offers Edit assist beside Post, and Post still opens confirm rather than sending", () => {
@@ -150,10 +167,19 @@ describe("Post queue ownership gate", () => {
 
   it("shows queued items with Post that still requires confirm — never auto-send copy", () => {
     const html = renderToStaticMarkup(
-      <QueuePanel items={[item(), item({ id: "q2", draft_id: "d2", scheduled_for: "2099-01-01T12:00:00Z", draft: draft({ id: "d2", edited_text: "later" }) })]} locked={false} onChanged={() => undefined} onDraftChanged={() => undefined} />,
+      <QueuePanel
+        items={[
+          item({ draft: draft({ edited_text: "queued text", media_paths: ["/tmp/loop.gif"] }) }),
+          item({ id: "q2", draft_id: "d2", scheduled_for: "2099-01-01T12:00:00Z", draft: draft({ id: "d2", edited_text: "later" }) }),
+        ]}
+        locked={false}
+        onChanged={() => undefined}
+        onDraftChanged={() => undefined}
+      />,
     );
     expect(html).toContain("Queue · 2");
     expect(html).toContain("queued text");
+    expect(html).toContain("With 1 GIF");
     expect(html).toContain("Nothing posts until you confirm.");
     expect(html).not.toContain("Autopilot");
     expect(html).not.toContain("auto-post");
