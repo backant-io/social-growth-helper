@@ -407,6 +407,26 @@ pub(crate) fn is_transient_input_timeout(err: &str) -> bool {
     (timed_out && input_like) || focus_like
 }
 
+/// CDP / Chrome vanished mid-session: the websocket dropped, the driver reports disconnected, or the window is
+/// gone. With a [`BrowserRelauncher`] these must not burn the hard soft-error budget — reopen and keep going.
+/// Without a relauncher they still count as hard failures (nothing to reconnect to).
+pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    [
+        "browser not connected",
+        "the browser window is not open",
+        "websocket",
+        "disconnected",
+        "connection reset",
+        "broken pipe",
+        "connection closed",
+        "target closed",
+        "session closed",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
 /// Handles a transient browser error: logs it, waits with growing delays, reopens the window if it is gone, reloads
 /// the feed page, and tells the caller to carry on. Returns `false` only when the error is not recoverable
 /// (retries used up, or the window cannot be reopened). The session is never finished by a single error.
@@ -429,10 +449,17 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         return true;
     }
     let transient_timeout = is_transient_input_timeout(err);
+    // Only skip the hard budget when Scout can reopen the managed browser; otherwise disconnects still fail out.
+    let reconnectable = env.relaunch.is_some() && is_reconnectable_disconnect(err);
+    let ride_out = transient_timeout || reconnectable;
     let first_in_streak = !strikes.any();
-    let attempt = if transient_timeout {
+    let attempt = if ride_out {
         strikes.transient = strikes.transient.saturating_add(1);
-        log::warn!("scout {session_id}: transient focus/input timeout while trying to {what} ({err}); backing off (attempt {})", strikes.transient);
+        if reconnectable {
+            log::warn!("scout {session_id}: browser disconnected while trying to {what} ({err}); reopening (attempt {})", strikes.transient);
+        } else {
+            log::warn!("scout {session_id}: transient focus/input timeout while trying to {what} ({err}); backing off (attempt {})", strikes.transient);
+        }
         strikes.transient
     } else {
         strikes.hard = strikes.hard.saturating_add(1);
@@ -448,7 +475,7 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         env.sink.emit("scout:error", json!({ "message": format!("Scout stopped: {why}") }));
         record_activity(env, "error", "Scout could not recover from a browser error", Some(why), Some(false));
     };
-    if !transient_timeout && attempt > MAX_SOFT_ERRORS {
+    if !ride_out && attempt > MAX_SOFT_ERRORS {
         give_up(&format!("could not {what} after {MAX_SOFT_ERRORS} retries ({err})"));
         if !env.browser.is_running().await {
             report_halt(env.sink, BrowserState::Crashed, "scout");
@@ -477,7 +504,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         }
         relaunched = true;
     }
-    if !transient_timeout || relaunched {
+    // Focus timeouts leave the feed where it is; disconnects and hard errors reload after recovery.
+    if !transient_timeout || relaunched || reconnectable {
         let _ = env
             .cancellable(async {
                 let d = env.browser.lock().await;
@@ -1968,6 +1996,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_cdp_disconnects_with_relaunch_never_burn_the_hard_budget() {
+        // Flaky CDP: Chrome disappears more times than MAX_SOFT_ERRORS. With a relauncher those
+        // must not consume the hard budget — only intentional close / hard failures do.
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let svc = Arc::new(browser(&mock).await);
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let reopen = Reopen { svc: svc.clone(), times: times.clone(), on_purpose: false };
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = ScoutEnv { relaunch: Some(&reopen), ..env(&f, &svc, Arc::new(UnconfiguredProvider)) };
+        let mut strikes = Strikes::default();
+        for _ in 0..MAX_SOFT_ERRORS + 4 {
+            mock.crash();
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "read the page", "browser not connected", X_HOME_URL, false).await,
+                "reconnectable disconnect must keep going"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert_eq!(times.load(Ordering::SeqCst), MAX_SOFT_ERRORS + 4);
+        assert!(
+            soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+            "a hard error after a reconnect burst still gets its full retries"
+        );
+        assert_eq!(strikes.hard, 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_without_relauncher_still_uses_the_hard_budget() {
+        let mock = MockDriver::new();
+        let m = mock.clone();
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        let mock = mock.with_eval_fn(move |js| {
+            if js.contains("const REPLYING") && reads.fetch_add(1, Ordering::SeqCst) >= 1 {
+                m.crash();
+            }
+            feed(12, 0)
+        });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        // No relauncher: same wording as a CDP drop, but nothing to reopen → hard budget applies.
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "browser_error");
+        assert!(f.sink.0.lock().unwrap().iter().any(|(e, _)| e == "scout:error"));
+    }
+
+    #[tokio::test]
     async fn a_window_closed_on_purpose_ends_the_session_as_a_hard_failure() {
         let mock = MockDriver::new();
         let svc = Arc::new(BrowserService::new(Box::new(mock)));
@@ -2181,6 +2259,26 @@ mod tests {
         }
         for e in ["mock evaluation failure", "mock wheel failure", "the browser window is not open", "browser not connected", "timed out: page load"] {
             assert!(!is_transient_input_timeout(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn cdp_disconnect_wording_is_reconnectable() {
+        for e in [
+            "browser not connected",
+            "the browser window is not open",
+            "websocket connect failed: Connection reset by peer",
+            "Disconnected",
+            "broken pipe",
+            "Target closed",
+            "session closed",
+            "connection closed",
+        ] {
+            assert!(is_reconnectable_disconnect(e), "{e}");
+            assert!(!is_transient_input_timeout(e), "disconnects are reconnectable, not focus timeouts: {e}");
+        }
+        for e in ["mock evaluation failure", "mock wheel failure", "timed out: page load", "cdp error -32000: Target window is not focused"] {
+            assert!(!is_reconnectable_disconnect(e), "{e}");
         }
     }
 
