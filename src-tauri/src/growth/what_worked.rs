@@ -219,6 +219,20 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
+    // Same gap rules as question — design §3.2 hook_type (number / contrarian / list) must accumulate for own posts.
+    for (kind, better, worse) in [
+        ("number", "Number-led hooks did better than other openings.", "Number-led hooks did worse than other openings."),
+        ("contrarian", "Contrarian hooks did better than other openings.", "Contrarian hooks did worse than other openings."),
+        ("list", "List posts did better than other openings.", "List posts did worse than other openings."),
+    ] {
+        if let Some((a, b)) = split(&scored, |p| Some(hook_kind(&p.text) == kind), score) {
+            let r = ratio(a, b);
+            if strength(r) >= 1.3 {
+                let text = if r > 1.0 { better.into() } else { worse.into() };
+                found.push((strength(r), Pattern { text, template_id: None }));
+            }
+        }
+    }
     if let Some((a, b)) = split(&scored, |p| Some(p.text.chars().count() < 120), score) {
         let r = ratio(a, b);
         if strength(r) >= 1.3 {
@@ -388,6 +402,51 @@ mod tests {
         assert!(patterns(&flat).iter().all(|p| !p.text.contains("media")));
         let lonely = vec![post(3.0, Some(true), "a"), post(1.0, Some(false), "c"), post(1.0, Some(false), "d")];
         assert!(patterns(&lonely).iter().all(|p| !p.text.contains("media")), "one media post is not a pattern");
+    }
+
+    #[test]
+    fn number_contrarian_and_list_hooks_accumulate_when_the_gap_is_clear() {
+        let number_wins = vec![
+            post(2.4, None, "11 weeks of shipping one fix a day"),
+            post(2.2, None, "3 metrics that actually moved the needle"),
+            post(0.8, None, "Shipping quietly compounds."),
+            post(0.9, None, "Keep the feedback loop short."),
+        ];
+        let p = patterns(&number_wins);
+        assert!(p.iter().any(|x| x.text == "Number-led hooks did better than other openings."), "{p:?}");
+
+        let contrarian_wins = vec![
+            post(2.5, None, "Unpopular opinion: tests are the docs"),
+            post(2.1, None, "Hot take: fewer features, more trust"),
+            post(0.7, None, "Quiet shipping still works."),
+            post(0.8, None, "Small releases beat big launches."),
+        ];
+        let p = patterns(&contrarian_wins);
+        assert!(p.iter().any(|x| x.text == "Contrarian hooks did better than other openings."), "{p:?}");
+
+        let list_wins = vec![
+            post(2.3, None, "- one\n- two\n- three"),
+            post(2.0, None, "1. scope\n2. ship\n3. measure"),
+            post(0.8, None, "A single sharp claim beats a pile."),
+            post(0.9, None, "One lesson per post is enough."),
+        ];
+        let p = patterns(&list_wins);
+        assert!(p.iter().any(|x| x.text == "List posts did better than other openings."), "{p:?}");
+
+        let flat_numbers = vec![
+            post(1.0, None, "5 tips that barely moved anything"),
+            post(1.1, None, "2 hours later nothing changed"),
+            post(1.0, None, "Plain statement without a lead number."),
+            post(1.0, None, "Another plain statement here."),
+        ];
+        assert!(patterns(&flat_numbers).iter().all(|x| !x.text.contains("Number-led")), "flat scores must not invent a number pattern");
+
+        let lonely_number = vec![
+            post(3.0, None, "9 months to a boring green deploy"),
+            post(1.0, None, "Plain A"),
+            post(1.0, None, "Plain B"),
+        ];
+        assert!(patterns(&lonely_number).iter().all(|x| !x.text.contains("Number-led")), "one number post is not a pattern");
     }
 
     #[test]
