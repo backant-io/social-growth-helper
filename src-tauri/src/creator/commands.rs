@@ -9,7 +9,8 @@ use super::{AssistKind, CreatorSettings, Generated};
 use crate::error::{AppError, AppResult};
 use crate::formats::repo;
 use crate::phase3::Phase3;
-use crate::publish::gate;
+use crate::publish::commands::WORKER_STOPPED;
+use crate::publish::{gate, outcome};
 use crate::state::AppState;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -218,9 +219,14 @@ pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, 
         queue::ensure_thread_gap(&db, &state.profile_id, &id, settings.thread_delay_sec, crate::util::now_epoch_secs())?;
         gate::approve_top_level(&db, &state.profile_id, &id, &expected_text, settings.max_chars, p3.kill.is_engaged())?
     };
-    crate::commands::ensure_publish_browser_ready(&state).await?;
-    let rx = p3.publish.submit_and_wait(approval);
-    rx.await.map_err(|_| AppError::Other("the publish worker stopped".into()))?;
+    if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
+        outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;
+        return Err(e);
+    }
+    if p3.publish.submit_and_wait(approval.clone()).await.is_err() {
+        outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, WORKER_STOPPED)?;
+        return Err(AppError::Other(WORKER_STOPPED.into()));
+    }
     let db = state.db.lock().unwrap();
     let _ = queue::remove_for_draft(&db, &state.profile_id, &id);
     let _ = saves::remove_for_draft(&db, &state.profile_id, &id);

@@ -35,9 +35,12 @@ impl PublishQueue {
         Self { tx, rx: Mutex::new(Some(rx)), pending: AtomicUsize::new(0) }
     }
 
-    pub fn submit(&self, approval: Approval) {
+    pub fn submit(&self, approval: Approval) -> Result<(), Box<Approval>> {
         self.pending.fetch_add(1, Ordering::SeqCst);
-        let _ = self.tx.send(Job { approval, reply: None });
+        self.tx.send(Job { approval, reply: None }).map_err(|unsent| {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+            Box::new(unsent.0.approval)
+        })
     }
 
     pub fn submit_and_wait(&self, approval: Approval) -> oneshot::Receiver<JobResult> {

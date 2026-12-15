@@ -2,6 +2,8 @@
 //! first and again after, so repeating a step is safe (like never un-likes, repost never un-reposts).
 //! Clicks go through real CDP mouse events at the element's centre; text goes through `insert_text`.
 
+use super::evidence::Lookout;
+use super::posting::{Ledger, NotPosted, PostButton, PostResult};
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::completion::{CompletionProvider, TaskSlot};
 use crate::control::KillSwitch;
@@ -18,25 +20,24 @@ pub struct Timing {
     pub poll_ms: u64,
     pub polls: u32,
     pub settle_ms: u64,
+    pub show_secs: i64,
 }
 
 impl Timing {
-    pub const LIVE: Timing = Timing { poll_ms: 400, polls: 12, settle_ms: 700 };
-    pub const INSTANT: Timing = Timing { poll_ms: 0, polls: 6, settle_ms: 0 };
+    pub const LIVE: Timing = Timing { poll_ms: 400, polls: 12, settle_ms: 700, show_secs: 60 };
+    pub const INSTANT: Timing = Timing { poll_ms: 0, polls: 6, settle_ms: 0, show_secs: 0 };
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    Done { detail: Option<String>, post_id: Option<String> },
+    Done { detail: Option<String> },
     AlreadyDone,
     Failed(String),
-    /// The click happened but the result could not be confirmed. Never retried blindly.
-    Uncertain(String),
 }
 
 impl Outcome {
     fn done() -> Self {
-        Outcome::Done { detail: None, post_id: None }
+        Outcome::Done { detail: None }
     }
 }
 
@@ -52,21 +53,10 @@ pub struct Probe {
     pub follow: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct SubmitResult {
-    #[serde(default)]
-    holds: bool,
-    #[serde(default)]
-    toast: Option<String>,
-    #[serde(default)]
-    id: Option<String>,
-}
-
 pub struct Page<'a> {
     pub d: &'a dyn BrowserDriver,
     pub post_id: &'a str,
     pub handle: &'a str,
-    pub me: Option<String>,
     pub t: Timing,
     pub kill: &'a KillSwitch,
     /// Vision fallback for controls whose selector no longer matches. Only set when a model is routed.
@@ -148,7 +138,7 @@ impl Page<'_> {
         Ok(false)
     }
 
-    async fn wait_eval_bool(&self, script: &str, want: bool) -> Result<bool, String> {
+    async fn wait_eval_bool(&self, script: &str, want: bool) -> Result<bool, NotPosted> {
         for _ in 0..self.t.polls {
             if let Ok(v) = self.d.eval_json(script).await {
                 if v.as_bool() == Some(want) || (want && v.is_string()) {
@@ -156,7 +146,7 @@ impl Page<'_> {
                 }
             }
             if self.kill.is_engaged() {
-                return Err("stopped by the kill switch".into());
+                return Err(NotPosted::because("stopped by the kill switch before submitting"));
             }
             self.nap(self.t.poll_ms).await;
         }
@@ -257,120 +247,55 @@ impl Page<'_> {
         if undo {
             self.click_with(None, &sel::UNFOLLOW_CONFIRM, None, false).await.map_err(err)?;
         }
-        Ok(Outcome::Done { detail: Some("via the author menu".into()), post_id: None })
+        Ok(Outcome::Done { detail: Some("via the author menu".into()) })
     }
 
-    /// Reply (from the post's reply button) or Quote (from the repost menu). Writes `text` and submits.
-    pub async fn perform_text(&self, kind: ActionKind, text: &str) -> Outcome {
-        match self.text_flow(kind, text).await {
-            Ok(o) => o,
-            Err(e) => Outcome::Failed(e),
-        }
-    }
-
-    async fn text_flow(&self, kind: ActionKind, text: &str) -> Result<Outcome, String> {
-        let snippet = selectors::fingerprint(text);
-        if let Some(existing) = self.find_published(&snippet).await {
-            return Ok(Outcome::Done { detail: Some("found your earlier submission on the page".into()), post_id: Some(existing) });
-        }
+    pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<PostResult, NotPosted> {
+        let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
         if kind == ActionKind::Reply {
-            if !self.click(Some(self.post_id), &sel::REPLY, None).await.map_err(err)? {
-                return Ok(Outcome::Failed("the reply button was not found".into()));
+            if let Some(url) = eyes.earlier_reply_below(text).await? {
+                return ledger.adopt(url);
+            }
+        }
+        let button = self.write_text(kind, text).await?;
+        let pressed = ledger.press(self.d, button).await?;
+        Ok(ledger.result(pressed, &eyes).await)
+    }
+
+    async fn write_text(&self, kind: ActionKind, text: &str) -> Result<PostButton, NotPosted> {
+        if kind == ActionKind::Reply {
+            if !self.click(Some(self.post_id), &sel::REPLY, None).await? {
+                return Err(NotPosted::because("the reply button was not found"));
             }
         } else {
-            if !self.click(Some(self.post_id), &sel::RETWEET, None).await.map_err(err)? {
-                return Ok(Outcome::Failed("the repost menu was not found".into()));
+            if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
+                return Err(NotPosted::because("the repost menu was not found"));
             }
-            if !self.click(None, &sel::MENU_ITEM, Some("quote")).await.map_err(err)? {
-                return Ok(Outcome::Failed("the Quote option was not found in the menu".into()));
+            if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
+                return Err(NotPosted::because("the Quote option was not found in the menu"));
             }
         }
         let composer = selectors::composer_text_js();
         if !self.wait_eval_bool(&composer, true).await? {
-            return Ok(Outcome::Failed("the composer did not open".into()));
+            return Err(NotPosted::because("the composer did not open"));
         }
-        self.d.insert_text(text).await.map_err(err)?;
+        self.d.insert_text(text).await?;
         self.nap(self.t.settle_ms).await;
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let read_back = self.d.eval_json(&composer).await.map_err(err)?;
+        let read_back = self.d.eval_json(&composer).await?;
         if read_back.as_str().map(norm).as_deref() != Some(norm(text).as_str()) {
-            return Ok(Outcome::Failed("the composer text did not match the approved text; nothing was posted".into()));
-        }
-        if self.kill.is_engaged() {
-            return Err("stopped by the kill switch before submitting".into());
+            return Err(NotPosted::because("the composer text did not match the approved text; nothing was posted"));
         }
         if !self.wait_eval_bool(&selectors::submit_ready_js(), true).await? {
-            return Ok(Outcome::Failed("the post button never became ready".into()));
+            return Err(NotPosted::because("the post button never became ready"));
         }
-        let rect = self.d.eval_json(&selectors::submit_rect_js()).await.map_err(err)?;
+        let rect = self.d.eval_json(&selectors::submit_rect_js()).await?;
         let (Some(x), Some(y)) = (rect.get("x").and_then(|v| v.as_f64()), rect.get("y").and_then(|v| v.as_f64())) else {
-            return Ok(Outcome::Failed("the post button could not be located".into()));
+            return Err(NotPosted::because("the post button could not be located"));
         };
-        self.d.click_point(x, y).await.map_err(err)?;
-        self.confirm_submitted(kind, &snippet).await
-    }
-
-    /// Decides whether a pressed Post button worked by looking for what was posted: your reply's text on the
-    /// page. An open composer proves nothing either way (X keeps an inline composer on a post page), so it is
-    /// never used as a signal. If the reply is not visible yet, the post is reloaded and searched again before
-    /// giving up. A quote lands on your profile rather than under the post, so it also accepts X's own success
-    /// toast or the text leaving the composer.
-    async fn confirm_submitted(&self, kind: ActionKind, snippet: &str) -> Result<Outcome, String> {
-        let js = selectors::submit_result_js(self.post_id, self.me.as_deref(), snippet);
-        let mut text_gone = 0u32;
-        let mut toast_ok = false;
-        for _ in 0..self.t.polls.saturating_mul(2) {
-            if let Ok(v) = self.d.eval_json(&js).await {
-                if let Ok(r) = serde_json::from_value::<SubmitResult>(v) {
-                    if let Some(id) = r.id {
-                        return Ok(Outcome::Done { detail: None, post_id: Some(id) });
-                    }
-                    toast_ok |= r.toast.as_deref() == Some("ok");
-                    if kind == ActionKind::Quote {
-                        if r.holds {
-                            text_gone = 0;
-                        } else if toast_ok {
-                            return Ok(Outcome::Done { detail: Some("X confirmed the post".into()), post_id: None });
-                        } else {
-                            text_gone += 1;
-                            if text_gone >= 2 {
-                                return Ok(Outcome::Done { detail: Some("the composer emptied after posting".into()), post_id: None });
-                            }
-                        }
-                    }
-                }
-            }
-            if self.kill.is_engaged() {
-                return Err("stopped by the kill switch".into());
-            }
-            self.nap(self.t.poll_ms).await;
+        if self.kill.is_engaged() {
+            return Err(NotPosted::because("stopped by the kill switch before submitting"));
         }
-        if kind == ActionKind::Reply {
-            let url = crate::drafts::repo::post_url(self.handle, self.post_id);
-            if self.d.navigate(&url).await.is_ok() {
-                self.nap(self.t.settle_ms.saturating_mul(4)).await;
-                for _ in 0..self.t.polls {
-                    if let Some(id) = self.find_published(snippet).await {
-                        return Ok(Outcome::Done { detail: Some("found your reply after reloading the post".into()), post_id: Some(id) });
-                    }
-                    if self.kill.is_engaged() {
-                        return Err("stopped by the kill switch".into());
-                    }
-                    self.nap(self.t.poll_ms).await;
-                }
-            }
-            if toast_ok {
-                return Ok(Outcome::Done { detail: Some("Posted".into()), post_id: None });
-            }
-        }
-        Ok(Outcome::Uncertain("Not confirmed yet".into()))
-    }
-
-    async fn find_published(&self, snippet: &str) -> Option<String> {
-        if snippet.is_empty() {
-            return None;
-        }
-        let v = self.d.eval_json(&selectors::find_published_js(self.post_id, self.me.as_deref(), snippet)).await.ok()?;
-        v.as_str().map(str::to_string)
+        Ok(PostButton { x, y })
     }
 }

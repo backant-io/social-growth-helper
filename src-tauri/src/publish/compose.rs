@@ -1,11 +1,16 @@
+use super::attempts::Submission;
+use super::evidence::Lookout;
 use super::executor::{emit_ledger, now_unix, JobResult, PublishEnv};
 use super::gate::Approval;
+use super::outcome::{self, Shown, NOT_CONFIRMED};
 use super::pacing;
+use super::posting::{Ledger, NotPosted, PostButton, PostResult};
 use super::repo as prepo;
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::creator::drafts;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub const COMPOSE_URL: &str = "https://x.com/compose/post";
@@ -13,7 +18,6 @@ const COMPOSER: &str = "[data-testid=\"tweetTextarea_0\"]";
 const FILE_INPUT: &str = "input[data-testid=\"fileInput\"]";
 const ATTACHMENTS: &str = "[data-testid=\"attachments\"]";
 const POST_BUTTON: &str = "[data-testid=\"tweetButton\"]";
-const TOAST_LINK: &str = "[data-testid=\"toast\"] a[href*=\"/status/\"]";
 
 #[derive(Clone, Copy)]
 pub struct ComposeTiming {
@@ -21,7 +25,6 @@ pub struct ComposeTiming {
     pub composer_wait: Duration,
     pub image_wait: Duration,
     pub video_wait: Duration,
-    pub confirm_wait: Duration,
 }
 
 impl Default for ComposeTiming {
@@ -31,70 +34,67 @@ impl Default for ComposeTiming {
             composer_wait: Duration::from_secs(12),
             image_wait: Duration::from_secs(30),
             video_wait: Duration::from_secs(180),
-            confirm_wait: Duration::from_secs(15),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum ComposeOutcome {
-    Published { url: Option<String> },
-    Failed { message: String },
-    Unconfirmed { message: String },
 }
 
 pub async fn execute_top_level(env: &PublishEnv<'_>, a: &Approval, t: ComposeTiming) -> JobResult {
-    let Some((draft_id, text, media)) = a.top_level() else {
+    let (Some((draft_id, text, media)), Some(submission)) = (a.top_level(), Submission::of(a)) else {
         return JobResult { ok: false, message: Some("This approval is not an original post.".into()), published_post_id: None };
     };
-    let outcome = if env.kill.is_engaged() {
-        ComposeOutcome::Failed { message: "Stopped by the kill switch before anything ran.".into() }
-    } else if let Err(why) = {
-        let db = env.db.lock().unwrap();
-        pacing::check_original_post(&db, env.profile_id, now_unix()).unwrap_or(Ok(()))
-    } {
-        ComposeOutcome::Failed { message: why }
-    } else {
-        let d = env.browser.lock().await;
-        let outcome = compose_and_post(&*d, env.kill, text, media, t).await.unwrap_or_else(|e| ComposeOutcome::Failed { message: e.to_string() });
-        drop(d);
-        outcome
-    };
-    record_top_level(env, a.ref_id(), draft_id, &outcome)
+    let ledger = Ledger { db: env.db, profile_id: env.profile_id, submission };
+    let result = publish_once(env, &ledger, text, media, t).await;
+    record(env, a.ref_id(), draft_id, &result)
 }
 
-fn record_top_level(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, outcome: &ComposeOutcome) -> JobResult {
-    let db = env.db.lock().unwrap();
-    let result = match outcome {
-        ComposeOutcome::Published { url } => {
-            let _ = drafts::mark_published(&db, env.profile_id, draft_id, url.as_deref());
-            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, true, None, None);
-            let published_post_id = url.as_deref().and_then(drafts::extract_status_id_from_url);
-            let _ = prepo::record_event(&db, env.profile_id, published_post_id.as_deref().unwrap_or(draft_id), "ogc", "publish", true);
-            JobResult { ok: true, message: None, published_post_id }
-        }
-        ComposeOutcome::Failed { message } => {
-            let _ = drafts::mark_failed(&db, env.profile_id, draft_id, message, false);
-            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, false, None, Some(message));
-            JobResult { ok: false, message: Some(message.clone()), published_post_id: None }
-        }
-        ComposeOutcome::Unconfirmed { message } => {
-            let _ = drafts::mark_failed(&db, env.profile_id, draft_id, message, true);
-            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, false, None, Some(message));
-            JobResult { ok: false, message: Some(message.clone()), published_post_id: None }
-        }
+async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<PostResult, NotPosted> {
+    if env.kill.is_engaged() {
+        return Err(NotPosted::because("Stopped by the kill switch before anything ran."));
+    }
+    let d = env.browser.lock().await;
+    if !d.is_running() {
+        return Err(NotPosted::because("The X window is not open. Open it from the sidebar and try again."));
+    }
+    let eyes = Lookout { d: &*d, kill: env.kill, t: env.timing };
+    if let Some(earlier) = ledger.settle_earlier(&eyes).await? {
+        return Ok(earlier);
+    }
+    pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
+    let button = write_post(&*d, env.kill, text, media, t).await?;
+    let pressed = ledger.press(&*d, button).await?;
+    Ok(ledger.result(pressed, &eyes).await)
+}
+
+pub(super) fn record(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, result: &Result<PostResult, NotPosted>) -> JobResult {
+    let problem = match result {
+        Ok(PostResult::Posted { .. }) => None,
+        Ok(PostResult::Unconfirmed) => Some(NOT_CONFIRMED),
+        Err(e) => Some(e.reason()),
     };
-    drop(db);
-    emit_ledger(env, "ogc");
-    match outcome {
-        ComposeOutcome::Published { .. } => {
-            env.sink.emit("notify", json!({ "kind": "publish_done", "title": "Published", "body": "Your post is live on X." }));
-        }
-        ComposeOutcome::Failed { message } | ComposeOutcome::Unconfirmed { message } => {
-            env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": message }));
+    let db = env.db.lock().unwrap();
+    let shown = outcome::close_own_post(&db, env.profile_id, draft_id, problem);
+    let job = match shown {
+        Ok(Shown::Posted { post_id }) => JobResult { ok: true, message: None, published_post_id: post_id },
+        Ok(Shown::NotConfirmed) => JobResult { ok: false, message: Some(NOT_CONFIRMED.into()), published_post_id: None },
+        Ok(Shown::DidntPost(why)) => JobResult { ok: false, message: Some(why), published_post_id: None },
+        Err(e) => JobResult { ok: false, message: Some(format!("The result could not be stored: {e}")), published_post_id: None },
+    };
+    if let Err(e) = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, job.ok, None, job.message.as_deref()) {
+        log::error!("no audit row for post {draft_id}: {e}");
+    }
+    if job.ok {
+        if let Err(e) = prepo::record_event(&db, env.profile_id, job.published_post_id.as_deref().unwrap_or(draft_id), "ogc", "publish", true) {
+            log::error!("no event for post {draft_id}: {e}");
         }
     }
-    result
+    drop(db);
+    emit_ledger(env, "ogc");
+    if job.ok {
+        env.sink.emit("notify", json!({ "kind": "publish_done", "title": "Published", "body": "Your post is live on X." }));
+    } else {
+        env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": job.message }));
+    }
+    job
 }
 
 fn q(selector: &str) -> String {
@@ -131,21 +131,14 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn compose_failed(message: impl Into<String>) -> Result<ComposeOutcome, BrowserError> {
-    Ok(ComposeOutcome::Failed { message: message.into() })
-}
-
-async fn compose_and_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media: &[std::path::PathBuf], t: ComposeTiming) -> Result<ComposeOutcome, BrowserError> {
-    if !d.is_running() {
-        return compose_failed("The X window is not open. Open it from the sidebar and try again.");
-    }
+async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<PostButton, NotPosted> {
     d.navigate(COMPOSE_URL).await?;
     let present = format!("!!document.querySelector({})", q(COMPOSER));
     if !wait_for(d, &present, t.composer_wait, t.poll).await? {
-        return compose_failed("The compose box did not appear. Check that you are logged in to X in the X window.");
+        return Err(NotPosted::because("The compose box did not appear. Check that you are logged in to X in the X window."));
     }
     let Some((x, y)) = center(d, COMPOSER).await? else {
-        return compose_failed("The compose box could not be located.");
+        return Err(NotPosted::because("The compose box could not be located."));
     };
     d.click_point(x, y).await?;
     d.insert_text(text).await?;
@@ -153,7 +146,7 @@ async fn compose_and_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, 
     let read_back = format!("(document.querySelector({}) || {{}}).innerText || ''", q(COMPOSER));
     let typed = d.eval_json(&read_back).await?;
     if squash(typed.as_str().unwrap_or("")) != squash(text) {
-        return compose_failed("The text in the compose box did not match the approved text, so nothing was posted. Clear the compose box and try again.");
+        return Err(NotPosted::because("The text in the compose box did not match the approved text, so nothing was posted. Clear the compose box and try again."));
     }
 
     if !media.is_empty() {
@@ -162,32 +155,21 @@ async fn compose_and_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, 
         let limit = if video { t.video_wait } else { t.image_wait };
         let attached = format!("!!document.querySelector({})", q(ATTACHMENTS));
         if !wait_for(d, &attached, limit, t.poll).await? {
-            return compose_failed("The media did not finish attaching, so nothing was posted.");
+            return Err(NotPosted::because("The media did not finish attaching, so nothing was posted."));
         }
     }
 
     let enabled = format!("(() => {{ const b = document.querySelector({}); return !!b && b.getAttribute('aria-disabled') !== 'true' && !b.disabled; }})()", q(POST_BUTTON));
     if !wait_for(d, &enabled, Duration::from_secs(5), t.poll).await? {
-        return compose_failed("The Post button is not available (the text may be too long for your X account, or media is still processing).");
-    }
-    if kill.is_engaged() {
-        return compose_failed("Stopped by the kill switch before posting.");
+        return Err(NotPosted::because("The Post button is not available (the text may be too long for your X account, or media is still processing)."));
     }
     let Some((bx, by)) = center(d, POST_BUTTON).await? else {
-        return compose_failed("The Post button could not be located.");
+        return Err(NotPosted::because("The Post button could not be located."));
     };
-
-    d.click_point(bx, by).await?;
-
-    let closed = format!("!document.querySelector({})", q(COMPOSER));
-    if !wait_for(d, &closed, t.confirm_wait, t.poll).await.unwrap_or(false) {
-        return Ok(ComposeOutcome::Unconfirmed {
-            message: "Not confirmed yet".into(),
-        });
+    if kill.is_engaged() {
+        return Err(NotPosted::because("Stopped by the kill switch before posting."));
     }
-    let href = format!("(document.querySelector({}) || {{}}).href || null", q(TOAST_LINK));
-    let url = d.eval_json(&href).await.ok().and_then(|v| v.as_str().map(str::to_string)).filter(|u| u.contains("/status/"));
-    Ok(ComposeOutcome::Published { url })
+    Ok(PostButton { x: bx, y: by })
 }
 
 #[cfg(test)]

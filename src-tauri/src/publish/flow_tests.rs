@@ -361,7 +361,7 @@ struct FakeToggler<'a> {
 #[async_trait::async_trait]
 impl crate::publish::checklist::Toggler for FakeToggler<'_> {
     async fn probe(&self) -> Result<Option<crate::publish::actions::Probe>, String> {
-        let page = crate::publish::actions::Page { d: &self.r.fake, post_id: "111", handle: HANDLE, me: None, t: Timing::INSTANT, kill: &self.r.kill, vision: None, vision_hits: Default::default() };
+        let page = crate::publish::actions::Page { d: &self.r.fake, post_id: "111", handle: HANDLE, t: Timing::INSTANT, kill: &self.r.kill, vision: None, vision_hits: Default::default() };
         Ok(page.probe().await.ok().filter(|p| p.found))
     }
 

@@ -2,12 +2,16 @@
 //! only `gate` can create and only an explicit user click (a Tauri command in `commands`) asks it to.
 
 pub mod actions;
+pub mod attempts;
 pub mod checklist;
 pub mod commands;
 pub mod compose;
+pub mod evidence;
 pub mod executor;
 pub mod gate;
+pub mod outcome;
 pub mod pacing;
+pub mod posting;
 pub mod queue;
 pub mod repo;
 pub mod vision;
@@ -20,3 +24,6 @@ mod flow_tests;
 
 #[cfg(test)]
 mod replay_tests;
+
+#[cfg(test)]
+mod retry_tests;

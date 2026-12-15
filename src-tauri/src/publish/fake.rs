@@ -36,6 +36,12 @@ pub struct FakeState {
     /// The posted reply only shows up under the post after the page is reloaded.
     pub reply_lag: bool,
     pub reloaded: bool,
+    pub url: String,
+    pub quoting: bool,
+    pub quotes: Vec<String>,
+    pub toast: Option<String>,
+    pub hide_profile: bool,
+    pub reply_hidden: bool,
     pub engage_after_like: Option<Arc<KillSwitch>>,
     next_id: u64,
 }
@@ -65,6 +71,31 @@ const TARGETS: &[(f64, &str)] = &[
 
 fn has(js: &str, s: &crate::selectors::Selector) -> bool {
     js.contains(&json!(s.all()).to_string())
+}
+
+pub fn own_card(id: &str, text: &str, at: i64) -> Value {
+    json!({ "id": id, "handle": "me", "text": text, "at": at, "labelled": false })
+}
+
+impl FakeState {
+    fn snapshot(&self) -> Value {
+        let now = crate::util::now_epoch_secs();
+        let path = self.url.strip_prefix("https://x.com").unwrap_or_default();
+        let on_profile = path == "/me" || path == "/me/with_replies";
+        let shown = |id: &String| match path {
+            "/me" => self.quotes.contains(id),
+            "/me/with_replies" => true,
+            _ => path.contains("/status/") && !self.quotes.contains(id) && !self.reply_hidden && (!self.reply_lag || self.reloaded),
+        };
+        let mut cards: Vec<Value> = self.published.iter().rev().filter(|(id, _)| shown(id)).map(|(id, text)| own_card(id, text, now)).collect();
+        if on_profile {
+            cards.push(own_card("5", "an older post of mine", now - 90_000));
+        }
+        if on_profile && self.hide_profile {
+            cards.clear();
+        }
+        json!({ "page": self.page, "path": path, "me": "me", "cards": cards, "toast_text": self.toast, "toast_post_id": Value::Null })
+    }
 }
 
 impl FakeX {
@@ -186,9 +217,13 @@ impl FakeX {
             "unfollow" | "menu_unfollow" => s.follow = false,
             "menu_follow" => s.follow = true,
             "caret" => s.menu_open = true,
-            "reply" => s.composer_open = true,
+            "reply" => {
+                s.composer_open = true;
+                s.quoting = false;
+            }
             "menu_quote" => {
                 s.composer_open = true;
+                s.quoting = true;
                 s.repost_menu = false;
             }
             "submit" if s.composer_open && s.submit_ignored => {}
@@ -196,6 +231,9 @@ impl FakeX {
                 let text = std::mem::take(&mut s.composer_text);
                 s.next_id += 1;
                 let id = s.next_id.to_string();
+                if s.quoting {
+                    s.quotes.push(id.clone());
+                }
                 s.published.push((id, text));
                 s.reloaded = false;
                 if !s.submit_hangs {
@@ -218,6 +256,7 @@ impl BrowserDriver for FakeX {
     async fn navigate(&self, url: &str) -> Result<(), BrowserError> {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("navigate {url}"));
+        s.url = url.to_string();
         s.reloaded = true;
         Ok(())
     }
@@ -227,9 +266,8 @@ impl BrowserDriver for FakeX {
     async fn eval_json(&self, js: &str) -> Result<Value, BrowserError> {
         let me = self.clone();
         let s = me.0.lock().unwrap();
-        let out = if js.contains("const holds") {
-            let id = s.published.iter().find(|(_, t)| js.contains(&json!(crate::selectors::fingerprint(t)).to_string()) && (!s.reply_lag || s.reloaded)).map(|(id, _)| id.clone());
-            json!({ "holds": s.composer_open && !s.composer_text.is_empty(), "dialog": s.composer_open, "toast": Value::Null, "id": id })
+        let out = if js.contains("toast_post_id") {
+            s.snapshot()
         } else if js.contains("posts.push") {
             json!({ "state": s.page, "me": "me", "posts": [] })
         } else if js.contains("const pair =") {
@@ -258,9 +296,6 @@ impl BrowserDriver for FakeX {
             json!(s.composer_open && !s.composer_text.is_empty())
         } else if js.contains("aria-disabled") {
             json!({ "x": 17.0, "y": 5.0 })
-        } else if js.contains("const m2") {
-            let snippet = s.published.iter().find(|(_, t)| js.contains(&json!(crate::selectors::fingerprint(t)).to_string()) && (!s.reply_lag || s.reloaded));
-            snippet.map(|(id, _)| json!(id)).unwrap_or(Value::Null)
         } else if js.contains("menuitem") && js.contains("map(e =>") {
             if s.menu_open {
                 json!([if s.follow { format!("Unfollow @{HANDLE}") } else { format!("Follow @{HANDLE}") }])

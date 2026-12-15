@@ -82,7 +82,9 @@ pub fn run() {
                 let db = state.db.lock().unwrap();
                 let _ = scout::repo::close_orphans(&db);
                 let _ = scout::repo::ensure_default_rubric(&db, &state.profile_id);
-                let _ = publish::repo::recover_interrupted(&db);
+                if let Err(e) = publish::outcome::recover_interrupted(&db) {
+                    log::error!("interrupted publishes were not recovered: {e}");
+                }
                 phase3::load_kill_state(&db)
             };
             phase3::purge_media(&state.paths.data_dir, phase3::retention_days(&state.db.lock().unwrap()));

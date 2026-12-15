@@ -3,15 +3,19 @@
 //! scout tick or another publish cannot interleave with it (BRW-10).
 
 use super::actions::{Outcome, Page, Timing};
+use super::attempts::Submission;
+use super::compose;
+use super::evidence::Lookout;
 use super::gate::Approval;
+use super::outcome::{self, Shown, NOT_CONFIRMED};
 use super::pacing;
+use super::posting::{Ledger, NotPosted, PostResult};
 use super::repo as prepo;
 use crate::browser::health::{report_halt, BrowserState};
 use crate::browser::service::BrowserService;
 use crate::control::{EventSink, KillSwitch};
 use crate::drafts::repo as drepo;
 use crate::error::AppResult;
-use crate::selectors;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
@@ -71,16 +75,48 @@ async fn screenshot(env: &PublishEnv<'_>, d: &dyn crate::browser::BrowserDriver,
     Some(path.display().to_string())
 }
 
-fn fail(env: &PublishEnv, a: &Approval, msg: &str) -> JobResult {
-    if let Some(did) = a.draft_id() {
-        let db = env.db.lock().unwrap();
-        let _ = drepo::set_status(&db, did, "failed", Some(msg));
-        let _ = prepo::write_audit(&db, env.profile_id, a.kind(), Some(did), a.ref_id(), &[], None, None, false, Some(msg));
-        drop(db);
-        emit_update(env, did, "failed");
-        env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": msg }));
+fn close(env: &PublishEnv, a: &Approval, problem: Option<&str>) -> JobResult {
+    let Some(did) = a.draft_id() else {
+        return JobResult { ok: problem.is_none(), message: problem.map(str::to_string), published_post_id: None };
+    };
+    let shown = outcome::close_engagement(&env.db.lock().unwrap(), did, problem);
+    match shown {
+        Ok(Shown::Posted { post_id }) => {
+            emit_update(env, did, "published");
+            env.sink.emit("notify", json!({ "kind": "publish_done", "title": "Published", "body": "Your actions on the post finished." }));
+            JobResult { ok: true, message: None, published_post_id: post_id }
+        }
+        Ok(Shown::NotConfirmed) => stopped(env, did, NOT_CONFIRMED),
+        Ok(Shown::DidntPost(why)) => stopped(env, did, &why),
+        Err(e) => {
+            log::error!("the result of draft {did} was not stored: {e}");
+            stopped(env, did, &format!("The result could not be stored: {e}"))
+        }
     }
-    JobResult { ok: false, message: Some(msg.to_string()), published_post_id: None }
+}
+
+fn stopped(env: &PublishEnv, draft_id: &str, message: &str) -> JobResult {
+    emit_update(env, draft_id, "failed");
+    env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": message }));
+    JobResult { ok: false, message: Some(message.to_string()), published_post_id: None }
+}
+
+fn fail(env: &PublishEnv, a: &Approval, msg: &str) -> JobResult {
+    let result = close(env, a, Some(msg));
+    if let Some(did) = a.draft_id() {
+        let audit = prepo::write_audit(&env.db.lock().unwrap(), env.profile_id, a.kind(), Some(did), a.ref_id(), &[], None, None, result.ok, result.message.as_deref());
+        if let Err(e) = audit {
+            log::error!("no audit row for draft {did}: {e}");
+        }
+    }
+    result
+}
+
+pub fn not_started(env: &PublishEnv, a: &Approval, why: &str) -> JobResult {
+    match a.top_level() {
+        Some((draft_id, _, _)) => compose::record(env, a.ref_id(), draft_id, &Err(NotPosted::because(why))),
+        None => fail(env, a, why),
+    }
 }
 
 /// Executes everything the approval covers. Never returns an error: failures are recorded on the draft.
@@ -101,6 +137,21 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
         report_halt(env.sink, BrowserState::Crashed, "publish");
         return fail(env, a, "The X window is not open. Open it from the sidebar and try again.");
     }
+    let ledger = Submission::of(a).map(|submission| Ledger { db: env.db, profile_id: env.profile_id, submission });
+    let mut earlier = None;
+    if let Some(ledger) = &ledger {
+        earlier = match ledger.settle_earlier(&Lookout { d: &*d, kill: env.kill, t: env.timing }).await {
+            Ok(Some(PostResult::Unconfirmed)) => {
+                drop(d);
+                return fail(env, a, NOT_CONFIRMED);
+            }
+            Ok(found) => found,
+            Err(e) => {
+                drop(d);
+                return fail(env, a, e.reason());
+            }
+        };
+    }
     let url = drepo::post_url(a.handle(), a.platform_post_id());
     if let Err(e) = d.navigate(&url).await {
         drop(d);
@@ -110,12 +161,7 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
         env.kill.sleep(Duration::from_millis(env.timing.settle_ms * 3), &std::sync::atomic::AtomicBool::new(false)).await;
     }
 
-    let me = d
-        .eval_json(&selectors::extract_feed_js())
-        .await
-        .ok()
-        .and_then(|v| v.get("me").and_then(|m| m.as_str().map(str::to_string)));
-    let page = Page { d: &*d, post_id: a.platform_post_id(), handle: a.handle(), me, t: env.timing, kill: env.kill, vision: env.vision, vision_hits: Default::default() };
+    let page = Page { d: &*d, post_id: a.platform_post_id(), handle: a.handle(), t: env.timing, kill: env.kill, vision: env.vision, vision_hits: Default::default() };
 
     let mut probe = None;
     for _ in 0..env.timing.polls {
@@ -145,7 +191,6 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
 
     let before = screenshot(env, &*d, "before", a.ref_id()).await;
     let mut executed: Vec<String> = vec![];
-    let mut published_id: Option<String> = None;
     let mut problem: Option<String> = None;
     let bundle = a.bundle();
 
@@ -160,7 +205,10 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
                 continue;
             }
         }
-        let allowed = {
+        let earlier_text = if kind.is_text() { earlier.take() } else { None };
+        let allowed = if earlier_text.is_some() {
+            Ok(())
+        } else {
             let db = env.db.lock().unwrap();
             pacing::check(&db, env.profile_id, kind, now_unix()).unwrap_or(Ok(()))
         };
@@ -173,17 +221,23 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
             break;
         }
 
-        let outcome = if kind.is_text() { page.perform_text(kind, a.text()).await } else { page.perform_toggle(kind, a.undo()).await };
-        let (status, detail, ok): (&str, Option<String>, bool) = match &outcome {
-            Outcome::Done { detail, post_id } => {
-                if kind.is_text() {
-                    published_id = post_id.clone();
+        let (status, detail, ok): (&str, Option<String>, bool) = match (&ledger, kind.is_text()) {
+            (Some(ledger), true) => {
+                let sent = match earlier_text {
+                    Some(result) => Ok(result),
+                    None => page.perform_text(kind, a.text(), ledger).await,
+                };
+                match sent {
+                    Ok(PostResult::Posted { .. }) => ("done", None, true),
+                    Ok(PostResult::Unconfirmed) => ("uncertain", Some(NOT_CONFIRMED.to_string()), false),
+                    Err(e) => ("failed", Some(e.reason().to_string()), false),
                 }
-                ("done", detail.clone(), true)
             }
-            Outcome::AlreadyDone => ("skipped", Some("already in that state".into()), true),
-            Outcome::Failed(m) => ("failed", Some(m.clone()), false),
-            Outcome::Uncertain(m) => ("uncertain", Some(m.clone()), false),
+            _ => match page.perform_toggle(kind, a.undo()).await {
+                Outcome::Done { detail } => ("done", detail, true),
+                Outcome::AlreadyDone => ("skipped", Some("already in that state".into()), true),
+                Outcome::Failed(m) => ("failed", Some(m), false),
+            },
         };
         {
             let db = env.db.lock().unwrap();
@@ -220,30 +274,18 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
     let looked = page.vision_used();
     drop(d);
 
+    let result = close(env, a, problem.as_deref());
     let db = env.db.lock().unwrap();
     if looked > 0 {
-        crate::activity::record(&db, env.profile_id, "action", "Vision fallback located a control", Some("A selector no longer matched, so the model found the control on a screenshot. Check for X layout changes."), Some(problem.is_none()), None);
+        crate::activity::record(&db, env.profile_id, "action", "Vision fallback located a control", Some("A selector no longer matched, so the model found the control on a screenshot. Check for X layout changes."), Some(result.ok), None);
     }
-    let draft = a.draft_id();
-    let _ = prepo::write_audit(&db, env.profile_id, a.kind(), draft, a.ref_id(), &executed, before.as_deref(), after.as_deref(), problem.is_none(), problem.as_deref());
-    match (&problem, draft) {
-        (None, Some(did)) => {
-            let url = published_id.as_deref().map(|id| format!("https://x.com/i/status/{id}"));
-            let _ = prepo::mark_published(&db, did, published_id.as_deref(), url.as_deref());
-            drop(db);
-            emit_update(env, did, "published");
-            env.sink.emit("notify", json!({ "kind": "publish_done", "title": "Published", "body": "Your actions on the post finished." }));
-        }
-        (Some(msg), Some(did)) => {
-            let _ = drepo::set_status(&db, did, "failed", Some(msg));
-            drop(db);
-            emit_update(env, did, "failed");
-            env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": msg }));
-        }
-        _ => {}
+    let audit = prepo::write_audit(&db, env.profile_id, a.kind(), a.draft_id(), a.ref_id(), &executed, before.as_deref(), after.as_deref(), result.ok, result.message.as_deref());
+    drop(db);
+    if let Err(e) = audit {
+        log::error!("no audit row for approval {}: {e}", a.ref_id());
     }
     emit_ledger(env, "publish");
-    JobResult { ok: problem.is_none(), message: problem, published_post_id: published_id }
+    result
 }
 
 /// Refreshes a post's live state (like, bookmark, repost, follow) from the page. Opens the post first when
@@ -257,6 +299,6 @@ pub async fn probe_state(browser: &BrowserService, handle: &str, post_id: &str, 
         let _ = d.navigate(&drepo::post_url(handle, post_id)).await;
         tokio::time::sleep(Duration::from_millis(2500)).await;
     }
-    let page = Page { d: &*d, post_id, handle, me: None, t: Timing::LIVE, kill, vision: None, vision_hits: Default::default() };
+    let page = Page { d: &*d, post_id, handle, t: Timing::LIVE, kill, vision: None, vision_hits: Default::default() };
     Ok(page.probe().await.ok().filter(|p| p.found))
 }

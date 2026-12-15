@@ -371,7 +371,7 @@ mod tests {
             (pid, d.id)
         };
         let (conn, _) = crate::storage::open(&path, &backups).unwrap();
-        crate::publish::repo::recover_interrupted(&conn).unwrap();
+        crate::publish::outcome::recover_interrupted(&conn).unwrap();
 
         let listed = list_queue(&conn, &pid).unwrap();
         assert_eq!(listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), [id.as_str()], "the owner sees the message again");

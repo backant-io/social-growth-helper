@@ -2,6 +2,7 @@ use super::actions::Timing;
 use super::compose;
 use super::executor::{self, JobResult, PublishEnv};
 use super::gate::{self, Approval};
+use super::outcome;
 use super::pacing::{self, PacingConfig, PacingUsage};
 use super::queue::JobRunner;
 use super::repo::{self as prepo, ActionState};
@@ -12,6 +13,8 @@ use crate::phase3::{Phase3, TauriSink};
 use crate::state::AppState;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+
+pub const WORKER_STOPPED: &str = "the publish worker stopped";
 
 pub struct AppRunner {
     pub handle: AppHandle,
@@ -25,13 +28,6 @@ impl JobRunner for AppRunner {
         let sink = TauriSink(self.handle.clone());
         let completion = p3.completion();
         let _job = state.jobs.register("Publishing");
-        if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
-            return JobResult {
-                ok: false,
-                message: Some(format!("Could not prepare background publish browser: {e}")),
-                published_post_id: None,
-            };
-        }
         let env = PublishEnv {
             db: &state.db,
             browser: &state.publish_browser,
@@ -43,6 +39,9 @@ impl JobRunner for AppRunner {
             shots_dir: Some(state.paths.data_dir.join("audit-shots")),
             vision: Some(&*completion),
         };
+        if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
+            return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}"));
+        }
         if a.top_level().is_some() {
             return compose::execute_top_level(&env, a, compose::ComposeTiming::default()).await;
         }
@@ -70,8 +69,14 @@ pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, dr
         let db = state.db.lock().unwrap();
         gate::approve_bundle(&db, &state.profile_id, &draft_id, &confirmed_text, p3.kill.is_engaged())?
     };
-    crate::commands::ensure_publish_browser_ready(&state).await?;
-    p3.publish.submit(approval);
+    if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
+        outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;
+        return Err(e);
+    }
+    if let Err(unsent) = p3.publish.submit(approval) {
+        outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &unsent, WORKER_STOPPED)?;
+        return Err(AppError::Other(WORKER_STOPPED.into()));
+    }
     Ok(())
 }
 

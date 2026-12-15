@@ -1,7 +1,7 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::{execute, JobResult, PublishEnv};
-use super::fake::{FakeX, HANDLE};
+use super::fake::{own_card, FakeX, HANDLE};
 use super::gate::{approve_bundle, approve_top_level};
 use crate::browser::mock::MockDriver;
 use crate::browser::service::BrowserService;
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Fault {
+pub(super) enum Fault {
     None,
     ClickAnswerLost,
     Pause,
@@ -25,12 +25,11 @@ enum Fault {
 }
 
 #[derive(Clone)]
-struct Faulty {
-    x: FakeX,
-    quote: bool,
-    fault: Arc<Mutex<Fault>>,
-    dead: Arc<AtomicBool>,
-    kill: Arc<KillSwitch>,
+pub(super) struct Faulty {
+    pub x: FakeX,
+    pub fault: Arc<Mutex<Fault>>,
+    pub dead: Arc<AtomicBool>,
+    pub kill: Arc<KillSwitch>,
 }
 
 #[async_trait::async_trait]
@@ -51,18 +50,7 @@ impl BrowserDriver for Faulty {
         if self.dead.load(SeqCst) {
             return Err(BrowserError::Disconnected);
         }
-        let mut v = self.x.eval_json(js).await?;
-        if js.contains("const holds") {
-            if self.quote {
-                v["id"] = Value::Null;
-            }
-            if *self.fault.lock().unwrap() == Fault::Refused {
-                v["toast"] = json!("error");
-            }
-        } else if js.contains("const m2") && self.quote {
-            v = Value::Null;
-        }
-        Ok(v)
+        self.x.eval_json(js).await
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
         self.x.screenshot_png().await
@@ -78,6 +66,7 @@ impl BrowserDriver for Faulty {
         if fault == Fault::Refused {
             let mut s = self.x.0.lock().unwrap();
             s.composer_text.clear();
+            s.toast = Some("Something went wrong, but don’t fret — let’s give it another shot.".into());
             return Ok(());
         }
         self.x.click_point(x, y).await?;
@@ -106,16 +95,16 @@ impl BrowserDriver for Faulty {
     }
 }
 
-struct Rig {
-    db: Mutex<Connection>,
-    pid: String,
-    draft: String,
-    page: Faulty,
-    browser: BrowserService,
+pub(super) struct Rig {
+    pub db: Mutex<Connection>,
+    pub pid: String,
+    pub draft: String,
+    pub page: Faulty,
+    pub browser: BrowserService,
 }
 
 impl Rig {
-    fn new(action: &str, fault: Fault) -> Self {
+    pub fn new(action: &str, fault: Fault) -> Self {
         let (conn, pid) = db();
         acknowledge(&conn);
         let o = post(&conn, &pid, "111", HANDLE, "a post");
@@ -124,7 +113,6 @@ impl Rig {
         repo::set_actions(&conn, &draft, &[action.to_string()]).unwrap();
         let page = Faulty {
             x: FakeX::new().with(|s| s.reply_lag = true),
-            quote: action == "quote",
             fault: Arc::new(Mutex::new(fault)),
             dead: Arc::default(),
             kill: Arc::new(KillSwitch::new(false)),
@@ -132,24 +120,27 @@ impl Rig {
         let browser = BrowserService::new(Box::new(page.clone()));
         Rig { db: Mutex::new(conn), pid, draft, page, browser }
     }
-    async fn click_publish(&self) -> JobResult {
+    pub async fn click_publish(&self) -> JobResult {
         let a = approve_bundle(&self.db.lock().unwrap(), &self.pid, &self.draft, "my words", self.page.kill.is_engaged()).unwrap();
-        let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
-        execute(&env, &a).await
+        self.run(&a).await
     }
-    fn all_good_again(&self) {
+    pub async fn run(&self, a: &super::gate::Approval) -> JobResult {
+        let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+        execute(&env, a).await
+    }
+    pub fn all_good_again(&self) {
         *self.page.fault.lock().unwrap() = Fault::None;
         self.page.dead.store(false, SeqCst);
         self.page.kill.release();
     }
-    fn on_x(&self) -> usize {
+    pub fn on_x(&self) -> usize {
         self.page.x.0.lock().unwrap().published.len()
     }
-    fn shown(&self) -> (String, String) {
+    pub fn shown(&self) -> (String, String) {
         let v = repo::get_view(&self.db.lock().unwrap(), &self.draft).unwrap();
         (v.status, v.error_message.unwrap_or_default())
     }
-    fn shows_didnt_post(&self) -> bool {
+    pub fn shows_didnt_post(&self) -> bool {
         let (s, m) = self.shown();
         s == "failed" && !m.starts_with("Not confirmed yet")
     }
@@ -209,11 +200,26 @@ async fn posted_is_true_when_x_refuses_a_quote() {
 }
 
 #[derive(Clone)]
-struct Compose {
-    fault: Arc<Mutex<Fault>>,
-    open: Arc<AtomicBool>,
-    posts: Arc<AtomicUsize>,
-    text: Arc<Mutex<String>>,
+pub(super) struct Compose {
+    pub fault: Arc<Mutex<Fault>>,
+    pub open: Arc<AtomicBool>,
+    pub posts: Arc<AtomicUsize>,
+    pub text: Arc<Mutex<String>>,
+    pub url: Arc<Mutex<String>>,
+    pub profile_hidden: Arc<AtomicBool>,
+}
+
+impl Compose {
+    fn snapshot(&self) -> Value {
+        let now = crate::util::now_epoch_secs();
+        let path = self.url.lock().unwrap().replace("https://x.com", "");
+        let mut cards = vec![];
+        if path == "/me" && !self.profile_hidden.load(SeqCst) {
+            cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.text.lock().unwrap(), now)));
+            cards.push(own_card("5", "an older post of mine", now - 90_000));
+        }
+        json!({ "page": "ok", "path": path, "me": "me", "cards": cards })
+    }
 }
 
 #[async_trait::async_trait]
@@ -224,7 +230,8 @@ impl BrowserDriver for Compose {
     fn is_running(&self) -> bool {
         true
     }
-    async fn navigate(&self, _: &str) -> Result<(), BrowserError> {
+    async fn navigate(&self, url: &str) -> Result<(), BrowserError> {
+        *self.url.lock().unwrap() = url.to_string();
         self.open.store(true, SeqCst);
         Ok(())
     }
@@ -233,14 +240,12 @@ impl BrowserDriver for Compose {
     }
     async fn eval_json(&self, js: &str) -> Result<Value, BrowserError> {
         let open = self.open.load(SeqCst);
-        Ok(if js.contains("getBoundingClientRect") {
+        Ok(if js.contains("toast_post_id") {
+            self.snapshot()
+        } else if js.contains("getBoundingClientRect") {
             json!({ "x": if js.contains("tweetButton") { 2.0 } else { 1.0 }, "y": 1.0 })
         } else if js.contains("innerText") {
             json!(*self.text.lock().unwrap())
-        } else if js.contains(".href") {
-            Value::Null
-        } else if js.starts_with("!document") {
-            json!(!open)
         } else {
             json!(open)
         })
@@ -283,21 +288,21 @@ impl BrowserDriver for Compose {
     }
 }
 
-fn own_post(conn: &Connection, pid: &str, text: &str) -> String {
+pub(super) fn own_post(conn: &Connection, pid: &str, text: &str) -> String {
     ogc::insert(conn, pid, &ogc::NewDraft { format_id: None, batch_id: None, topic_seed: "t", text, model_used: "m", status: "draft", similarity: None }).unwrap().id
 }
 
-async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, page: &Compose) -> Result<JobResult, String> {
+pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, page: &Compose) -> Result<JobResult, String> {
     let a = approve_top_level(&db.lock().unwrap(), pid, id, "my own post", 280, false).map_err(|e| e.to_string())?;
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let ms = Duration::from_millis(5);
     let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
-    Ok(execute_top_level(&env, &a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4, confirm_wait: ms * 4 }).await)
+    Ok(execute_top_level(&env, &a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await)
 }
 
-fn compose(fault: Fault) -> Compose {
-    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default() }
+pub(super) fn compose(fault: Fault) -> Compose {
+    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default() }
 }
 
 #[tokio::test]
@@ -340,7 +345,7 @@ fn an_own_post_is_not_stuck_in_checking_after_a_crash() {
     };
     let (conn, _) = crate::storage::open(&path, &backups).unwrap();
     crate::scout::repo::close_orphans(&conn).unwrap();
-    super::repo::recover_interrupted(&conn).unwrap();
+    super::outcome::recover_interrupted(&conn).unwrap();
     let status = ogc::get(&conn, &pid, &id).unwrap().unwrap().status;
     let reopen = ogc::reopen(&conn, &pid, &id).map(|_| ()).map_err(|e| e.to_string());
     let discard = ogc::discard(&conn, &pid, &id).map_err(|e| e.to_string());
@@ -395,7 +400,7 @@ async fn an_own_post_is_not_stuck_when_chrome_does_not_start() {
     let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into()).await.map(|_| ()).map_err(|e| e.to_string());
     assert!(first.is_err());
     let conn = st.db.lock().unwrap();
-    super::repo::recover_interrupted(&conn).unwrap();
+    super::outcome::recover_interrupted(&conn).unwrap();
     let status = ogc::get(&conn, &st.profile_id, &id).unwrap().unwrap().status;
     let reopen = ogc::reopen(&conn, &st.profile_id, &id).map(|_| ()).map_err(|e| e.to_string());
     assert_ne!(status, "publishing", "after a restart too: first={first:?} reopen={reopen:?}");

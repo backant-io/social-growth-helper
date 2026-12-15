@@ -5,6 +5,7 @@ use crate::control::NullSink;
 use crate::creator::drafts::{insert, NewDraft};
 use crate::drafts::repo::testutil::{acknowledge, db};
 use crate::publish::actions::Timing;
+use crate::publish::attempts::{self, TextKind};
 use crate::publish::gate::approve_top_level;
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -83,7 +84,7 @@ impl BrowserDriver for PageDriver {
 
 fn fast() -> ComposeTiming {
     let ms = Duration::from_millis(5);
-    ComposeTiming { poll: ms, composer_wait: Duration::from_millis(30), image_wait: Duration::from_millis(30), video_wait: Duration::from_millis(30), confirm_wait: Duration::from_millis(30) }
+    ComposeTiming { poll: ms, composer_wait: Duration::from_millis(30), image_wait: Duration::from_millis(30), video_wait: Duration::from_millis(30) }
 }
 
 struct Harness {
@@ -116,7 +117,7 @@ async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> Jo
         kill,
         sink: &sink,
         profile_id: &h.pid,
-        timing: Timing::LIVE,
+        timing: Timing::INSTANT,
         step_gap_ms: (0, 0),
         shots_dir: None,
         vision: None,
@@ -132,23 +133,24 @@ fn clicks(calls: &[String]) -> usize {
     calls.iter().filter(|c| c.starts_with("click")).count()
 }
 
+fn typed(calls: &[String]) -> String {
+    calls.iter().rev().find_map(|c| c.strip_prefix("insert ").map(str::to_string)).unwrap_or_default()
+}
+
 fn healthy() -> PageDriver {
     PageDriver::new(|expr, calls| {
-        let posted = calls.iter().filter(|c| c.starts_with("click")).count() >= 2;
+        if expr.contains("toast_post_id") {
+            let link = (clicks(calls) >= 2).then_some("99");
+            return serde_json::json!({ "page": "ok", "path": "/home", "me": "me", "toast_post_id": link });
+        }
         if expr.contains("getBoundingClientRect") {
             return serde_json::json!({ "x": 10.0, "y": 20.0 });
         }
         if expr.contains("innerText") {
-            return Value::String(calls.iter().rev().find_map(|c| c.strip_prefix("insert ").map(str::to_string)).unwrap_or_default());
+            return Value::String(typed(calls));
         }
         if expr.contains("aria-disabled") || expr.contains("attachments") {
             return Value::Bool(true);
-        }
-        if expr.contains(".href") {
-            return Value::String("https://x.com/me/status/99".into());
-        }
-        if expr.starts_with("!document") {
-            return Value::Bool(posted);
         }
         Value::Bool(true)
     })
@@ -177,7 +179,7 @@ async fn a_published_post_lands_in_the_ledger_and_tells_analytics_without_any_fe
     let browser = BrowserService::new(Box::new(d.clone()));
     let sink = crate::control::CollectSink::default();
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::LIVE, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
     let out = execute_top_level(&env, &a, fast()).await;
     assert!(out.ok, "{out:?}");
 
@@ -281,9 +283,7 @@ async fn unseen_confirmation_after_the_click_is_unconfirmed_not_failed() {
         if expr.contains("getBoundingClientRect") {
             serde_json::json!({ "x": 1.0, "y": 1.0 })
         } else if expr.contains("innerText") {
-            Value::String(calls.iter().rev().find_map(|c| c.strip_prefix("insert ").map(str::to_string)).unwrap_or_default())
-        } else if expr.starts_with("!document") {
-            Value::Bool(false)
+            Value::String(typed(calls))
         } else {
             Value::Bool(true)
         }
@@ -294,19 +294,18 @@ async fn unseen_confirmation_after_the_click_is_unconfirmed_not_failed() {
 }
 
 #[tokio::test]
-async fn missing_permalink_still_counts_as_published() {
+async fn a_post_without_a_link_message_is_posted_once_it_is_seen_on_the_profile() {
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");
     let d = PageDriver::new(|expr, calls| {
-        let posted = calls.iter().filter(|c| c.starts_with("click")).count() >= 2;
-        if expr.contains("getBoundingClientRect") {
+        if expr.contains("toast_post_id") {
+            let on_profile = calls.iter().rev().find(|c| c.starts_with("navigate")).is_some_and(|c| c.ends_with("x.com/me"));
+            let cards = if on_profile { vec![crate::publish::fake::own_card("99", "Hi", crate::util::now_epoch_secs())] } else { vec![] };
+            serde_json::json!({ "page": "ok", "path": if on_profile { "/me" } else { "/home" }, "me": "me", "cards": cards })
+        } else if expr.contains("getBoundingClientRect") {
             serde_json::json!({ "x": 1.0, "y": 1.0 })
         } else if expr.contains("innerText") {
-            Value::String(calls.iter().rev().find_map(|c| c.strip_prefix("insert ").map(str::to_string)).unwrap_or_default())
-        } else if expr.contains(".href") {
-            Value::Null
-        } else if expr.starts_with("!document") {
-            Value::Bool(posted)
+            Value::String(typed(calls))
         } else {
             Value::Bool(true)
         }
@@ -332,14 +331,21 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
         kill: &kill,
         sink: &sink,
         profile_id: &h.pid,
-        timing: Timing::LIVE,
+        timing: Timing::INSTANT,
         step_gap_ms: (0, 0),
         shots_dir: None,
         vision: None,
     };
-    assert!(record_top_level(&env, "ref-a", &ids[0], &ComposeOutcome::Published { url: Some("https://x.com/a/status/1".into()) }).ok);
-    assert!(!record_top_level(&env, "ref-b", &ids[1], &ComposeOutcome::Failed { message: "x".into() }).ok);
-    assert!(!record_top_level(&env, "ref-c", &ids[2], &ComposeOutcome::Unconfirmed { message: "y".into() }).ok);
+    let click = |id: &str| {
+        let submission = Submission { draft_id: id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "post".into() };
+        attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission).unwrap()
+    };
+    let seen = click(&ids[0]);
+    attempts::mark_on_x(&h.db.lock().unwrap(), &h.pid, &seen, &ids[0], Some("https://x.com/a/status/1")).unwrap();
+    click(&ids[2]);
+    assert!(record(&env, "ref-a", &ids[0], &Ok(PostResult::Posted { url: None })).ok);
+    assert!(!record(&env, "ref-b", &ids[1], &Err(NotPosted::because("x"))).ok);
+    assert!(!record(&env, "ref-c", &ids[2], &Ok(PostResult::Unconfirmed)).ok);
     let conn = h.db.lock().unwrap();
     let statuses: Vec<String> = ids.iter().map(|id| drafts::get(&conn, &h.pid, id).unwrap().unwrap().status).collect();
     assert_eq!(statuses, vec!["published", "failed", "unconfirmed"]);
