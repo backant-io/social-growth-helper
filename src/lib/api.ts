@@ -1,7 +1,6 @@
 import type {
   AppInfo,
   BrowserInfo,
-  ClaudeCliDetectionResponse,
   ExampleKind,
   ImportCandidate,
   ModelInfo,
@@ -26,10 +25,9 @@ import type {
   TaskType,
   UsageDashboard,
   VisibleTweet,
-  XaiDeviceChallenge,
-  XaiOAuthPollResult,
 } from "./types";
 import type { BrowserStatus } from "./browserState";
+import type { ClaudeCliDetectionResponse, XaiDeviceChallenge, XaiOAuthPollResult } from "./providerSignIn";
 import { TASK_METAS } from "./types";
 import { normalizeAccount, normalizeModels } from "./modelCatalog";
 import rulesText from "../../src-tauri/src/onboarding/rules_of_engagement.md?raw";

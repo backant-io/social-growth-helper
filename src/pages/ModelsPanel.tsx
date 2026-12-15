@@ -6,7 +6,8 @@ import { api } from "../lib/api";
 import { parseLlmError } from "../lib/errors";
 import { modelLabel } from "../lib/modelCatalog";
 import { autoAssignDefaults, commonRoute, connectedProviders, recommendRoutes, recommendedModel, refreshLiveModels, routesForAll } from "../lib/modelDefaults";
-import type { ClaudeCliDetection, DevicePollOutcome, ProviderAccountView, ProviderHealth, ProviderType, TaskModelRoute, TaskType, XaiDeviceChallenge } from "../lib/types";
+import type { ClaudeCliDetection, DevicePollOutcome, XaiDeviceChallenge } from "../lib/providerSignIn";
+import type { ProviderAccountView, ProviderHealth, ProviderType, TaskModelRoute, TaskType } from "../lib/types";
 import { TASK_METAS } from "../lib/types";
 
 interface Props {

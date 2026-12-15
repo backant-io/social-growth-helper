@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ClaudeCliDetection } from "../lib/types";
+import type { ClaudeCliDetection } from "../lib/providerSignIn";
 import { ClaudeCliStatus, XaiSignInStatus } from "./ModelsPanel";
 
 const DETECTED: ClaudeCliDetection = {
