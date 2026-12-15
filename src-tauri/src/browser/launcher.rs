@@ -1200,21 +1200,18 @@ mod tests {
 
         #[test]
         fn disclaimed_spawn_passes_args_and_handles_lifecycle() {
-            let dir = tempfile::tempdir().unwrap();
-            let marker_file = dir.path().join("args.txt");
-            let script = format!("printf '%s|%s' \"$1\" \"$2\" > \"{}\"", marker_file.display());
+            let script = r#"[ "$#|$1|$2" = "2|first|second half" ] && exit 7"#;
             let mut child = macos::spawn_disclaimed(
                 Path::new("/bin/sh"),
-                &["-c".into(), script, "arg0".into(), "first".into(), "second".into()],
+                &["-c".into(), script.into(), "arg0".into(), "first".into(), "second half".into()],
             )
             .unwrap();
             assert!(child.id() > 0);
             let status = child.wait().unwrap();
-            assert!(status.success(), "expected clean exit: {status}");
+            assert_eq!(status.code(), Some(7), "child must receive both arguments unchanged: {status}");
             assert_eq!(child.try_wait().unwrap(), Some(status), "cached exit status must be idempotent");
             assert_eq!(child.wait().unwrap(), status);
             child.kill().unwrap();
-            assert_eq!(std::fs::read_to_string(&marker_file).unwrap(), "first|second");
         }
 
         #[test]
