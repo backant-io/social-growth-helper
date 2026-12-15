@@ -395,10 +395,6 @@ fn record_activity(env: &ScoutEnv<'_>, kind: &str, title: &str, detail: Option<&
     crate::activity::record(&db, env.profile_id, kind, title, detail, ok, None);
 }
 
-/// Errors caused by the managed Chrome window losing focus, being occluded or hovered, or being briefly busy:
-/// CDP `Input.*` / `Runtime.evaluate` timeouts (macOS pauses compositor ACKs for hidden windows), the
-/// `scrollBy` fallback timing out, and focus/visibility wording. Never end Scout over these: keep backing off
-/// and retrying until focus returns, the user stops Scout, or the window is closed on purpose.
 pub(crate) fn is_transient_input_timeout(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     let timed_out = lower.contains("timed out") || lower.contains("timeout");
@@ -407,10 +403,6 @@ pub(crate) fn is_transient_input_timeout(err: &str) -> bool {
     (timed_out && input_like) || focus_like
 }
 
-/// CDP / Chrome vanished mid-session: the websocket dropped, the driver reports disconnected, the window is
-/// gone, or launch/attach flaps (`Chrome exited…` / `no page target…` / debugging-endpoint timeout). With a
-/// [`BrowserRelauncher`] these must not burn the hard soft-error budget — reopen and keep going. Without a
-/// relauncher they still count as hard failures (nothing to reconnect to).
 pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     [
@@ -423,46 +415,28 @@ pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
         "connection closed",
         "target closed",
         "session closed",
-        // Launch/attach flaps (`ChromeExitedEarly` / `NoPageTarget` / endpoint wait) — same ride-out class when a
-        // relauncher exists.
         "chrome exited",
         "no page target",
-        // `BrowserError::Timeout("Chrome's debugging endpoint")` → Display `timed out: Chrome's debugging endpoint`.
         "chrome's debugging endpoint",
-        // Launch Services could not observe the new pid (often profile already held) — same reopen class.
         "chrome did not appear",
     ]
     .iter()
     .any(|k| lower.contains(k))
 }
 
-/// `ChromeCdpDriver::wait_until_loaded` gave up waiting for `document.readyState === "complete"`.
-/// Display form of `BrowserError::Timeout("page load")`. Often the same flaky focus/slow-render class as
-/// transient input timeouts, but renamed — must not burn the hard soft-error budget; always re-visit.
 pub(crate) fn is_transient_page_load(err: &str) -> bool {
     err.to_ascii_lowercase().contains("timed out: page load")
 }
 
-/// `ChromeCdpDriver::navigate` / launch `Page.navigate` returned CDP `errorText` (net::ERR_*, aborted, etc.).
-/// Display form of `BrowserError::Other("navigation failed: …")`. Same flaky class as page-load timeouts —
-/// must not burn the hard soft-error budget; always re-visit.
 pub(crate) fn is_transient_navigation(err: &str) -> bool {
     err.to_ascii_lowercase().contains("navigation failed")
 }
 
-/// `ChromeCdpDriver::create_world` got an empty frame tree or no isolated-world context id (Display forms of
-/// `BrowserError::Other(...)`). Same flaky focus/half-rendered class as createIsolatedWorld *timeouts* (already
-/// covered by [`is_transient_input_timeout`]), but renamed — must not burn the hard soft-error budget; always re-visit.
 pub(crate) fn is_transient_isolated_world(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("frame tree had no main frame") || lower.contains("no executioncontextid from createisolatedworld")
 }
 
-/// Handles a transient browser error: logs it, waits with growing delays, reopens the window if it is gone, reloads
-/// the feed page, and tells the caller to carry on. Returns `false` only when the error is not recoverable
-/// (retries used up, or the window cannot be reopened). The session is never finished by a single error.
-/// Consecutive browser errors since the last full read-and-scroll cycle. Only `hard` errors count toward the
-/// give-up limit; focus/occlusion timeouts only grow the backoff.
 #[derive(Debug, Default, Clone, Copy)]
 struct Strikes {
     hard: u32,
@@ -480,12 +454,12 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         return true;
     }
     let transient_timeout = is_transient_input_timeout(err);
-    // Only skip the hard budget when Scout can reopen the managed browser; otherwise disconnects still fail out.
     let reconnectable = env.relaunch.is_some() && is_reconnectable_disconnect(err);
     let page_load = is_transient_page_load(err);
     let navigation = is_transient_navigation(err);
     let isolated_world = is_transient_isolated_world(err);
-    let ride_out = transient_timeout || reconnectable || page_load || navigation || isolated_world;
+    let stale_cdp_session = super::stale_cdp::is_transient_stale_cdp_session(err);
+    let ride_out = transient_timeout || reconnectable || page_load || navigation || isolated_world || stale_cdp_session;
     let first_in_streak = !strikes.any();
     let attempt = if ride_out {
         strikes.transient = strikes.transient.saturating_add(1);
@@ -497,6 +471,8 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
             log::warn!("scout {session_id}: navigation failed while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
         } else if isolated_world {
             log::warn!("scout {session_id}: isolated world missing while trying to {what} ({err}); reloading (attempt {})", strikes.transient);
+        } else if stale_cdp_session {
+            log::warn!("scout {session_id}: CDP page session stale while trying to {what} ({err}); reattaching (attempt {})", strikes.transient);
         } else {
             log::warn!("scout {session_id}: transient focus/input timeout while trying to {what} ({err}); backing off (attempt {})", strikes.transient);
         }
@@ -538,7 +514,6 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
             return true;
         };
         if let Err(why) = res {
-            // Profile-lock / empty-target / CDP flaps on reopen must not one-shot end Scout.
             if is_reconnectable_disconnect(&why) {
                 strikes.transient = strikes.transient.saturating_add(1);
                 log::warn!(
@@ -553,8 +528,7 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
         }
         relaunched = true;
     }
-    // Focus timeouts leave the feed where it is; disconnects, page-load/nav/world failures, and hard errors reload.
-    if !transient_timeout || relaunched || reconnectable || page_load || navigation || isolated_world {
+    if !transient_timeout || relaunched || reconnectable || page_load || navigation || isolated_world || stale_cdp_session {
         let _ = env
             .cancellable(async {
                 let d = env.browser.lock().await;
@@ -567,9 +541,6 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
     true
 }
 
-/// Tries to unstick a timeline that stopped yielding posts: asks the browser-navigation model (when one is routed
-/// and the budget allows) what is on screen, else walks the safe local steps. Returns whether the feed page was
-/// reloaded, so the caller can reset its stall counters.
 async fn recover_stall(env: &ScoutEnv<'_>, session_id: &str, target: &str, following_in_play: bool, model_budget: &mut u32) -> bool {
     use super::recover::{ask_model, Recovery};
     let mut choice = None;
@@ -639,7 +610,6 @@ async fn eval_feed_read(d: &crate::browser::service::BrowserGuard<'_>, js: &str)
     serde_json::from_value::<FeedRead>(v).map_err(|e| format!("unexpected page data: {e}"))
 }
 
-/// Stock extract, then on empty+DOM-signal: persisted / local resilient / Browser Navigation model.
 /// Soft-fails calmly; never ends the session by itself. Updates `session_js` when a reusable extract works.
 async fn read_feed_with_adapt(
     env: &ScoutEnv<'_>,
@@ -791,7 +761,6 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let mut last_scroll_ok = true;
     let mut model_recoveries = super::recover::MAX_MODEL_RECOVERIES;
     let mut model_adapts = super::adapt::MAX_MODEL_ADAPTS;
-    // Set after a successful adaptive extract so later scrolls reuse it (also written to app_settings).
     let mut session_adapt_js: Option<String> = None;
     let mut new_this_cycle = 0usize;
     let mut idle_cycles = 0u32;
@@ -2904,6 +2873,7 @@ mod tests {
             assert!(!is_reconnectable_disconnect(e), "empty world response is not a CDP disconnect: {e}");
             assert!(!is_transient_page_load(e), "empty world response is not a page-load timeout: {e}");
             assert!(!is_transient_navigation(e), "empty world response is not a navigation failure: {e}");
+            assert!(!crate::scout::stale_cdp::is_transient_stale_cdp_session(e), "empty world response is not a stale CDP session: {e}");
         }
         for e in [
             "timed out: CDP Page.createIsolatedWorld",
@@ -2916,6 +2886,36 @@ mod tests {
         ] {
             assert!(!is_transient_isolated_world(e), "{e}");
         }
+    }
+
+    
+    #[tokio::test]
+    async fn repeated_stale_cdp_session_errors_never_burn_the_hard_budget() {
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = env(&f, &b, Arc::new(UnconfiguredProvider));
+        let mut strikes = Strikes::default();
+        let navs_before = navigations(&mock).len();
+        let msg = "cdp error -32001: Session with given id not found";
+        for _ in 0..MAX_SOFT_ERRORS + 4 {
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "read the page", msg, X_HOME_URL, false).await,
+                "stale CDP session must keep going"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert!(
+            navigations(&mock).len() >= navs_before + (MAX_SOFT_ERRORS + 4) as usize,
+            "each stale-session ride-out must re-visit the feed"
+        );
+        assert!(
+            soft_fail(&e, &sid, &mut strikes, "scroll the feed", "mock wheel failure", X_HOME_URL, false).await,
+            "a hard error after a stale-session burst still gets its full retries"
+        );
+        assert_eq!(strikes.hard, 1);
     }
 
     #[tokio::test]
