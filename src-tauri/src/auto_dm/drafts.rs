@@ -349,4 +349,27 @@ mod tests {
         assert!(err.contains("Daily DM cap"), "{err}");
         assert_eq!(must_get(&conn, &pid, &b.id).unwrap().status, "draft");
     }
+
+    #[test]
+    fn a_message_is_back_in_the_review_list_after_a_crash_during_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, backups) = (dir.path().join("app.db"), dir.path().join("backups"));
+        let (pid, id) = {
+            let (conn, _) = crate::storage::open(&path, &backups).unwrap();
+            let pid = crate::storage::repo::ensure_default_profile(&conn, "/tmp/p").unwrap();
+            on(&conn);
+            acknowledge(&conn);
+            let d = suggest(&conn, &pid, &input("alice")).unwrap();
+            gate::approve_dm(&conn, &pid, &d.id, &d.edited_text, false).unwrap();
+            (pid, d.id)
+        };
+        let (conn, _) = crate::storage::open(&path, &backups).unwrap();
+        crate::publish::repo::recover_interrupted(&conn).unwrap();
+
+        let listed = list_queue(&conn, &pid).unwrap();
+        assert_eq!(listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), [id.as_str()], "the owner sees the message again");
+        assert_eq!(listed[0].status, "failed", "nothing was sent");
+        assert_eq!(confirmed_today(&conn, &pid).unwrap(), 0, "a message that was not sent does not use the daily limit");
+        discard(&conn, &pid, &id).unwrap();
+    }
 }
