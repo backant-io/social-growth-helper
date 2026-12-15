@@ -28,8 +28,8 @@ fn value_to_cell(v: &serde_json::Value) -> String {
         serde_json::Value::Null => String::new(),
         serde_json::Value::Bool(b) => b.to_string(),
         serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
+        serde_json::Value::String(s) => escape_csv_cell(s),
+        other => escape_csv_cell(&other.to_string()),
     }
 }
 
@@ -42,10 +42,7 @@ pub fn to_csv(result: &WidgetQueryResult) -> String {
         let cells: Vec<String> = result
             .columns
             .iter()
-            .map(|c| {
-                let raw = row.get(c).map(value_to_cell).unwrap_or_default();
-                escape_csv_cell(&raw)
-            })
+            .map(|c| row.get(c).map(value_to_cell).unwrap_or_default())
             .collect();
         lines.push(cells.join(","));
     }

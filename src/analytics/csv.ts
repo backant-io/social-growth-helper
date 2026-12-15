@@ -18,14 +18,14 @@ function escapeCsvCell(raw: string): string {
 
 function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
+  if (typeof value === "number") return String(value);
+  return escapeCsvCell(typeof value === "object" ? JSON.stringify(value) : String(value));
 }
 
 export function serializeWidgetCsv(result: WidgetQueryResult): string {
   const header = result.columns.map(escapeCsvCell).join(",");
   const rows = result.rows.map((row) =>
-    result.columns.map((col) => escapeCsvCell(formatCell(row[col]))).join(","),
+    result.columns.map((col) => formatCell(row[col])).join(","),
   );
   return [header, ...rows].join("\r\n");
 }
