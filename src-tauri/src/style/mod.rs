@@ -42,6 +42,7 @@ impl FromStr for EmojiPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum HashtagPolicy {
     None,
+    #[serde(rename = "max_1")]
     Max1,
     Allowed,
 }
