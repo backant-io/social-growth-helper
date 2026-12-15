@@ -48,6 +48,7 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 keyring = { version = "3", default-features = false }
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tempfile = "3"
 
 [profile.release]
