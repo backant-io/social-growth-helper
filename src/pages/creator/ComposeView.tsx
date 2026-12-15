@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { btn, btnGhost, btnPrimary, EmptyBlock, field, LoadingBlock, muted, Segmented } from "../../components/ui";
 import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
-import { canQueue, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
+import { canQueue, canSave, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { BestTimePanel } from "./BestTimePanel";
 import { DraftRow } from "./DraftRow";
+import { TemplateMenu } from "./TemplateMenu";
 import { FormatEditor } from "./FormatEditor";
 import { QueuePanel } from "./QueuePanel";
 import { SavedDraftsPanel } from "./SavedDraftsPanel";
@@ -43,24 +44,6 @@ export function templateStat(f: Pick<FormatRecord, "personal_win_rate" | "observ
   if (f.personal_win_rate != null) return `${percent(f.personal_win_rate)} worked · ${f.observation_count}x`;
   if (f.observed_win_rate != null) return `${percent(f.observed_win_rate)} from viral posts · ${f.observation_count}x`;
   return `New · ${f.observation_count}x`;
-}
-
-function RowMenu({ format, onEdit, onArchive }: { format: FormatRecord; onEdit: () => void; onArchive: () => void }) {
-  return (
-    <details className="relative" onClick={(e) => e.stopPropagation()}>
-      <summary aria-label={`More for ${format.name}`} className={`cursor-pointer list-none rounded-full px-2 py-0.5 ${muted} hover:bg-zinc-100 dark:hover:bg-zinc-800`}>
-        ⋯
-      </summary>
-      <div className="absolute right-0 z-10 mt-1 w-32 rounded-lg border border-zinc-200 bg-[var(--bg)] py-1 text-sm shadow-md dark:border-zinc-800">
-        <button type="button" className="block w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900" onClick={onEdit}>
-          Edit
-        </button>
-        <button type="button" className="block w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900" onClick={onArchive}>
-          {format.status === "archived" ? "Restore" : "Archive"}
-        </button>
-      </div>
-    </details>
-  );
 }
 
 interface Props {
@@ -181,7 +164,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   /** Edited drafts leave the active batch and land in Saved drafts (local DB). */
   const parkEdited = async (list: OgcDraft[]) => {
-    const keep = list.filter((d) => !untouched(d) && d.edited_text.trim() && d.status !== "published");
+    const keep = list.filter((d) => !untouched(d) && d.edited_text.trim() && canSave(d.status));
     await Promise.all(keep.map((d) => capi.draftSave(d.id, saved.formatId ?? d.viral_format_id, saved.topic)));
     if (keep.length) refreshSaves();
   };
@@ -287,7 +270,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     const next = Math.max(0, Math.min(MAX_THREAD_DELAY_SEC, Math.floor(sec)));
     setSettings((s) => ({ ...s, thread_delay_sec: next }));
     try {
-      setSettings(await capi.saveSettings({ ...settings, thread_delay_sec: next }));
+      setSettings(await capi.saveSettings({ ...(await capi.settings()), thread_delay_sec: next }));
     } catch (e) {
       setError(message(e));
     }
@@ -442,7 +425,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       </EmptyBlock>
     ) : (
       <>
-        <EmptyBlock
+          <EmptyBlock
           title="No templates yet"
           action={
             <>
@@ -527,7 +510,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
                 </button>
                 <span className="flex shrink-0 items-center gap-2">
                   <span className={`font-mono text-[11px] ${muted}`}>{templateStat(f)}</span>
-                  <RowMenu
+                  <TemplateMenu
                     format={f}
                     onEdit={() => setEditing(f)}
                     onArchive={() => void capi.setFormatStatus(f.id, f.status === "archived" ? "active" : "archived").then(loadFormats).catch((e) => setError(message(e)))}

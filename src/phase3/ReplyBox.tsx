@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { UnknownResultPanel } from "../components/UnknownResultPanel";
 import { listen } from "../lib/api";
 import { p3 } from "./api";
 import { enqueueGeneration } from "./genQueue";
-import { bundleForMode, charInfo, modeOfBundle, publishLine, type ComposeMode } from "./logic";
+import { charInfo, publishLine } from "./logic";
 import type { DraftView, QueueItem } from "./types";
 import { muted, Notice } from "./ui";
 
@@ -12,9 +13,6 @@ interface Props {
   canDraft: boolean;
   onDismiss: (reason: string) => void;
   onChanged: () => void;
-  /** "quote" publishes the text as a quote post of the original; "reply" (default) posts it under the post. */
-  mode?: ComposeMode;
-  onModeChange?: (mode: ComposeMode) => void;
   /** Opens the draft for posts outside the Scout queue (First hour). Defaults to the Scout evaluation's draft. */
   openDraft?: () => Promise<DraftView>;
   /** False leaves the box empty until the user asks for a draft. */
@@ -24,7 +22,7 @@ interface Props {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The reply that sits under a post card: pre-filled, editable in place, one control for a fresh version. */
-export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply", onModeChange, openDraft, autoDraft = true }: Props) {
+export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true }: Props) {
   const evalId = item.evaluation_id;
   const openRef = useRef(openDraft);
   openRef.current = openDraft;
@@ -112,27 +110,15 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     return () => void off.then((f) => f());
   }, [draft, onChanged]);
 
-  const modeApplied = useRef<ComposeMode>("reply");
-  useEffect(() => {
-    if (!draft || draft.status === "published" || draft.status === "queued_for_publish" || draft.status === "publishing") return;
-    const current = modeOfBundle(draft.actions);
-    if (current === mode) {
-      modeApplied.current = mode;
-      return;
+  const replyInstead = async () => {
+    if (!draft) return;
+    setError(null);
+    try {
+      setDraft(await p3.draftSetMode(draft.id, "reply"));
+    } catch (e) {
+      setError(message(e));
     }
-    if (modeApplied.current === mode) return;
-    modeApplied.current = mode;
-    void (async () => {
-      try {
-        const switched = await p3.draftSetActions(draft.id, bundleForMode(mode));
-        setDraft(switched);
-      } catch (e) {
-        setError(message(e));
-        modeApplied.current = current;
-        onModeChange?.(current);
-      }
-    })();
-  }, [mode, draft, onModeChange]);
+  };
 
   const regenerate = async () => {
     const d = draft ?? (await open().catch(() => null));
@@ -149,10 +135,13 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     const body = text.trim();
     if (!body) return;
     setError(null);
+    if (!draft) {
+      setDraft(await open().catch((e: unknown) => (setError(message(e)), null)));
+      return;
+    }
+    const d = draft;
     setSending(true);
     try {
-      const d = draft ?? (await open());
-      if (modeOfBundle(d.actions) !== mode) await p3.draftSetActions(d.id, bundleForMode(mode));
       const saved = await p3.draftSaveEdit(d.id, body);
       setDraft(saved);
       const found = await p3.draftCheck(d.id);
@@ -161,10 +150,10 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
         setSending(false);
         return;
       }
-      await p3.publishDraft(d.id, body);
+      await p3.publishDraft(d.id, body, d.kind);
       const after = await p3.draftGet(d.id);
       setDraft(after);
-      if (after.status === "published" || after.status === "failed") setSending(false);
+      if (after.status !== "queued_for_publish" && after.status !== "publishing") setSending(false);
       onChanged();
     } catch (e) {
       setError(message(e));
@@ -172,15 +161,23 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     }
   };
 
+  const decided = async (draftId: string, answer: "on_x" | "not_on_x") => {
+    const after = await p3.draftGet(draftId);
+    setDraft(after);
+    onChanged();
+    if (answer === "not_on_x" && undecided) await send();
+  };
+
   const status = draft?.status ?? item.draft_status;
   const sent = status === "published";
   const busy = sending || status === "queued_for_publish" || status === "publishing";
   const info = charInfo(text);
-  const failedMessage = status === "failed" ? (draft?.error_message ?? item.draft_error) : null;
-  const line = publishLine(failedMessage ? "failed" : status, failedMessage);
+  const undecided = status === "unconfirmed";
+  const unknown = draft?.unknown_result ?? null;
+  const line = publishLine(status, draft ? draft.error_message : item.draft_error);
   const url = draft?.published_url ?? item.draft_published_url;
 
-  const quoting = mode === "quote";
+  const quoting = draft?.kind === "quote";
   const noun = quoting ? "quote" : "reply";
 
   const near280 = info.count > 240;
@@ -195,7 +192,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           id={`reply-${evalId}`}
           rows={2}
           value={text}
-          disabled={busy || sent}
+          disabled={busy || sent || undecided}
           placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Post your ${noun}, or assign a reply model in Settings to draft one.`}
           onChange={(e) => {
             dirty.current = true;
@@ -211,7 +208,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
               <button
                 type="button"
                 onClick={() => void regenerate()}
-                disabled={generating || busy || !canDraft}
+                disabled={generating || busy || undecided || !canDraft}
                 aria-label={`Write a new ${noun}`}
                 title={canDraft ? `Write a new ${noun}` : "Assign a reply model in Settings"}
                 className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
@@ -222,8 +219,8 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
                 </svg>
               </button>
             )}
-            {!sent && quoting && onModeChange && (
-              <button type="button" data-testid="quote-cancel" onClick={() => onModeChange("reply")} disabled={busy} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
+            {!sent && quoting && (
+              <button type="button" data-testid="quote-cancel" onClick={() => void replyInstead()} disabled={busy || undecided} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
                 Reply instead
               </button>
             )}
@@ -243,7 +240,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           </div>
           <div className="flex items-center gap-3">
             {near280 && <span className={`text-xs tabular-nums ${info.over ? "text-rose-600 dark:text-rose-400" : muted}`}>{280 - info.count}</span>}
-            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={busy || sent || generating || !text.trim() || info.over} onClick={() => void send()}>
+            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={busy || sent || undecided || generating || !text.trim() || info.over} onClick={() => void send()}>
               {sent ? "Sent" : busy ? "Sending" : quoting ? "Quote" : "Reply"}
             </button>
           </div>
@@ -253,21 +250,22 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
       {warnings.length > 0 && <Notice tone="warn">{warnings.join(" ")}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {line && line.action && (
-        <div className="flex items-center gap-3 text-sm" title={failedMessage ?? undefined}>
-          <span className={muted}>{line.text}</span>
+        <div className="flex items-center gap-3 text-sm">
+          <span className={muted}>{line.reason ? `${line.text}: ${line.reason}` : line.text}</span>
           <button type="button" data-testid="publish-retry" className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-bold hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800" disabled={busy || generating || !text.trim() || info.over} onClick={() => void send()}>
             {line.action}
           </button>
         </div>
       )}
-      {line && !line.action && !sent && (
+      {unknown && draft && <UnknownResultPanel result={unknown} draftId={draft.id} onDecided={(answer) => decided(draft.id, answer)} onDiscard={() => p3.draftDiscard(draft.id, null).then(onChanged).catch((e) => setError(message(e)))} />}
+      {line && !line.action && !sent && !unknown && (
         <p aria-live="polite" className={`text-sm ${muted}`}>
           {line.text}
         </p>
       )}
       {sent && (
         <p className={`text-sm ${muted}`}>
-          Posted{" "}
+          Posted{line?.reason ? `. ${line.reason}` : ""}{" "}
           {url && (
             <a href={url} target="_blank" rel="noreferrer" className="underline">
               View on X

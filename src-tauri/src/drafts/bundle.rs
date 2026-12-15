@@ -62,6 +62,29 @@ pub fn normalize(actions: &[String]) -> AppResult<Vec<ActionKind>> {
     Ok(EXEC_ORDER.into_iter().filter(|a| parsed.contains(a)).collect())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextMode {
+    Reply,
+    Quote,
+}
+
+impl TextMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextMode::Reply => "reply",
+            TextMode::Quote => "quote",
+        }
+    }
+
+    pub fn actions(self) -> &'static [&'static str] {
+        match self {
+            TextMode::Reply => &["like", "reply"],
+            TextMode::Quote => &["quote"],
+        }
+    }
+}
+
 pub fn draft_kind(actions: &[ActionKind]) -> &'static str {
     if actions.contains(&ActionKind::Reply) {
         "reply"

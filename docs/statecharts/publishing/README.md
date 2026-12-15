@@ -1,13 +1,12 @@
 # Publishing a reply, a quote or an own post
-From your click on Publish to the result that the app shows.
+From your click on Publish to the result that the app shows. All rules hold:
+- The same text never goes out twice, unless you say "It is not on X" and it is there (`NeverTwiceUnlessYouAreWrong`). This is the only remaining path to a double post.
+- Nothing goes out without your click (`OnlyAfterYourClick`), and a quote stays a quote (`SentInTheRightMode`).
+- Nothing stays in "Checking" for ever (`NeverStuckInPublishing`). Each unknown or failed post is in the list "Needs your answer" (`AlwaysFindable`).
+- "Posted" and "Didn't post" are true, unless your own answer was wrong (`PostedIsTrue`, `DidntPostIsTrue`).
 
-Rules:
-- The same text never goes out twice (`NeverTwice`): **breaks** for a quote and an own post.
-- Nothing goes out without your click (`OnlyAfterYourClick`): holds. The time in the post queue is only a reminder.
-- Nothing stays in "Checking" for ever (`NeverStuckInPublishing`): **breaks** when Chrome does not start, and for an own post after a crash.
-- An unknown result shows as unknown (`DidntPostIsTrue`, `PostedIsTrue`): both **break**.
-
-Assumed: X can close the text box without a post; a reply that is on X is visible when the app looks for it; you look on X before you press Post again for an own post.
-Left out: likes and other toggles, a text edit between two tries, threads, speed limits, discard, more than two clicks. Hidden: a crash while the app already hangs.
-Code at cf7bba9: `src-tauri/src/publish/` (gate, queue, executor, actions, repo, commands), `src-tauri/src/creator/` (queue, drafts, commands), the start in `src-tauri/src/lib.rs`.
+How: the app stores "about to press Post" first. Directly after the click it accepts only clear proof. Later only you decide. A row of the old version has no "post again", because its text can be different from the text on X.
+Assumed: the link or the success message of X is true.
+Left out: likes and other extra actions, threads, two drafts with the same text (tests in `same_text_tests.rs`), limits.
+Code: `src-tauri/src/publish/`, `src-tauri/src/drafts/attempts.rs`, `src/components/NeedsAnswerStrip.tsx`, `src/phase3/ReplyBox.tsx`.
 Make it again: `<code-foundations>/plugin/skills/statechart/make-chart docs/statecharts/publishing`

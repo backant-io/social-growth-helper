@@ -91,7 +91,6 @@ pub fn save(
     load_item(conn, profile_id, &id)
 }
 
-/// Newest saves first. Drops rows whose draft was published or discarded elsewhere.
 pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<SavedDraft>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLS} FROM ogc_compose_saves s \
@@ -104,7 +103,6 @@ pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<SavedDraft>> {
         let (id, draft_id, format_id, topic, updated_at, created_at) = row?;
         let Some(draft) = drafts::get(conn, profile_id, &draft_id)? else { continue };
         if matches!(draft.status.as_str(), "published" | "discarded" | "publishing" | "unconfirmed") {
-            let _ = conn.execute("DELETE FROM ogc_compose_saves WHERE id = ?1", [&id]);
             continue;
         }
         out.push(SavedDraft { id, draft_id, format_id, topic, updated_at, created_at, draft });

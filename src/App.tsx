@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AnalyticsPage } from "./analytics/AnalyticsPage";
 import { BrowserStateBanner } from "./components/BrowserStateBanner";
 import { EmptyState } from "./components/EmptyState";
+import { NeedsAnswerStrip } from "./components/NeedsAnswerStrip";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { QuitGuardModal } from "./components/QuitGuardModal";
 import { Sidebar } from "./components/Sidebar";
@@ -185,6 +186,7 @@ export default function App() {
       />
       <div className="atmosphere flex min-w-0 flex-1 flex-col">
         <BrowserStateBanner />
+        <NeedsAnswerStrip />
         {updateVersion && (
           <div
             role="status"

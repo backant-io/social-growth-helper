@@ -207,14 +207,18 @@ pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, de
     if index <= 0 {
         return Ok(());
     }
-    let prev_id: String = conn
+    let prev_id: Option<String> = conn
         .query_row(
-            "SELECT draft_id FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = ?2 AND thread_index = ?3",
-            params![profile_id, thread_id, index - 1],
+            "SELECT q.draft_id FROM ogc_post_queue q JOIN ogc_drafts d ON d.id = q.draft_id
+             WHERE q.profile_id = ?1 AND q.thread_id = ?2 AND q.thread_index < ?3 AND d.status <> 'discarded'
+             ORDER BY q.thread_index DESC LIMIT 1",
+            params![profile_id, thread_id, index],
             |r| r.get(0),
         )
-        .optional()?
-        .ok_or_else(|| AppError::Validation("post the earlier thread part first".into()))?;
+        .optional()?;
+    let Some(prev_id) = prev_id else {
+        return Ok(());
+    };
     let prev = drafts::get(conn, profile_id, &prev_id)?.ok_or_else(|| AppError::Validation("post the earlier thread part first".into()))?;
     if prev.published_at.is_none() {
         return Err(AppError::Validation("post the earlier thread part first".into()));
@@ -226,8 +230,6 @@ pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, de
     Ok(())
 }
 
-/// Open (not-yet-posted) items only. Published thread tombstones stay in SQLite for gap checks
-/// but are omitted from the UI list.
 pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<QueueItem>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLS} FROM ogc_post_queue q \
@@ -239,16 +241,7 @@ pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<QueueItem>> {
     for row in rows {
         let (id, draft_id, scheduled_for, position, created_at, thread_id, thread_index) = row?;
         let Some(draft) = drafts::get(conn, profile_id, &draft_id)? else { continue };
-        if matches!(draft.status.as_str(), "published" | "discarded" | "publishing" | "unconfirmed") {
-            if draft.status == "published" {
-                if let Some(tid) = thread_id.as_deref() {
-                    if thread_has_open_parts(conn, profile_id, tid)? {
-                        // Keep the SQLite row for ensure_thread_gap; do not show it in the UI.
-                        continue;
-                    }
-                }
-            }
-            let _ = conn.execute("DELETE FROM ogc_post_queue WHERE id = ?1", [&id]);
+        if !queueable(&draft.status) {
             continue;
         }
         out.push(QueueItem { id, draft_id, scheduled_for, position, created_at, thread_id, thread_index, draft });
@@ -268,13 +261,11 @@ pub fn remove(conn: &Connection, profile_id: &str, queue_id: &str) -> AppResult<
 }
 
 pub fn remove_for_draft(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
-    // Keep published thread parts while siblings are still open so the delay check can find them.
-    if let Some(item) = find_by_draft(conn, profile_id, draft_id)? {
-        if let Some(tid) = item.thread_id.as_deref() {
-            if thread_has_open_parts(conn, profile_id, tid)? {
-                return Ok(());
-            }
+    if let Some(tid) = find_by_draft(conn, profile_id, draft_id)?.and_then(|item| item.thread_id) {
+        if !thread_has_open_parts(conn, profile_id, &tid)? {
+            conn.execute("DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = ?2", params![profile_id, tid])?;
         }
+        return Ok(());
     }
     conn.execute(
         "DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2",
@@ -478,5 +469,42 @@ mod tests {
         let items = list(&conn, &pid).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].scheduled_for.as_deref(), Some("2099-02-02T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_thread_goes_on_when_the_queue_is_listed_while_part_one_is_publishing() {
+        let (conn, pid, _d) = db();
+        acknowledge(&conn);
+        let (a, b) = (draft(&conn, &pid, "part one"), draft(&conn, &pid, "part two"));
+        enqueue_thread(&conn, &pid, &[a.id.clone(), b.id.clone()], 0).unwrap();
+        gate::approve_top_level(&conn, &pid, &a.id, "part one", 280, false).unwrap();
+        assert_eq!(list(&conn, &pid).unwrap().len(), 1, "only part two waits for the owner");
+        mark_published(&conn, &pid, &a.id, Some("https://x.com/a/status/1")).unwrap();
+        remove_for_draft(&conn, &pid, &a.id).unwrap();
+        ensure_thread_gap(&conn, &pid, &b.id, 0, now_epoch_secs()).expect("part one is on X, so part two can go out");
+    }
+
+    #[test]
+    fn a_thread_goes_on_after_the_owner_discards_part_one() {
+        let (conn, pid, _d) = db();
+        let parts = ["one", "two", "three"].map(|t| draft(&conn, &pid, t).id);
+        enqueue_thread(&conn, &pid, &parts, 0).unwrap();
+        drafts::discard(&conn, &pid, &parts[0]).unwrap();
+        remove_for_draft(&conn, &pid, &parts[0]).unwrap();
+        ensure_thread_gap(&conn, &pid, &parts[1], 0, now_epoch_secs()).expect("part two is now the first part");
+        assert!(ensure_thread_gap(&conn, &pid, &parts[2], 0, now_epoch_secs()).is_err(), "part three still waits for part two");
+    }
+
+    #[test]
+    fn a_finished_thread_leaves_no_rows_behind() {
+        let (conn, pid, _d) = db();
+        let (a, b) = (draft(&conn, &pid, "part one"), draft(&conn, &pid, "part two"));
+        enqueue_thread(&conn, &pid, &[a.id.clone(), b.id.clone()], 0).unwrap();
+        for id in [&a.id, &b.id] {
+            mark_published(&conn, &pid, id, None).unwrap();
+            remove_for_draft(&conn, &pid, id).unwrap();
+        }
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM ogc_post_queue", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0);
     }
 }

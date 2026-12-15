@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, normalizeBundle, bundleForMode, modeOfBundle, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
+import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, normalizeBundle, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
 
 describe("bundles", () => {
   it("orders actions and keeps one text action", () => {
@@ -93,21 +93,6 @@ describe("scoreLine", () => {
   });
 });
 
-describe("quote vs reply", () => {
-  it("a quote bundle holds the quote action and never the reply action", () => {
-    expect(bundleForMode("quote")).toEqual(["quote"]);
-    expect(bundleForMode("quote")).not.toContain("reply");
-    expect(bundleForMode("reply")).toContain("reply");
-    expect(bundleForMode("reply")).not.toContain("quote");
-  });
-
-  it("maps bundles back to a compose mode", () => {
-    expect(modeOfBundle(["quote"])).toBe("quote");
-    expect(modeOfBundle(["like", "reply"])).toBe("reply");
-    expect(modeOfBundle(normalizeBundle(["reply", "quote"]))).toBe("reply");
-  });
-});
-
 describe("repost menu", () => {
   it("offers exactly Repost and Quote, like X", () => {
     expect(repostMenuOptions(false)).toEqual([
@@ -126,9 +111,9 @@ describe("publishLine", () => {
     expect(publishLine("published")).toEqual({ text: "Posted", action: null });
     expect(publishLine("publishing")).toEqual({ text: "Checking…", action: null });
     expect(publishLine("queued_for_publish")).toEqual({ text: "Checking…", action: null });
-    expect(publishLine("unconfirmed")).toEqual({ text: "Not confirmed yet", action: "Post again" });
-    expect(publishLine("failed", "Not confirmed yet")).toEqual({ text: "Not confirmed yet", action: "Post again" });
-    expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again" });
+    expect(publishLine("unconfirmed")).toEqual({ text: "Not confirmed yet", action: null });
+    expect(publishLine("published", "Not done: like.")).toEqual({ text: "Posted", action: null, reason: "Not done: like." });
+    expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again", reason: "the composer did not open" });
     expect(publishLine("draft")).toBeNull();
   });
 

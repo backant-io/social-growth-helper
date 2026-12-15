@@ -84,7 +84,9 @@ pub fn run() {
                 let db = state.db.lock().unwrap();
                 let _ = scout::repo::close_orphans(&db);
                 let _ = scout::repo::ensure_default_rubric(&db, &state.profile_id);
-                let _ = publish::repo::recover_interrupted(&db);
+                if let Err(e) = publish::outcome::recover_interrupted(&db) {
+                    log::error!("interrupted publishes were not recovered: {e}");
+                }
                 phase3::load_kill_state(&db)
             };
             phase3::purge_media(&state.paths.data_dir, phase3::retention_days(&state.db.lock().unwrap()));
@@ -224,7 +226,7 @@ pub fn run() {
             drafts::commands::draft_get,
             drafts::commands::draft_save_edit,
             drafts::commands::draft_select_variant,
-            drafts::commands::draft_set_actions,
+            drafts::commands::draft_set_mode,
             drafts::commands::draft_discard,
             drafts::commands::draft_check,
             drafts::commands::draft_generate,
@@ -275,7 +277,9 @@ pub fn run() {
             creator::commands::creator_set_media,
             creator::commands::creator_pick_media_files,
             creator::commands::creator_discard,
-            creator::commands::creator_reopen,
+            publish::commands::needs_answer,
+            publish::commands::publish_is_on_x,
+            publish::commands::publish_is_not_on_x,
             creator::commands::creator_publish,
             creator::commands::creator_best_time,
             creator::commands::creator_queue_list,

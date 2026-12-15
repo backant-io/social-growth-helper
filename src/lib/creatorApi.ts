@@ -50,7 +50,6 @@ export interface CreatorApi {
   edit(id: string, text: string): Promise<OgcDraft>;
   setMedia(id: string, paths: string[]): Promise<OgcDraft>;
   discard(id: string): Promise<void>;
-  reopen(id: string): Promise<OgcDraft>;
   publish(id: string, expectedText: string): Promise<OgcDraft>;
   queueList(): Promise<PostQueueItem[]>;
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
@@ -103,7 +102,6 @@ const tauriCreator: CreatorApi = {
   edit: (id, text) => call("creator_edit", { id, text }),
   setMedia: (id, paths) => call("creator_set_media", { id, paths }),
   discard: (id) => call("creator_discard", { id }),
-  reopen: (id) => call("creator_reopen", { id }),
   publish: (id, expectedText) => call("creator_publish", { id, expectedText }),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
