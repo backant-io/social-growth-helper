@@ -181,21 +181,22 @@ function listNames(files) {
   return files.slice(0, 3).join(", ") + (files.length > 3 ? ` and ${files.length - 3} more` : "");
 }
 
-function makeAddedLineCheck(root, base, { env, tree }, changes) {
-  const readAdded = (file) => {
-    const change = changes.find((item) => item.new === file);
-    if (!change) return [];
-    if (!change.old) return [[1, Infinity]];
-    const blobs = [`${base}:${change.old}`, `${tree}:${file}`];
-    const diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", ...blobs], { cwd: root, env });
-    return [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)].map(([, start, count = "1"]) => [
-      Number(start),
-      Number(start) + Number(count),
-    ]);
-  };
+function readAddedLines(root, { env }, oldBlob, newBlob) {
+  const diff = git(["diff", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", oldBlob, newBlob], { cwd: root, env });
+  const hunks = [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)];
+  const [oldId, newId] = git(["rev-parse", oldBlob, newBlob], { cwd: root, env }).split("\n");
+  if (!hunks.length && oldId !== newId) return [[1, Infinity]];
+  return hunks.map(([, start, count = "1"]) => [Number(start), Number(start) + Number(count)]);
+}
+
+function makeAddedLineCheck({ root, base, working, changes, wasChecked }) {
+  const oldNames = new Map(changes.filter((change) => change.new).map((change) => [change.new, change.old]));
   const addedIn = new Map();
-  return (file, line, endLine = line) => {
-    if (!addedIn.has(file)) addedIn.set(file, readAdded(file));
+  return ({ rule, file, line, endLine = line }) => {
+    if (!oldNames.has(file)) return false;
+    const old = oldNames.get(file);
+    if (!old || !wasChecked(rule, old, file)) return true;
+    if (!addedIn.has(file)) addedIn.set(file, readAddedLines(root, working, `${base}:${old}`, `${working.tree}:${file}`));
     return addedIn.get(file).some(([start, end]) => endLine >= start && line < end);
   };
 }
@@ -334,7 +335,14 @@ async function scanBothSides({ root, scratch, config, rules, base, working, chan
     return { own: own.flatMap((violation) => checkBoundary(violation, config.boundaries)), whole, scripts };
   };
   const [old, now] = await Promise.all(sides.map(scanSide));
-  const isAddedLine = makeAddedLineCheck(root, base, working, changes);
+  const isCounted = ({ rule, file }) => {
+    const setting = config.rules[rule];
+    return setting !== "off" && !matcher(setting?.allow)(file) && !MACHINE_MADE.test(file) && !isIgnored(file);
+  };
+  const isSameLanguage = (old, file) => (SCRIPT.test(old) && SCRIPT.test(file)) || path.extname(old) === path.extname(file);
+  const wasChecked = (rule, old, file) =>
+    isLinted(old) && isCounted({ rule, file: old }) && isSameLanguage(old, file) && (STRICT_RULES.has(rule) || !HIDDEN.test(old));
+  const isAddedLine = makeAddedLineCheck({ root, base, working, changes, wasChecked });
   const isStrict = ({ rule }) => STRICT_RULES.has(rule);
   const types = compareTypeConfigs({
     old,
@@ -343,15 +351,11 @@ async function scanBothSides({ root, scratch, config, rules, base, working, chan
     oldNameOf: (file) => changes.find((change) => change.new === file)?.old ?? file,
     isAddedLine,
   });
-  const isCounted = ({ rule, file }) => {
-    const setting = config.rules[rule];
-    return setting !== "off" && !matcher(setting?.allow)(file) && !MACHINE_MADE.test(file) && !isIgnored(file);
-  };
   return {
     before: [...old.own, ...types.before].filter((violation) => isCounted(violation) && !isStrict(violation)),
     after: [...now.own, ...types.after].filter((violation) => isCounted(violation) && !isStrict(violation)),
     onAddedLines: [
-      ...now.own.filter((violation) => isStrict(violation) && isAddedLine(violation.file, violation.line, violation.endLine)),
+      ...now.own.filter((violation) => isStrict(violation) && isAddedLine(violation)),
       ...types.onAddedLines,
     ].filter(isCounted),
     notes: [...notes, ...types.notes],
@@ -389,9 +393,10 @@ function countLines(text) {
 function findLargeFiles(changes, config, readOld, readNew) {
   const isExempt = matcher([...config.ignore, ...(config.rules["file-size"]?.allow ?? [])]);
   const violations = changes.flatMap(({ old, new: file }) => {
-    if (!file || !SIZED.test(file) || MACHINE_MADE.test(file) || file.startsWith(".gate/") || isExempt(file)) return [];
+    const isLimited = (name) => name && SIZED.test(name) && !MACHINE_MADE.test(name) && !name.startsWith(".gate/") && !isExempt(name);
+    if (!isLimited(file)) return [];
     const after = countLines(readNew(file));
-    const before = old ? countLines(readOld(old)) : 0;
+    const before = isLimited(old) ? countLines(readOld(old)) : 0;
     if (after <= config.maxLines || after <= before) return [];
     const message = `This file has ${after} lines (before: ${before}, limit: ${config.maxLines}). Move one responsibility into its own module first.`;
     return [{ file, line: config.maxLines + 1, text: "", message }];

@@ -37,6 +37,6 @@ export function compareTypeConfigs({ old, now, isIgnored, oldNameOf, isAddedLine
     notes,
     before: old.whole.filter(isComparable),
     after: now.whole.filter(isComparable),
-    onAddedLines: unknown.filter(({ file, line }) => isAddedLine(file, line)),
+    onAddedLines: unknown.filter(isAddedLine),
   };
 }
