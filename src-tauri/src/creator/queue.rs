@@ -479,4 +479,30 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].scheduled_for.as_deref(), Some("2099-02-02T00:00:00Z"));
     }
+
+    #[test]
+    fn a_thread_goes_on_when_the_queue_is_listed_while_part_one_is_publishing() {
+        let (conn, pid, _d) = db();
+        acknowledge(&conn);
+        let (a, b) = (draft(&conn, &pid, "part one"), draft(&conn, &pid, "part two"));
+        enqueue_thread(&conn, &pid, &[a.id.clone(), b.id.clone()], 0).unwrap();
+        gate::approve_top_level(&conn, &pid, &a.id, "part one", 280, false).unwrap();
+        assert_eq!(list(&conn, &pid).unwrap().len(), 1, "only part two waits for the owner");
+        mark_published(&conn, &pid, &a.id, Some("https://x.com/a/status/1")).unwrap();
+        remove_for_draft(&conn, &pid, &a.id).unwrap();
+        ensure_thread_gap(&conn, &pid, &b.id, 0, now_epoch_secs()).expect("part one is on X, so part two can go out");
+    }
+
+    #[test]
+    fn a_finished_thread_leaves_no_rows_behind() {
+        let (conn, pid, _d) = db();
+        let (a, b) = (draft(&conn, &pid, "part one"), draft(&conn, &pid, "part two"));
+        enqueue_thread(&conn, &pid, &[a.id.clone(), b.id.clone()], 0).unwrap();
+        for id in [&a.id, &b.id] {
+            mark_published(&conn, &pid, id, None).unwrap();
+            remove_for_draft(&conn, &pid, id).unwrap();
+        }
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM ogc_post_queue", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0);
+    }
 }
