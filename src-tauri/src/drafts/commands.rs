@@ -91,7 +91,17 @@ pub async fn draft_generate(state: State<'_, AppState>, p3: State<'_, Phase3>, d
         context: context.as_deref(),
         why_working: view.reasoning.as_deref(),
     };
-    let generated = generate(&*provider, &req).await.map_err(|e| AppError::Other(e.to_string()))?;
+    let generated = generate(&*provider, &req).await.map_err(|e| {
+        let msg = e.to_string();
+        let calm = msg.to_lowercase();
+        if calm.contains("keychain") || calm.contains("secure storage") || calm.contains("passphrase") {
+            AppError::Other(
+                "Saved API key could not be read from the Keychain. Re-save it in Settings → AI models.".into(),
+            )
+        } else {
+            AppError::Other(msg)
+        }
+    })?;
     let db = state.db.lock().unwrap();
     let ids = repo::add_variants(&db, &draft_id, &generated.variants, &generated.model)?;
     if instr != Instruction::Fresh {

@@ -126,11 +126,24 @@ pub fn local_extract_js() -> String {
       break;
     }}
     if (!text && lines.length > 1) text = lines[1];
+    const avatarImg = card.querySelector('[data-testid="Tweet-User-Avatar"] img')
+      || card.querySelector('img[src*="profile_images"], img[srcset*="profile_images"], img[src*="abs.twimg.com"], img[srcset*="abs.twimg.com"]');
+    let avatar = null;
+    if (avatarImg) {{
+      let u = (avatarImg.currentSrc || avatarImg.src || '').trim();
+      if (!/^https:\/\/(?:pbs|abs)\.twimg\.com\//.test(u)) {{
+        const ss = avatarImg.getAttribute('srcset') || '';
+        const am = ss.match(/https:\/\/(?:pbs|abs)\.twimg\.com\/[^\s,]+/);
+        if (am) u = am[0];
+      }}
+      if (/^https:\/\/abs\.twimg\.com\//.test(u)) avatar = u.split('?')[0];
+      else if (/^https:\/\/pbs\.twimg\.com\/profile_images\//.test(u)) avatar = u.replace(/_(normal|mini|bigger|x96|400x400)\./, '_bigger.');
+    }}
     byId.set(id, {{
       id,
       handle: m[1],
       author,
-      avatar_url: null,
+      avatar_url: avatar,
       author_verified: false,
       is_repost: false,
       text: text || '',
@@ -361,6 +374,15 @@ mod tests {
         assert!(is_probe_js(&probe_dom_js()));
         assert!(is_local_adapt_js(&local_extract_js()));
         assert!(!is_probe_js(&local_extract_js()));
+    }
+
+    #[test]
+    fn local_extract_reads_avatar_from_src_or_srcset() {
+        let js = local_extract_js();
+        assert!(js.contains("avatar_url: avatar"), "local adapt must bind avatar_url");
+        assert!(!js.contains("avatar_url: null"), "must not hard-code null avatars");
+        assert!(js.contains("srcset"), "lazy avatars often live in srcset");
+        assert!(js.contains("profile_images") && js.contains("abs.twimg.com"));
     }
 
     #[test]

@@ -43,7 +43,12 @@ pub mod sel {
     sel!(VERIFIED, "[data-testid=\"icon-verified\"]", ["svg[aria-label*=\"Verified\"]"]);
     sel!(SOCIAL_CONTEXT, "[data-testid=\"socialContext\"]", []);
     sel!(PROFILE_LINK, "a[data-testid=\"AppTabBar_Profile_Link\"]", []);
-    sel!(AVATAR, "[data-testid=\"Tweet-User-Avatar\"] img", ["a[role=\"link\"] img[src*=\"profile_images\"]"]);
+    sel!(AVATAR, "[data-testid=\"Tweet-User-Avatar\"] img", [
+        "a[role=\"link\"] img[src*=\"profile_images\"]",
+        "a[role=\"link\"] img[srcset*=\"profile_images\"]",
+        "img[src*=\"profile_images\"]",
+        "img[srcset*=\"profile_images\"]"
+    ]);
     sel!(PROFILE_FOLLOWERS, "a[href$=\"/followers\"]", ["a[href$=\"/verified_followers\"]"]);
     sel!(FEED_TAB, "[role=\"tab\"]", []);
     sel!(EMPTY_STATE, "[data-testid=\"emptyState\"]", ["[data-testid=\"empty_state_header_text\"]"]);
@@ -213,8 +218,16 @@ const REPLYING = /(?:Replying to|Antwort an|En respuesta a|En réponse à|In ris
 const SENSITIVE = /sensib|sensitiv|empfindlich/i;
 const avatarUrl = (a) => {{
   const q = $all({avatar}, a);
-  const u = q ? (q.currentSrc || q.src || '') : '';
-  return /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(u) ? u.replace(/_(normal|mini|bigger)\./, '_bigger.') : null;
+  if (!q) return null;
+  let u = (q.currentSrc || q.src || '').trim();
+  if (!/^https:\/\/(?:pbs|abs)\.twimg\.com\//.test(u)) {{
+    const ss = q.getAttribute('srcset') || '';
+    const m = ss.match(/https:\/\/(?:pbs|abs)\.twimg\.com\/[^\s,]+/);
+    if (m) u = m[0];
+  }}
+  if (/^https:\/\/abs\.twimg\.com\//.test(u)) return u.split('?')[0];
+  if (!/^https:\/\/pbs\.twimg\.com\/profile_images\//.test(u)) return null;
+  return u.replace(/_(normal|mini|bigger|x96|400x400)\./, '_bigger.');
 }};
 // Prefer the engagement group (digits + reply/like/repost/bookmark/view). Skip media chrome like "Video".
 const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
@@ -720,6 +733,20 @@ mod tests {
         for needle in ["quoteTweet", "show-more-link", "quoted", "parent", "image_urls", "truncated", "sensitive", "Replying to"] {
             assert!(js.contains(needle), "feed script lacks {needle}");
         }
+    }
+
+    #[test]
+    fn feed_script_resolves_avatar_from_src_or_srcset() {
+        let js = extract_feed_js();
+        assert!(js.contains("avatarUrl"), "avatar helper missing");
+        assert!(js.contains("avatar_url: avatarUrl(a)"), "posts must carry avatar_url");
+        assert!(js.contains("srcset"), "lazy avatars often live in srcset only");
+        assert!(js.contains(r"abs\.twimg\.com") || js.contains("abs.twimg.com"), "default X avatars use abs.twimg.com");
+        assert!(js.contains("profile_images"), "real avatars stay on pbs profile_images");
+        assert!(
+            sel::AVATAR.fallbacks.iter().any(|s| s.contains("srcset")),
+            "AVATAR fallbacks must cover srcset-only imgs"
+        );
     }
 
     #[test]

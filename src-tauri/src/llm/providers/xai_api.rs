@@ -43,7 +43,14 @@ impl XaiApiProvider {
     fn load_key(&self) -> Result<String, LlmError> {
         self.secrets
             .load(&self.keychain_ref)
-            .map_err(|e| LlmError::new(LlmErrorKind::InvalidConfig, e.to_string()))?
+            .map_err(|e| {
+                let kind = if e.is_access_denied() {
+                    LlmErrorKind::AuthExpired
+                } else {
+                    LlmErrorKind::InvalidConfig
+                };
+                LlmError::new(kind, e.user_message())
+            })?
             .filter(|k| !k.trim().is_empty())
             .ok_or_else(|| {
                 LlmError::new(
