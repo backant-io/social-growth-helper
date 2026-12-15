@@ -9,15 +9,18 @@ use crate::state::AppState;
 use tauri::State;
 
 #[tauri::command]
-pub fn draft_open(state: State<'_, AppState>, evaluation_id: String) -> AppResult<DraftView> {
+pub fn draft_open(state: State<'_, AppState>, p3: State<'_, Phase3>, evaluation_id: String) -> AppResult<DraftView> {
     let db = state.db.lock().unwrap();
+    p3.publish.close_dead_jobs(&db);
     let id = repo::create_for_evaluation(&db, &state.profile_id, &evaluation_id)?;
     repo::get_view(&db, &id)
 }
 
 #[tauri::command]
-pub fn draft_get(state: State<'_, AppState>, draft_id: String) -> AppResult<DraftView> {
-    repo::get_view(&state.db.lock().unwrap(), &draft_id)
+pub fn draft_get(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String) -> AppResult<DraftView> {
+    let db = state.db.lock().unwrap();
+    p3.publish.close_dead_jobs(&db);
+    repo::get_view(&db, &draft_id)
 }
 
 #[tauri::command]

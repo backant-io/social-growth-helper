@@ -135,12 +135,13 @@ async fn text_still_in_the_composer_with_no_confirmation_is_uncertain_and_retry_
     let first = r.publish().await;
     assert!(!first.ok);
     assert_eq!(r.steps(), vec![("like".into(), "done".into()), ("reply".into(), "uncertain".into())]);
-    assert_eq!(r.status(), "failed");
+    assert_eq!(r.status(), "unconfirmed");
     let msg = first.message.unwrap();
     assert_eq!(msg, "Not confirmed yet");
     let likes_before = r.fake.clicks().iter().filter(|c| *c == "like").count();
 
     r.fake.0.lock().unwrap().submit_ignored = false;
+    crate::publish::outcome::owner_says_not_on_x(&r.db.lock().unwrap(), &r.draft).unwrap();
     let second = r.publish().await;
     assert!(second.ok, "{:?}", second.message);
     assert_eq!(r.fake.0.lock().unwrap().published.len(), 1);

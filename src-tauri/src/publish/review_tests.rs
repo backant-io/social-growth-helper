@@ -2,8 +2,9 @@ use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::{JobResult, PublishEnv};
 use super::fake::own_card;
+use super::queue::PublishQueue;
 use super::gate::{approve_bundle, approve_top_level};
-use super::replay_tests::{compose, own_post, Compose, Fault, Rig};
+use super::replay_tests::{compose, own_post, row_of_version_23, Compose, Fault, Rig};
 use crate::browser::service::BrowserService;
 use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts as ogc;
@@ -15,7 +16,7 @@ use std::sync::{atomic::Ordering::SeqCst, Mutex};
 use std::time::Duration;
 
 const LONG: &str = "Today we open the beta for every team that asked during the last months. Here is what works from day one: shared inbox, fast search, keyboard control, offline mode, export to spreadsheets, audit history and simple roles. We built it because our own support desk lost hours between five different tools, and nobody could say who had answered whom. Pricing stays flat while the beta runs, so you can invite as many colleagues as you like. Next month brings mobile apps, calendar links, better reports plus an open interface for developers who want custom workflows. Tell me which feature would save your company most time, I read each answer myself and will reply before Friday evening with concrete dates.";
-const LIVE_STEPS: Timing = Timing { poll_ms: 0, polls: 12, settle_ms: 0, show_secs: 0 };
+const LIVE_STEPS: Timing = Timing { poll_ms: 0, polls: 12, settle_ms: 0 };
 
 async fn run(db: &Mutex<Connection>, pid: &str, a: &super::gate::Approval, page: &Compose) -> JobResult {
     let browser = BrowserService::new(Box::new(page.clone()));
@@ -27,7 +28,6 @@ async fn run(db: &Mutex<Connection>, pid: &str, a: &super::gate::Approval, page:
 async fn click(db: &Mutex<Connection>, pid: &str, id: &str, text: &str, page: &Compose) -> Result<JobResult, String> {
     let a = {
         let c = db.lock().unwrap();
-        if st(&c, pid, id) == "unconfirmed" { ogc::reopen(&c, pid, id).unwrap(); }
         approve_top_level(&c, pid, id, text, 4000, false).map_err(|e| e.to_string())?
     };
     Ok(run(db, pid, &a, page).await)
@@ -36,7 +36,7 @@ fn st(c: &Connection, pid: &str, id: &str) -> String { ogc::get(c, pid, id).unwr
 fn start() -> (Mutex<Connection>, String) { let (c, p) = db(); acknowledge(&c); (Mutex::new(c), p) }
 fn age(db: &Mutex<Connection>, secs: i64) { db.lock().unwrap().execute("UPDATE publish_attempts SET clicked_at = ?1", [format_unix(now_epoch_secs() - secs)]).unwrap(); }
 
-async fn refused_then_five_tries(text: &str, feed: Vec<Value>, secs: i64) -> (usize, String, String, String) {
+async fn refused_then_five_tries(text: &str, feed: Vec<Value>, secs: i64) -> (usize, String) {
     let (db, pid) = start();
     let id = own_post(&db.lock().unwrap(), &pid, text);
     let page = compose(Fault::Refused);
@@ -44,14 +44,11 @@ async fn refused_then_five_tries(text: &str, feed: Vec<Value>, secs: i64) -> (us
     click(&db, &pid, &id, text, &page).await.unwrap();
     age(&db, secs);
     *page.fault.lock().unwrap() = Fault::None;
-    for _ in 0..5 { let _ = click(&db, &pid, &id, text, &page).await; }
+    for _ in 0..5 { assert!(click(&db, &pid, &id, text, &page).await.is_err(), "only the owner decides"); }
+    super::outcome::owner_says_not_on_x(&db.lock().unwrap(), &id).unwrap();
+    click(&db, &pid, &id, text, &page).await.unwrap();
     let first = st(&db.lock().unwrap(), &pid, &id);
-    if first == "published" { return (page.posts.load(SeqCst), first, String::new(), String::new()); }
-    ogc::discard(&db.lock().unwrap(), &pid, &id).unwrap();
-    let copy = own_post(&db.lock().unwrap(), &pid, text);
-    let r = click(&db, &pid, &copy, text, &page).await.unwrap();
-    let second = st(&db.lock().unwrap(), &pid, &copy);
-    (page.posts.load(SeqCst), first, second, r.message.unwrap_or_default())
+    (page.posts.load(SeqCst), first)
 }
 fn old(n: i64) -> Value { own_card(&format!("{n}"), "an older one of mine", now_epoch_secs() - 40 * 86_400 - n) }
 
@@ -91,7 +88,7 @@ async fn b1_an_answer_by_hand_to_another_post_later_is_not_proof() {
     r.click_publish().await;
     r.all_good_again();
     { let mut x = r.page.x.0.lock().unwrap(); x.toast = None; x.reply_hidden = true; x.published.push(("555".into(), "my words".into())); }
-    r.click_publish().await;
+    assert!(!r.click_publish().await.ok);
     let url = repo::get_view(&r.db.lock().unwrap(), &r.draft).unwrap().published_url;
     let sent = r.on_x() - 1;
     assert!(!(sent == 0 && r.shown().0 == "published"), "sent {sent}, shown {:?}, url {url:?}", r.shown());
@@ -199,9 +196,8 @@ async fn f2_a_result_that_cannot_be_stored_has_a_way_out_without_a_restart() {
     let r = run(&db, &pid, &a, &page).await;
     let c = db.lock().unwrap();
     c.execute_batch("DROP TRIGGER t").unwrap();
-    let (s, d, o) = (st(&c, &pid, &id), ogc::discard(&c, &pid, &id).map_err(|e| e.to_string()), ogc::reopen(&c, &pid, &id).map(|_| ()).map_err(|e| e.to_string()));
-    super::outcome::recover_interrupted(&c).unwrap();
-    assert_ne!(s, "publishing", "{r:?} discard={d:?} reopen={o:?} after restart={}", st(&c, &pid, &id));
+    PublishQueue::new().close_dead_jobs(&c);
+    assert_eq!(st(&c, &pid, &id), "published", "the next read repairs it: {r:?}");
 }
 #[tokio::test]
 async fn f3_hold_two_at_the_same_time() {
@@ -241,10 +237,7 @@ async fn g1_an_unconfirmed_post_discarded_in_the_old_version_does_not_go_out_aga
         let c = old_db(&p);
         let pid = crate::storage::repo::ensure_default_profile(&c, "/tmp/p").unwrap();
         acknowledge(&c);
-        let id = own_post(&c, &pid, "my own post");
-        ogc::mark_failed(&c, &pid, &id, "Not confirmed yet", true).unwrap();
-        ogc::write_audit(&c, &pid, &id, "ref", false, None, Some("Not confirmed yet")).unwrap();
-        ogc::discard(&c, &pid, &id).unwrap();
+        row_of_version_23(&c, &pid, "my own post", "discarded", Some("Not confirmed yet"));
         pid
     };
     let (c, _) = crate::storage::open(&p, &dir.path().join("b")).unwrap();
@@ -264,8 +257,7 @@ fn g2_hold_backup_one_time_and_old_app_refuses() {
         let c = old_db(&p);
         let pid = crate::storage::repo::ensure_default_profile(&c, "/tmp/p").unwrap();
         for s in ["variant", "draft", "publishing", "published", "failed", "unconfirmed", "discarded"] {
-            let id = own_post(&c, &pid, s);
-            c.execute("UPDATE ogc_drafts SET status=?2 WHERE id=?1", [&id, s]).unwrap();
+            row_of_version_23(&c, &pid, s, s, None);
         }
         for (i, s) in ["draft", "queued_for_publish", "publishing", "published", "failed", "discarded"].iter().enumerate() {
             let o = post(&c, &pid, &i.to_string(), "naval", "t");
@@ -290,13 +282,14 @@ fn g2_hold_backup_one_time_and_old_app_refuses() {
 }
 
 #[tokio::test]
-async fn h1_a_like_that_fails_is_shown_when_the_reply_is_found() {
-    let r = Rig::new("reply", Fault::ChromeCloses);
-    r.click_publish().await;
-    r.all_good_again();
+async fn h1_a_like_that_was_not_done_is_shown_next_to_posted() {
+    let r = Rig::new("reply", Fault::None);
     repo::set_actions(&r.db.lock().unwrap(), &r.draft, &["like".to_string(), "reply".to_string()]).unwrap();
-    r.page.x.0.lock().unwrap().ignore_like_clicks = true;
-    let res = r.click_publish().await;
-    let steps: Vec<_> = repo::steps(&r.db.lock().unwrap(), &r.draft).unwrap().into_iter().map(|s| (s.action, s.status)).collect();
-    assert_ne!(r.shown().0, "published", "{res:?} {steps:?}");
+    *r.page.fault.lock().unwrap() = Fault::ChromeCloses;
+    r.click_publish().await;
+    let db = r.db.lock().unwrap();
+    repo::upsert_step(&db, &r.draft, crate::drafts::bundle::ActionKind::Like, "failed", Some("no button")).unwrap();
+    super::outcome::owner_says_on_x(&db, &r.pid, &r.draft, None).unwrap();
+    let v = repo::get_view(&db, &r.draft).unwrap();
+    assert_eq!((v.status.as_str(), v.error_message.as_deref()), ("published", Some("Not done: like.")));
 }

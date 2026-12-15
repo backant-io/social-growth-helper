@@ -1,15 +1,14 @@
 use super::actions::Timing;
-use super::attempts;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::PublishEnv;
-use super::fake::own_card;
 use super::gate::{approve_bundle, approve_top_level};
-use super::replay_tests::{compose, own_post, publish_own, Fault, Rig};
+use super::outcome::owner_says_not_on_x;
+use super::replay_tests::{compose, own_post, Fault, Rig};
 use crate::browser::service::BrowserService;
 use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts as ogc;
+use crate::drafts::attempts::{self, Submission, TextKind};
 use crate::drafts::repo::{self, testutil::*};
-use crate::util::{format_unix, now_epoch_secs};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Mutex;
 
@@ -57,55 +56,32 @@ async fn two_own_posts_with_the_same_text_in_the_queue_go_out_once() {
     assert_eq!(page.posts.load(SeqCst), 1);
 }
 
-#[tokio::test]
-async fn a_new_draft_days_later_finds_the_unknown_post_and_gives_the_first_draft_its_result() {
+#[test]
+fn a_second_draft_names_the_first_one_and_is_free_after_the_owner_decides() {
     let (conn, pid) = db();
     acknowledge(&conn);
-    let first = own_post(&conn, &pid, "my own post");
-    let db = Mutex::new(conn);
-    let page = compose(Fault::ClickAnswerLost);
-    page.profile_hidden.store(true, SeqCst);
-    publish_own(&db, &pid, &first, &page).await.unwrap();
-    page.profile_hidden.store(false, SeqCst);
-    let second = {
-        let conn = db.lock().unwrap();
-        conn.execute("UPDATE publish_attempts SET clicked_at = ?1", [format_unix(now_epoch_secs() - 200_000)]).unwrap();
-        own_post(&conn, &pid, "My own  post")
-    };
-    {
-        let conn = db.lock().unwrap();
-        assert!(matches!(attempts::standing(&conn, &first).unwrap(), attempts::Standing::Unknown));
-    }
-    let a = approve_top_level(&db.lock().unwrap(), &pid, &second, "My own  post", 280, false).unwrap();
-    let browser = BrowserService::new(Box::new(page.clone()));
-    let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
-    execute_top_level(&env, &a, ComposeTiming::default()).await;
-    assert_eq!(page.posts.load(SeqCst), 1);
-    assert_eq!(ogc::get(&db.lock().unwrap(), &pid, &first).unwrap().unwrap().status, "published");
-}
+    let [first, second, other] = ["Caf\u{e9} v2.0", " Cafe\u{301} v2.0 ", "Caf\u{e9} v3.0"].map(|t| own_post(&conn, &pid, t));
+    let submission = Submission { draft_id: first.clone(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "Caf\u{e9} v2.0".into() };
+    attempts::record_click(&conn, &pid, &submission, None).unwrap();
+    ogc::mark_failed(&conn, &pid, &first, "Not confirmed yet", true).unwrap();
+    ogc::discard(&conn, &pid, &first).unwrap();
 
-#[tokio::test]
-async fn an_old_post_above_a_new_answer_does_not_end_the_search() {
-    let r = Rig::new("reply", Fault::ChromeCloses);
-    r.click_publish().await;
-    r.all_good_again();
-    {
-        let mut x = r.page.x.0.lock().unwrap();
-        x.reply_hidden = true;
-        x.scrolled = false;
-        x.profile_start = vec![own_card("3", "an old post with a new answer", now_epoch_secs() - 90_000)];
-    }
-    assert!(r.click_publish().await.ok);
-    assert_eq!(r.on_x(), 1);
+    let why = approve_top_level(&conn, &pid, &second, " Cafe\u{301} v2.0 ", 280, false).unwrap_err().to_string();
+    assert!(why.contains("your own post of 2"), "{why}");
+    let blocked = ogc::get(&conn, &pid, &second).unwrap().unwrap();
+    assert_eq!((blocked.status.as_str(), blocked.unknown_result.unwrap().draft_id), ("draft", first.clone()));
+    assert_eq!(ogc::get(&conn, &pid, &other).unwrap().unwrap().unknown_result, None);
+    approve_top_level(&conn, &pid, &other, "Caf\u{e9} v3.0", 280, false).unwrap();
+
+    owner_says_not_on_x(&conn, &first).unwrap();
+    assert_eq!(ogc::get(&conn, &pid, &first).unwrap().unwrap().status, "discarded");
+    approve_top_level(&conn, &pid, &second, " Cafe\u{301} v2.0 ", 280, false).unwrap();
 }
 
 #[tokio::test]
 async fn an_own_post_with_the_same_words_is_not_taken_for_the_reply() {
-    let r = Rig::new("reply", Fault::None);
+    let r = Rig::new("reply", Fault::Refused);
     r.page.x.0.lock().unwrap().published.push(("111".into(), "my words".into()));
     r.click_publish().await;
-    let url = repo::get_view(&r.db.lock().unwrap(), &r.draft).unwrap().published_url;
-    assert_ne!(url.as_deref(), Some("https://x.com/me/status/111"), "this is the post that the owner answers");
-    assert_eq!(r.page.x.clicks().iter().filter(|c| *c == "submit").count(), 1);
+    assert_eq!(r.shown().0, "unconfirmed");
 }

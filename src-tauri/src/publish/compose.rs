@@ -1,4 +1,3 @@
-use super::attempts::Submission;
 use super::evidence::Lookout;
 use super::executor::{emit_ledger, now_unix, JobResult, PublishEnv};
 use super::gate::Approval;
@@ -9,6 +8,7 @@ use super::repo as prepo;
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::creator::drafts;
+use crate::drafts::attempts::Submission;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -56,18 +56,16 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
         return Err(NotPosted::because("The X window is not open. Open it from the sidebar and try again."));
     }
     let eyes = Lookout { d: &*d, kill: env.kill, t: env.timing };
-    if let Some(earlier) = ledger.settle_earlier(&eyes).await? {
-        return Ok(earlier);
-    }
+    ledger.refuse_a_repeat()?;
     pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
     let button = write_post(&*d, env.kill, text, media, t).await?;
-    let pressed = ledger.press(&*d, button).await?;
+    let pressed = ledger.press(&*d, button, &eyes).await?;
     Ok(ledger.result(pressed, &eyes).await)
 }
 
 pub(super) fn record(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, result: &Result<PostResult, NotPosted>) -> JobResult {
     let problem = match result {
-        Ok(PostResult::Posted { .. }) => None,
+        Ok(PostResult::Posted) => None,
         Ok(PostResult::Unconfirmed) => Some(NOT_CONFIRMED),
         Err(e) => Some(e.reason()),
     };

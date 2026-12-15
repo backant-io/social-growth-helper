@@ -2,7 +2,6 @@
 //! only `gate` can create and only an explicit user click (a Tauri command in `commands`) asks it to.
 
 pub mod actions;
-pub mod attempts;
 pub mod checklist;
 pub mod commands;
 pub mod compose;
@@ -15,7 +14,6 @@ pub mod posting;
 pub mod queue;
 pub mod repo;
 pub mod vision;
-mod wording;
 
 #[cfg(test)]
 mod fake;

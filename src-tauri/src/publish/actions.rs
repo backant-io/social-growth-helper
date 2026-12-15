@@ -20,12 +20,11 @@ pub struct Timing {
     pub poll_ms: u64,
     pub polls: u32,
     pub settle_ms: u64,
-    pub show_secs: i64,
 }
 
 impl Timing {
-    pub const LIVE: Timing = Timing { poll_ms: 400, polls: 12, settle_ms: 700, show_secs: 60 };
-    pub const INSTANT: Timing = Timing { poll_ms: 0, polls: 6, settle_ms: 0, show_secs: 0 };
+    pub const LIVE: Timing = Timing { poll_ms: 400, polls: 12, settle_ms: 700 };
+    pub const INSTANT: Timing = Timing { poll_ms: 0, polls: 6, settle_ms: 0 };
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,7 +252,7 @@ impl Page<'_> {
     pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<PostResult, NotPosted> {
         let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
         let button = self.write_text(kind, text).await?;
-        let pressed = ledger.press(self.d, button).await?;
+        let pressed = ledger.press(self.d, button, &eyes).await?;
         Ok(ledger.result(pressed, &eyes).await)
     }
 

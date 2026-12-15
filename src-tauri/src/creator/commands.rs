@@ -12,6 +12,7 @@ use crate::phase3::Phase3;
 use crate::publish::commands::WORKER_STOPPED;
 use crate::publish::{gate, outcome};
 use crate::state::AppState;
+use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -86,8 +87,9 @@ pub fn creator_create_blank(state: State<'_, AppState>, format_id: Option<String
 }
 
 #[tauri::command]
-pub fn creator_drafts(state: State<'_, AppState>) -> AppResult<Vec<OgcDraft>> {
+pub fn creator_drafts(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<Vec<OgcDraft>> {
     let db = state.db.lock().unwrap();
+    p3.publish.close_dead_jobs(&db);
     drafts::list_recent(&db, &state.profile_id, 60)
 }
 
@@ -201,18 +203,12 @@ pub fn creator_queue_reschedule(state: State<'_, AppState>, id: String, schedule
     queue::reschedule(&db, &state.profile_id, &id, scheduled_for.as_deref())
 }
 
-/// The user has checked X and the post is not there, so it may be published again.
-#[tauri::command]
-pub fn creator_reopen(state: State<'_, AppState>, id: String) -> AppResult<OgcDraft> {
-    let db = state.db.lock().unwrap();
-    drafts::reopen(&db, &state.profile_id, &id)
-}
-
 /// The Publish click. `expected_text` is what the confirmation dialog showed. The approval goes through the same
 /// gate and serial worker as replies, so the kill switch and one-publish-at-a-time rules apply.
 /// Thread parts also honor the user-set gap after the previous part — never auto-sends.
 #[tauri::command]
 pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String) -> AppResult<OgcDraft> {
+    let alive = p3.publish.keep_alive(&id);
     let approval = {
         let db = state.db.lock().unwrap();
         let settings = super::get_settings(&db)?;
@@ -223,13 +219,19 @@ pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, 
         outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;
         return Err(e);
     }
-    if p3.publish.submit_and_wait(approval.clone()).await.is_err() {
+    if p3.publish.submit_and_wait(approval.clone(), alive).await.is_err() {
         outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, WORKER_STOPPED)?;
         return Err(AppError::Other(WORKER_STOPPED.into()));
     }
     let db = state.db.lock().unwrap();
-    let _ = queue::remove_for_draft(&db, &state.profile_id, &id);
-    let _ = saves::remove_for_draft(&db, &state.profile_id, &id);
-    let _ = crate::growth::first_hour::register_from_ogc(&db, &state.profile_id, &id);
+    p3.publish.close_dead_jobs(&db);
+    after_own_post(&db, &state.profile_id, &id)?;
     drafts::get(&db, &state.profile_id, &id)?.ok_or_else(|| AppError::Other("draft vanished".into()))
+}
+
+pub fn after_own_post(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
+    queue::remove_for_draft(conn, profile_id, draft_id)?;
+    saves::remove_for_draft(conn, profile_id, draft_id)?;
+    crate::growth::first_hour::register_from_ogc(conn, profile_id, draft_id)?;
+    Ok(())
 }

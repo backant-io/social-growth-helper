@@ -359,7 +359,7 @@ pub fn queue(conn: &Connection, profile_id: &str, threshold: f64, now_unix: i64,
              WHERE d2.evaluation_id = e.id AND d2.status <> 'discarded'
              ORDER BY d2.created_at DESC LIMIT 1
          )
-         WHERE o.profile_id = ?1 AND e.status IN ('queued', 'drafted') AND e.potential_score >= ?2 AND e.created_at >= ?3
+         WHERE o.profile_id = ?1 AND e.status IN ('queued', 'drafted') AND (d.status = 'unconfirmed' OR (e.potential_score >= ?2 AND e.created_at >= ?3))
            AND NOT {ENGAGED_PREDICATE}
          ORDER BY e.potential_score DESC, e.created_at DESC LIMIT ?4"
     );

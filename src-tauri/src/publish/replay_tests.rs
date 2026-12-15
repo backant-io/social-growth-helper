@@ -121,8 +121,11 @@ impl Rig {
         Rig { db: Mutex::new(conn), pid, draft, page, browser }
     }
     pub async fn click_publish(&self) -> JobResult {
-        let a = approve_bundle(&self.db.lock().unwrap(), &self.pid, &self.draft, "my words", self.page.kill.is_engaged()).unwrap();
-        self.run(&a).await
+        let approval = approve_bundle(&self.db.lock().unwrap(), &self.pid, &self.draft, "my words", self.page.kill.is_engaged());
+        match approval {
+            Ok(a) => self.run(&a).await,
+            Err(e) => JobResult { ok: false, message: Some(e.to_string()), published_post_id: None },
+        }
     }
     pub async fn run(&self, a: &super::gate::Approval) -> JobResult {
         let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
@@ -141,8 +144,7 @@ impl Rig {
         (v.status, v.error_message.unwrap_or_default())
     }
     pub fn shows_didnt_post(&self) -> bool {
-        let (s, m) = self.shown();
-        s == "failed" && !m.starts_with("Not confirmed yet")
+        self.shown().0 == "failed"
     }
 }
 
@@ -183,15 +185,6 @@ async fn a_quote_goes_out_once_after_chrome_closes_and_post_again() {
 }
 
 #[tokio::test]
-async fn control_a_reply_goes_out_once_after_pause_and_try_again() {
-    let r = Rig::new("reply", Fault::Pause);
-    r.click_publish().await;
-    r.all_good_again();
-    assert!(r.click_publish().await.ok);
-    assert_eq!(r.on_x(), 1);
-}
-
-#[tokio::test]
 async fn posted_is_true_when_x_refuses_a_quote() {
     let r = Rig::new("quote", Fault::Refused);
     r.click_publish().await;
@@ -221,7 +214,7 @@ impl Compose {
         let me = self.me.lock().unwrap().clone();
         if me != "me" {
             let cards: Vec<Value> = (0..6).map(|n| json!({"id": format!("8{n}"), "handle": me, "text": "other account", "at": now - 90_000 - n})).collect();
-            return json!({ "page": "ok", "path": path, "me": me, "cards": cards });
+            return json!({ "path": path, "me": me, "cards": cards });
         }
         if let (true, Some(feed)) = (path == "/me", &*self.feed.lock().unwrap()) {
             let mut all: Vec<Value> = (0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.text.lock().unwrap(), now)).collect();
@@ -229,13 +222,13 @@ impl Compose {
             let feed = all;
             let from = (self.scrolls.load(SeqCst) * 3).min(feed.len().saturating_sub(6));
             let cards: Vec<Value> = feed.iter().skip(from).take(6).cloned().collect();
-            return json!({ "page": "ok", "path": path, "me": me, "cards": cards });
+            return json!({ "path": path, "me": me, "cards": cards });
         }
         if path == "/me" && !self.profile_hidden.load(SeqCst) {
             cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.shown_as.lock().unwrap().clone().unwrap_or_else(|| self.text.lock().unwrap().clone()), now)));
             cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
-        json!({ "page": "ok", "path": path, "me": "me", "cards": cards })
+        json!({ "path": path, "me": "me", "cards": cards })
     }
 }
 
@@ -258,7 +251,7 @@ impl BrowserDriver for Compose {
     }
     async fn eval_json(&self, js: &str) -> Result<Value, BrowserError> {
         let open = self.open.load(SeqCst);
-        Ok(if js.contains("toast_post_id") {
+        Ok(if js.contains("toast_link") {
             self.snapshot()
         } else if js.contains("getBoundingClientRect") {
             json!({ "x": if js.contains("tweetButton") { 2.0 } else { 1.0 }, "y": 1.0 })
@@ -305,6 +298,16 @@ impl BrowserDriver for Compose {
     async fn close_gracefully(&mut self) -> Result<(), BrowserError> {
         Ok(())
     }
+}
+
+pub(super) fn row_of_version_23(conn: &Connection, pid: &str, text: &str, status: &str, message: Option<&str>) -> String {
+    let id = crate::util::new_id();
+    conn.execute(
+        "INSERT INTO ogc_drafts (id, profile_id, topic_seed, initial_text, edited_text, edit_distance, media_paths_json, model_used, status, error_message, created_at) VALUES (?1, ?2, 't', ?3, ?3, 0, '[]', 'm', ?4, ?5, ?6)",
+        rusqlite::params![id, pid, text, status, message, crate::util::now_rfc3339()],
+    )
+    .unwrap();
+    id
 }
 
 pub(super) fn own_post(conn: &Connection, pid: &str, text: &str) -> String {
@@ -366,9 +369,8 @@ fn an_own_post_is_not_stuck_in_checking_after_a_crash() {
     crate::scout::repo::close_orphans(&conn).unwrap();
     super::outcome::recover_interrupted(&conn).unwrap();
     let status = ogc::get(&conn, &pid, &id).unwrap().unwrap().status;
-    let reopen = ogc::reopen(&conn, &pid, &id).map(|_| ()).map_err(|e| e.to_string());
     let discard = ogc::discard(&conn, &pid, &id).map_err(|e| e.to_string());
-    assert_ne!(status, "publishing", "reopen={reopen:?} discard={discard:?}");
+    assert_ne!(status, "publishing", "discard={discard:?}");
 }
 
 fn app_without_chrome(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
@@ -421,6 +423,5 @@ async fn an_own_post_is_not_stuck_when_chrome_does_not_start() {
     let conn = st.db.lock().unwrap();
     super::outcome::recover_interrupted(&conn).unwrap();
     let status = ogc::get(&conn, &st.profile_id, &id).unwrap().unwrap().status;
-    let reopen = ogc::reopen(&conn, &st.profile_id, &id).map(|_| ()).map_err(|e| e.to_string());
-    assert_ne!(status, "publishing", "after a restart too: first={first:?} reopen={reopen:?}");
+    assert_ne!(status, "publishing", "after a restart too: first={first:?}");
 }

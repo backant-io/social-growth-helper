@@ -5,7 +5,7 @@ use crate::control::NullSink;
 use crate::creator::drafts::{insert, NewDraft};
 use crate::drafts::repo::testutil::{acknowledge, db};
 use crate::publish::actions::Timing;
-use crate::publish::attempts::{self, TextKind};
+use crate::drafts::attempts::{self, TextKind};
 use crate::publish::gate::approve_top_level;
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -139,9 +139,9 @@ fn typed(calls: &[String]) -> String {
 
 fn healthy() -> PageDriver {
     PageDriver::new(|expr, calls| {
-        if expr.contains("toast_post_id") {
-            let link = (clicks(calls) >= 2).then_some("99");
-            return serde_json::json!({ "page": "ok", "path": "/home", "me": "me", "toast_post_id": link });
+        if expr.contains("toast_link") {
+            let link = (clicks(calls) >= 2).then_some("/me/status/99");
+            return serde_json::json!({ "path": "/home", "me": "me", "toast_link": link });
         }
         if expr.contains("getBoundingClientRect") {
             return serde_json::json!({ "x": 10.0, "y": 20.0 });
@@ -298,10 +298,10 @@ async fn a_post_without_a_link_message_is_posted_once_it_is_seen_on_the_profile(
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");
     let d = PageDriver::new(|expr, calls| {
-        if expr.contains("toast_post_id") {
+        if expr.contains("toast_link") {
             let on_profile = calls.iter().rev().find(|c| c.starts_with("navigate")).is_some_and(|c| c.ends_with("x.com/me"));
             let cards = if on_profile { vec![crate::publish::fake::own_card("99", "Hi", crate::util::now_epoch_secs())] } else { vec![] };
-            serde_json::json!({ "page": "ok", "path": if on_profile { "/me" } else { "/home" }, "me": "me", "cards": cards })
+            serde_json::json!({ "path": if on_profile { "/me" } else { "/home" }, "me": "me", "cards": cards })
         } else if expr.contains("getBoundingClientRect") {
             serde_json::json!({ "x": 1.0, "y": 1.0 })
         } else if expr.contains("innerText") {
@@ -337,13 +337,13 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
         vision: None,
     };
     let click = |id: &str| {
-        let submission = Submission { draft_id: id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "post".into() };
-        attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission).unwrap()
+        let submission = Submission { draft_id: id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: format!("post {id}") };
+        attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission, Some("me")).unwrap()
     };
     let seen = click(&ids[0]);
-    attempts::mark_on_x(&h.db.lock().unwrap(), &seen, Some("https://x.com/a/status/1")).unwrap();
+    attempts::mark_on_x(&h.db.lock().unwrap(), &seen.id, Some("https://x.com/a/status/1")).unwrap();
     click(&ids[2]);
-    assert!(record(&env, "ref-a", &ids[0], &Ok(PostResult::Posted { url: None })).ok);
+    assert!(record(&env, "ref-a", &ids[0], &Ok(PostResult::Posted)).ok);
     assert!(!record(&env, "ref-b", &ids[1], &Err(NotPosted::because("x"))).ok);
     assert!(!record(&env, "ref-c", &ids[2], &Ok(PostResult::Unconfirmed)).ok);
     let conn = h.db.lock().unwrap();

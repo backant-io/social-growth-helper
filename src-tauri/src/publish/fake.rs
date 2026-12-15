@@ -42,8 +42,6 @@ pub struct FakeState {
     pub toast: Option<String>,
     pub hide_profile: bool,
     pub reply_hidden: bool,
-    pub profile_start: Vec<Value>,
-    pub scrolled: bool,
     pub engage_after_like: Option<Arc<KillSwitch>>,
     next_id: u64,
 }
@@ -76,30 +74,29 @@ fn has(js: &str, s: &crate::selectors::Selector) -> bool {
 }
 
 pub fn own_card(id: &str, text: &str, at: i64) -> Value {
-    json!({ "id": id, "handle": "me", "text": text, "at": at, "labelled": false })
+    json!({ "id": id, "handle": "me", "text": text, "at": at })
 }
 
 impl FakeState {
     fn snapshot(&self) -> Value {
         let now = crate::util::now_epoch_secs();
         let path = self.url.strip_prefix("https://x.com").unwrap_or_default();
-        let on_profile = path == "/me" || path == "/me/with_replies";
+        let on_profile = path == "/me";
         let shown = |id: &String| match path {
             "/me" => self.quotes.contains(id),
-            "/me/with_replies" => true,
             _ => path.contains("/status/") && !self.quotes.contains(id) && !self.reply_hidden && (!self.reply_lag || self.reloaded),
         };
         let mut cards: Vec<Value> = self.published.iter().rev().filter(|(id, _)| shown(id)).map(|(id, text)| own_card(id, text, now)).collect();
         if on_profile {
             cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
-        if on_profile && !self.scrolled && !self.profile_start.is_empty() {
-            cards = self.profile_start.clone();
-        }
         if on_profile && self.hide_profile {
             cards.clear();
         }
-        json!({ "page": self.page, "path": path, "me": "me", "cards": cards, "toast_text": self.toast, "toast_post_id": Value::Null })
+        if let Some((_, target)) = path.split_once("/status/") {
+            cards.insert(0, json!({ "id": target, "handle": HANDLE, "text": "a post", "at": now - 100_000 }));
+        }
+        json!({ "path": path, "me": "me", "cards": cards, "toast_text": self.toast })
     }
 }
 
@@ -271,7 +268,7 @@ impl BrowserDriver for FakeX {
     async fn eval_json(&self, js: &str) -> Result<Value, BrowserError> {
         let me = self.clone();
         let s = me.0.lock().unwrap();
-        let out = if js.contains("toast_post_id") {
+        let out = if js.contains("toast_link") {
             s.snapshot()
         } else if js.contains("posts.push") {
             json!({ "state": s.page, "me": "me", "posts": [] })
@@ -338,7 +335,6 @@ impl BrowserDriver for FakeX {
         Ok(())
     }
     async fn wheel_scroll(&self, _x: f64, _y: f64, _d: f64) -> Result<(), BrowserError> {
-        self.0.lock().unwrap().scrolled = true;
         Ok(())
     }
     async fn insert_text(&self, text: &str) -> Result<(), BrowserError> {

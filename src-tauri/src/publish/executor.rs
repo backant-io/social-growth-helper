@@ -3,9 +3,7 @@
 //! scout tick or another publish cannot interleave with it (BRW-10).
 
 use super::actions::{Outcome, Page, Timing};
-use super::attempts::Submission;
 use super::compose;
-use super::evidence::Lookout;
 use super::gate::Approval;
 use super::outcome::{self, Shown, NOT_CONFIRMED};
 use super::pacing;
@@ -14,6 +12,7 @@ use super::repo as prepo;
 use crate::browser::health::{report_halt, BrowserState};
 use crate::browser::service::BrowserService;
 use crate::control::{EventSink, KillSwitch};
+use crate::drafts::attempts::Submission;
 use crate::drafts::repo as drepo;
 use crate::error::AppResult;
 use rusqlite::Connection;
@@ -86,17 +85,17 @@ fn close(env: &PublishEnv, a: &Approval, problem: Option<&str>) -> JobResult {
             env.sink.emit("notify", json!({ "kind": "publish_done", "title": "Published", "body": "Your actions on the post finished." }));
             JobResult { ok: true, message: None, published_post_id: post_id }
         }
-        Ok(Shown::NotConfirmed) => stopped(env, did, NOT_CONFIRMED),
-        Ok(Shown::DidntPost(why)) => stopped(env, did, &why),
+        Ok(Shown::NotConfirmed) => stopped(env, did, "unconfirmed", NOT_CONFIRMED),
+        Ok(Shown::DidntPost(why)) => stopped(env, did, "failed", &why),
         Err(e) => {
             log::error!("the result of draft {did} was not stored: {e}");
-            stopped(env, did, &format!("The result could not be stored: {e}"))
+            stopped(env, did, "failed", &format!("The result could not be stored: {e}"))
         }
     }
 }
 
-fn stopped(env: &PublishEnv, draft_id: &str, message: &str) -> JobResult {
-    emit_update(env, draft_id, "failed");
+fn stopped(env: &PublishEnv, draft_id: &str, status: &str, message: &str) -> JobResult {
+    emit_update(env, draft_id, status);
     env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": message }));
     JobResult { ok: false, message: Some(message.to_string()), published_post_id: None }
 }
@@ -138,19 +137,9 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
         return fail(env, a, "The X window is not open. Open it from the sidebar and try again.");
     }
     let ledger = Submission::of(a).map(|submission| Ledger { db: env.db, profile_id: env.profile_id, submission });
-    let mut earlier = None;
-    if let Some(ledger) = &ledger {
-        earlier = match ledger.settle_earlier(&Lookout { d: &*d, kill: env.kill, t: env.timing }).await {
-            Ok(Some(PostResult::Unconfirmed)) => {
-                drop(d);
-                return fail(env, a, NOT_CONFIRMED);
-            }
-            Ok(found) => found,
-            Err(e) => {
-                drop(d);
-                return fail(env, a, e.reason());
-            }
-        };
+    if let Some(Err(e)) = ledger.as_ref().map(Ledger::refuse_a_repeat) {
+        drop(d);
+        return fail(env, a, e.reason());
     }
     let url = drepo::post_url(a.handle(), a.platform_post_id());
     if let Err(e) = d.navigate(&url).await {
@@ -205,10 +194,7 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
                 continue;
             }
         }
-        let earlier_text = if kind.is_text() { earlier.take() } else { None };
-        let allowed = if earlier_text.is_some() {
-            Ok(())
-        } else {
+        let allowed = {
             let db = env.db.lock().unwrap();
             pacing::check(&db, env.profile_id, kind, now_unix()).unwrap_or(Ok(()))
         };
@@ -222,17 +208,11 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
         }
 
         let (status, detail, ok): (&str, Option<String>, bool) = match (&ledger, kind.is_text()) {
-            (Some(ledger), true) => {
-                let sent = match earlier_text {
-                    Some(result) => Ok(result),
-                    None => page.perform_text(kind, a.text(), ledger).await,
-                };
-                match sent {
-                    Ok(PostResult::Posted { .. }) => ("done", None, true),
-                    Ok(PostResult::Unconfirmed) => ("uncertain", Some(NOT_CONFIRMED.to_string()), false),
-                    Err(e) => ("failed", Some(e.reason().to_string()), false),
-                }
-            }
+            (Some(ledger), true) => match page.perform_text(kind, a.text(), ledger).await {
+                Ok(PostResult::Posted) => ("done", None, true),
+                Ok(PostResult::Unconfirmed) => ("uncertain", Some(NOT_CONFIRMED.to_string()), false),
+                Err(e) => ("failed", Some(e.reason().to_string()), false),
+            },
             _ => match page.perform_toggle(kind, a.undo()).await {
                 Outcome::Done { detail } => ("done", detail, true),
                 Outcome::AlreadyDone => ("skipped", Some("already in that state".into()), true),
