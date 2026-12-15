@@ -1,0 +1,10 @@
+id: no-panic.rust
+language: Rust
+severity: error
+message: Do not stop the process or leave a stub. Return an error type that names the failure, and complete the code.
+ignores: ['**/tests/**', '**/{tests,test}.rs', '**/*_{test,tests}.rs', '**/benches/**', '**/examples/**']
+rule:
+  all:
+    - kind: macro_invocation
+    - has: { field: macro, regex: '^(std::)?(panic|todo|unimplemented|dbg)$' }
+    - not: { matches: rust-test-code }

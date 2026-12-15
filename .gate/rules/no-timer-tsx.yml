@@ -1,0 +1,10 @@
+id: no-timer.tsx
+language: Tsx
+severity: error
+message: A timer hides a race. Wait for the event, promise or state change that you need. For a time limit use AbortSignal.timeout.
+ignores: ['**/*.{test,spec,e2e}.*', '**/{test,tests,__tests__,e2e}/**']
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: '^((window|globalThis|self)\.)?(setTimeout|setInterval|requestAnimationFrame|requestIdleCallback)$'

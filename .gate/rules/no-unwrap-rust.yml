@@ -1,0 +1,15 @@
+id: no-unwrap.rust
+language: Rust
+severity: error
+message: This code stops the process when the value is missing. Return a Result with ? or handle the None or Err case.
+ignores: ['**/tests/**', '**/{tests,test}.rs', '**/*_{test,tests}.rs', '**/benches/**', '**/examples/**']
+rule:
+  all:
+    - any:
+        - pattern: $X.unwrap()
+        - all:
+            - pattern: $X.expect($WHY)
+            - has: { field: arguments, has: { any: [{ kind: string_literal }, { kind: raw_string_literal }, { kind: reference_expression }] } }
+    - not:
+        has: { field: function, has: { field: value, regex: '\.(lock|read|write)\(\)$' } }
+    - not: { matches: rust-test-code }

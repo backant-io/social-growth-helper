@@ -613,7 +613,6 @@ mod tests {
         assert!((like_eng - 70.0).abs() < 1e-9);
         assert!(save_eng > like_eng, "save={save_eng} like={like_eng}");
         assert!(reply_eng > like_eng, "reply={reply_eng} like={like_eng}");
-        // Old 1.0 likes at halfway reply 3.0: like_only=100 beat save=20+70=90 and reply=20+60=80.
         let before = |m: &Metrics| weighted_engagement(m) + (1.0 - LIKE_WEIGHT) * m.likes as f64 - (REPLY_WEIGHT - 3.0) * m.replies as f64;
         assert!(before(&like_only) > before(&save_lean), "full-weight likes must outrank saves");
         assert!(before(&like_only) > before(&reply_lean), "full-weight likes must outrank replies");

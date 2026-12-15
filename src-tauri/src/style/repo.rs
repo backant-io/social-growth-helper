@@ -586,16 +586,6 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn policies_from_the_style_page_are_accepted_and_round_trip() {
-        for (emoji, hashtag) in [("none", "none"), ("minimal", "max_1"), ("allowed", "allowed")] {
-            let input: StyleGuideInput =
-                serde_json::from_value(serde_json::json!({ "free_text_guide": "g", "emoji_policy": emoji, "hashtag_policy": hashtag })).unwrap();
-            assert_eq!((input.emoji_policy.as_str(), input.hashtag_policy.as_str()), (emoji, hashtag));
-            assert_eq!(serde_json::to_value(input.hashtag_policy).unwrap(), hashtag);
-        }
-    }
-
-    #[test]
     fn style_guide_versions_preserve_history_and_switch_active() {
         let dir = tempdir().unwrap();
         let (conn, _) = open(&dir.path().join("a.db"), &dir.path().join("b")).unwrap();

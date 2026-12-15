@@ -1,0 +1,19 @@
+id: no-swallowed-error.swift
+language: Swift
+severity: error
+message: This code hides an error. Use do and catch, or mark the function throws.
+rule:
+  kind: try_expression
+  has: { kind: try_operator, regex: '^try\?' }
+  inside: { any: [{ kind: statements }, { kind: source_file }] }
+  not:
+    all:
+      - nthChild: 1
+      - nthChild: { position: 1, reverse: true }
+      - inside:
+          kind: statements
+          inside:
+            any:
+              - { kind: lambda_literal }
+              - { kind: computed_property }
+              - { kind: function_body, inside: { kind: function_declaration, regex: '^[^{]*->' } }

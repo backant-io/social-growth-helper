@@ -1,0 +1,15 @@
+id: no-parse-default.rust
+language: Rust
+severity: error
+message: Bad stored data becomes an empty value here and the next write deletes the data. Return the parse error.
+ignores: ['**/tests/**', '**/{tests,test}.rs', '**/*_{test,tests}.rs', '**/benches/**', '**/examples/**']
+rule:
+  all:
+    - pattern: $P.unwrap_or_default()
+    - has:
+        field: function
+        has:
+          field: value
+          kind: call_expression
+          has: { field: function, regex: '^(serde_json|toml|serde_yaml|ron)::(from_\w+|de::from_\w+)(::<.*>)?$' }
+    - not: { matches: rust-test-code }

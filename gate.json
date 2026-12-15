@@ -1,0 +1,9 @@
+{
+  "fast": [
+    { "name": "types", "run": "pnpm typecheck", "paths": ["src/**", "*.ts", "tsconfig.json", "package.json"] },
+    { "name": "web tests", "run": "pnpm test", "paths": ["src/**", "*.ts", "package.json"] },
+    { "name": "clippy", "run": "cargo clippy --locked --all-targets -- -D warnings", "cwd": "src-tauri", "paths": ["src-tauri/**"] }
+  ],
+  "full": [{ "name": "rust tests", "run": "cargo test --locked", "cwd": "src-tauri" }],
+  "rules": { "no-unwrap": { "allow": ["src-tauri/src/publish/fake.rs"] } }
+}

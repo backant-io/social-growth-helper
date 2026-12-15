@@ -1,0 +1,8 @@
+id: no-panic.swift
+language: Swift
+severity: error
+message: Do not stop the app. Throw an error that names the failure, or make the bad state impossible with a type.
+ignores: ['**/*Tests/**', '**/*Tests.swift', '**/Tests/**']
+rule:
+  kind: call_expression
+  regex: '^(fatalError|preconditionFailure)\('

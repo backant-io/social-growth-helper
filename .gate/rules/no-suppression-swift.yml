@@ -1,0 +1,7 @@
+id: no-suppression.swift
+language: Swift
+severity: error
+message: Delete this suppression and correct the code that the tool reports.
+rule:
+  any: [{ kind: comment }, { kind: multiline_comment }]
+  regex: 'swiftlint:disable|ast-grep[-_]ignore'

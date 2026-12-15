@@ -1,0 +1,23 @@
+id: no-comment.swift
+language: Swift
+severity: error
+message: Delete this comment. Give the code a better name, extract a function or use a type. If an external constraint is the reason, write an issue and keep only its link.
+rule:
+  all:
+    - any: [{ kind: comment }, { kind: multiline_comment }]
+    - not: { regex: 'swiftlint:disable|ast-grep[-_]ignore' }
+    - not: { regex: '^//\s*swift-tools-version' }
+    - not:
+        any:
+          - regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)'
+          - follows: { any: [{ kind: comment }, { kind: multiline_comment }], regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)', stopBy: { not: { any: [{ kind: comment }, { kind: multiline_comment }] } } }
+          - precedes: { any: [{ kind: comment }, { kind: multiline_comment }], regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)', stopBy: { not: { any: [{ kind: comment }, { kind: multiline_comment }] } } }
+    - not:
+        all:
+          - not:
+              follows:
+                stopBy: end
+                not: { any: [{ kind: comment }, { kind: multiline_comment }] }
+          - any:
+              - regex: '(?i)\b(copyright|licen[sc]ed?|SPDX-License-Identifier)\b'
+              - follows: { any: [{ kind: comment }, { kind: multiline_comment }], regex: '(?i)\b(copyright|licen[sc]ed?|SPDX-License-Identifier)\b', stopBy: end }

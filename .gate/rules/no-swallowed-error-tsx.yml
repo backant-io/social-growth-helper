@@ -1,0 +1,22 @@
+id: no-swallowed-error.tsx
+language: Tsx
+severity: error
+message: This code hides an error. Handle the error, return it as a result that the caller must read, or let it go up.
+rule:
+  any:
+    - kind: catch_clause
+      has:
+        field: body
+        not: { has: { not: { kind: comment }, nthChild: { position: 1, ofRule: { not: { kind: comment } } } } }
+    - all:
+        - pattern: $P.catch($F)
+        - has:
+            field: arguments
+            has:
+              any: [{ kind: arrow_function }, { kind: function_expression }]
+              has:
+                field: body
+                any:
+                  - kind: undefined
+                  - kind: statement_block
+                    not: { has: { not: { kind: comment }, nthChild: { position: 1, ofRule: { not: { kind: comment } } } } }

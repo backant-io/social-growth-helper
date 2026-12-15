@@ -1,0 +1,10 @@
+id: no-unwrap.swift
+language: Swift
+severity: error
+message: This code stops the app when the value is missing. Use guard let, as?, or do and catch.
+ignores: ['**/*Tests/**', '**/*Tests.swift', '**/Tests/**']
+rule:
+  any:
+    - { kind: try_expression, has: { kind: try_operator, regex: '^try!' } }
+    - { kind: as_expression, has: { kind: as_operator, regex: '^as!' } }
+    - { kind: postfix_expression, has: { kind: bang } }

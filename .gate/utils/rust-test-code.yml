@@ -1,0 +1,19 @@
+id: rust-test-code
+language: Rust
+rule:
+  any:
+    - inside:
+        stopBy: end
+        any: [{ kind: mod_item }, { kind: function_item }, { kind: impl_item }]
+        follows:
+          kind: attribute_item
+          regex: '^#\[\s*(cfg\(\s*((any|all)\(.*)?\btest\b|([a-z_]+::)*test(\(|\]|_case)|rstest)'
+          stopBy:
+            not:
+              any: [{ kind: attribute_item }, { kind: line_comment }, { kind: block_comment }]
+    - inside:
+        stopBy: end
+        kind: source_file
+        has:
+          kind: inner_attribute_item
+          regex: '^#!\[\s*cfg\(\s*test\b'
