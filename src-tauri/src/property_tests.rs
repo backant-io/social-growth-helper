@@ -179,7 +179,7 @@ proptest! {
         for wait in waits {
             now += wait;
             let recent = sent.iter().filter(|at| now - **at <= DAY).count();
-            let is_too_soon = min_gap_sec > 0 && sent.last().is_some_and(|last| now - last <= min_gap_sec.into());
+            let is_too_soon = min_gap_sec > 0 && sent.last().is_some_and(|last| now - last <= i64::from(min_gap_sec));
             let is_allowed = pacing::check(&conn, &profile, ActionKind::Reply, now).unwrap().is_ok();
             prop_assert_eq!(is_allowed, recent < cap as usize && !is_too_soon);
             if is_allowed {
