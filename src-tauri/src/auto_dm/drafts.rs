@@ -257,6 +257,13 @@ pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str)
     must_get(conn, profile_id, id)
 }
 
+pub fn recover_interrupted(conn: &Connection) -> AppResult<usize> {
+    Ok(conn.execute(
+        "UPDATE auto_dm_drafts SET status = 'failed', error_message = NULL, user_approved_at = NULL WHERE status = 'sending'",
+        [],
+    )?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -74,6 +74,7 @@ pub fn mark_published(conn: &Connection, draft_id: &str, post_id: Option<&str>, 
 /// Anything still queued or mid-publish when the app starts was interrupted. It is not re-run (approval
 /// was for that session); it becomes retryable so the user decides.
 pub fn recover_interrupted(conn: &Connection) -> AppResult<usize> {
+    crate::auto_dm::drafts::recover_interrupted(conn)?;
     Ok(conn.execute(
         "UPDATE reply_drafts SET status = 'failed', error_message = 'Not confirmed yet'
          WHERE status IN ('queued_for_publish', 'publishing')",
