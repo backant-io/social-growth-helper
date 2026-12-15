@@ -12,6 +12,8 @@ use crate::scout::model::{Metrics, ScrapedPost};
 use crate::scout::outlier::{evaluate_outlier, OutlierSignals};
 use crate::scout::score::{apply_outlier_and_preferences, heuristic_score, Candidate};
 use crate::storage::repo::Preferences;
+use crate::style::bench::check_text_constraints;
+use crate::style::{EmojiPolicy, HashtagPolicy};
 use crate::util::{format_unix, new_id};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -49,6 +51,10 @@ fn is_formula(cell: &str) -> bool {
 
 fn cell() -> impl Strategy<Value = String> {
     prop_oneof!["[-=+@\t\r][A-Z0-9(),\"]{0,8}", "[a-z0-9 ,\"\r\n-]{0,12}", any::<String>()]
+}
+
+fn post_text() -> impl Strategy<Value = String> {
+    vec((phrase(), prop_oneof![Just(" "), Just("\n"), Just("  ")]), 1..8).prop_map(|parts| parts.into_iter().flat_map(|(phrase, gap)| [phrase, gap.to_string()]).collect())
 }
 
 fn words() -> impl Strategy<Value = String> {
@@ -117,7 +123,7 @@ proptest! {
 
     #[test]
     fn a_suggested_post_always_passes_the_check_before_publishing(
-        texts in vec(vec(phrase(), 1..8).prop_map(|parts| parts.join(" ")), 1..6),
+        texts in vec(post_text(), 1..6),
         banned in vec(phrase(), 0..3),
         max_chars in 1usize..60,
     ) {
@@ -126,6 +132,12 @@ proptest! {
         for post in parse_variants(&reply, max_chars, &banned).unwrap_or_default() {
             prop_assert_eq!(text_problems(&post, max_chars, &banned, &[]), Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn a_suggested_reply_has_no_phrase_that_the_check_before_publishing_refuses(text in post_text(), banned in vec(phrase(), 0..3)) {
+        let check = check_text_constraints(&text, &banned, 280, EmojiPolicy::Minimal, HashtagPolicy::None);
+        prop_assert_eq!(check.passed, text_problems(&text, 280, &banned, &[]).is_empty());
     }
 
     #[test]
