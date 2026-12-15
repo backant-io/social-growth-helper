@@ -34,12 +34,14 @@ impl AppPaths {
         Self::under(data_dir)
     }
 
+    /// App-owned Chrome user-data dirs only. Never `~/…/Google/Chrome` (personal browsing).
     pub fn under(data_dir: PathBuf) -> Self {
         let profiles = data_dir.join("browser-profiles");
         Self {
             db_path: data_dir.join("app.db"),
             backup_dir: data_dir.join("backups"),
             log_dir: data_dir.join("logs"),
+            // Dedicated --user-data-dir roots; cookies/locks stay here and never share with personal Chrome.
             browser_profile_dir: profiles.join("x-default"),
             publish_browser_profile_dir: profiles.join("x-publish"),
             scout_browser_profile_dir: profiles.join("x-scout"),

@@ -33,6 +33,8 @@ log = { version = "0.4", features = ["std"] }
 regex = "1"
 rfd = "0.15"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tauri-plugin-updater = "2.12.0"
+tauri-plugin-process = "2.3.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }

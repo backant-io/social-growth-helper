@@ -30,6 +30,7 @@ import { ActivityPage } from "./phase3/ActivityPage";
 import { CommandPalette, ShortcutHelp } from "./phase3/CommandPalette";
 import { matchShortcut, type PaletteCommand } from "./phase3/logic";
 import { ScoutPage } from "./phase3/ScoutPage";
+import { checkForAppUpdate, installAppUpdate } from "./lib/updater";
 
 export default function App() {
   const [section, setSection] = useState<SectionId>("scout");
@@ -44,6 +45,8 @@ export default function App() {
   const [proposed, setProposed] = useState(0);
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     setStatus(await api.onboardingStatus());
@@ -59,6 +62,16 @@ export default function App() {
   useEffect(() => {
     refresh().then(() => undefined);
   }, [refresh]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void checkForAppUpdate().then((s) => {
+      if (!cancelled && s.kind === "available") setUpdateVersion(s.version);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const acknowledged = status?.rules.acknowledged ?? false;
   useEffect(() => {
@@ -172,6 +185,25 @@ export default function App() {
       />
       <div className="atmosphere flex min-w-0 flex-1 flex-col">
         <BrowserStateBanner />
+        {updateVersion && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-10 py-2 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+          >
+            <span>Version {updateVersion} is ready.</span>
+            <button
+              type="button"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm dark:border-zinc-600"
+              disabled={updateBusy}
+              onClick={() => {
+                setUpdateBusy(true);
+                void installAppUpdate().finally(() => setUpdateBusy(false));
+              }}
+            >
+              {updateBusy ? "Installing…" : "Install and restart"}
+            </button>
+          </div>
+        )}
         <main
           data-tour="main"
           className="min-w-0 flex-1 overflow-y-auto px-10 py-9"

@@ -72,6 +72,8 @@ export interface BrowserInfo {
   placement_hint: string | null;
   /** Managed X profile has an auth_token system Chrome can read. */
   x_logged_in: boolean;
+  /** App-owned Chrome `--user-data-dir` (never the system Chrome profile). */
+  profile_dir: string;
 }
 
 export interface LayoutStatus {

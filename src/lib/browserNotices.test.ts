@@ -11,6 +11,7 @@ const base: BrowserInfo = {
   display_server: "x11",
   placement_hint: null,
   x_logged_in: true,
+  profile_dir: "/tmp/sgh-browser-profiles/x-default",
 };
 
 describe("browserNotices", () => {

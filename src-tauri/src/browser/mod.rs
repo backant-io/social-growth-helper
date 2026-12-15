@@ -87,7 +87,7 @@ pub enum BrowserError {
     Disconnected,
     #[error("browser is already running")]
     AlreadyRunning,
-    #[error("Chrome exited immediately ({0}). Another Chrome may already be using the app's profile; close it and try again")]
+    #[error("Chrome exited immediately ({0}). A leftover Social Growth Helper Chrome may still hold the managed profile — close that managed window (your personal Chrome is separate) and try again")]
     ChromeExitedEarly(String),
     #[error("timed out: {0}")]
     Timeout(String),

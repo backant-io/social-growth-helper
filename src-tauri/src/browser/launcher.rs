@@ -24,10 +24,69 @@ pub fn allocate_loopback_port() -> Result<u16, BrowserError> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Personal Google Chrome's default user-data directory (everyday browsing). The app must never
+/// launch against this path or clear its Singleton* locks — that would seize Pavel's personal Chrome.
+pub fn system_default_chrome_user_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        dirs::home_dir().map(|h| h.join("Library/Application Support/Google/Chrome"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        dirs::home_dir()
+            .map(|h| h.join(".config/google-chrome"))
+            .or_else(|| dirs::config_dir().map(|c| c.join("google-chrome")))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+/// True when `profile_dir` is (or lives under) the system Chrome default profile — forbidden for the app.
+pub fn is_system_default_chrome_profile(profile_dir: &Path) -> bool {
+    let Some(system) = system_default_chrome_user_data_dir() else {
+        return false;
+    };
+    let profile = std::fs::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
+    let system = std::fs::canonicalize(&system).unwrap_or(system);
+    paths_overlap(&profile, &system)
+}
+
+/// Creates the app-owned profile directory, returns an absolute path, and refuses the system Chrome default.
+pub fn prepare_app_profile_dir(profile_dir: &Path) -> Result<PathBuf, BrowserError> {
+    if is_system_default_chrome_profile(profile_dir) {
+        return Err(BrowserError::Other(format!(
+            "Refusing to use the system Chrome profile ({}) — Social Growth Helper keeps a separate managed profile.",
+            profile_dir.display()
+        )));
+    }
+    std::fs::create_dir_all(profile_dir)?;
+    let abs = if profile_dir.is_absolute() {
+        profile_dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(profile_dir)
+    };
+    let canonical = std::fs::canonicalize(&abs).unwrap_or(abs);
+    if is_system_default_chrome_profile(&canonical) {
+        return Err(BrowserError::Other(format!(
+            "Refusing to use the system Chrome profile ({}) — Social Growth Helper keeps a separate managed profile.",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
 pub fn build_chrome_args(cfg: &ChromeLaunchConfig, debug_port: u16) -> Vec<String> {
+    // --user-data-dir first so Chrome binds the ProcessSingleton to the app profile before any other flag.
     if cfg.invisible {
         return vec![
             format!("--user-data-dir={}", cfg.profile_dir.display()),
+            "--profile-directory=Default".to_string(),
             "--headless=new".to_string(),
             "--hide-scrollbars".to_string(),
             "--mute-audio".to_string(),
@@ -43,6 +102,7 @@ pub fn build_chrome_args(cfg: &ChromeLaunchConfig, debug_port: u16) -> Vec<Strin
     }
     vec![
         format!("--user-data-dir={}", cfg.profile_dir.display()),
+        "--profile-directory=Default".to_string(),
         format!("--app={}", cfg.start_url),
         format!("--remote-debugging-port={debug_port}"),
         "--remote-debugging-address=127.0.0.1".to_string(),
@@ -437,19 +497,48 @@ mod macos {
             "Chrome did not appear after Launch Services open".into(),
         ))
     }
+
+    /// Bring a Chrome pid to the front so physical keyboard reaches its window after a direct spawn.
+    pub(super) fn activate_process(pid: u32) {
+        let script = format!(
+            "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
+        );
+        let _ = Command::new("osascript")
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
-/// Spawns genuine Chrome with zero automation flags.
+/// Spawns genuine Chrome with zero automation flags against an app-owned `--user-data-dir` only.
 pub fn spawn_clean_chrome(cfg: &ChromeLaunchConfig, debug_port: u16) -> Result<SpawnedChrome, BrowserError> {
-    std::fs::create_dir_all(&cfg.profile_dir)?;
-    let args = build_chrome_args(cfg, debug_port);
+    let profile_dir = prepare_app_profile_dir(&cfg.profile_dir)?;
+    let mut cfg = cfg.clone();
+    cfg.profile_dir = profile_dir;
+    let args = build_chrome_args(&cfg, debug_port);
     #[cfg(target_os = "macos")]
     {
         // Interactive login / Scout window: Launch Services so keyboard focus works.
+        // When personal Chrome is already open, `open -n` sometimes never yields a process on our
+        // profile (args swallowed by the existing com.google.Chrome instance) → fall back to a
+        // direct disclaimed spawn that always respects --user-data-dir, then activate for typing.
         // Headless keep posix_spawn (no WindowServer keyboard needed).
         if !cfg.invisible {
             if let Some(bundle) = app_bundle_from_binary(&cfg.binary_path) {
-                return macos::spawn_via_launch_services(&bundle, &args, &cfg.profile_dir, debug_port);
+                match macos::spawn_via_launch_services(&bundle, &args, &cfg.profile_dir, debug_port) {
+                    Ok(child) => return Ok(child),
+                    Err(e) => {
+                        log::warn!(
+                            "Launch Services did not start managed Chrome on {} ({e}); spawning the binary directly so personal Chrome cannot share locks",
+                            cfg.profile_dir.display()
+                        );
+                        let child = macos::spawn_disclaimed(&cfg.binary_path, &args)?;
+                        macos::activate_process(child.id());
+                        return Ok(child);
+                    }
+                }
             }
             log::warn!(
                 "Chrome binary {} is not inside an .app bundle; falling back to direct spawn (macOS keyboard input may fail)",
@@ -551,9 +640,16 @@ async fn wait_for_exit(pid: u32, within: Duration) -> bool {
 }
 
 /// Whether `cmd` looks like a Chrome/Chromium process started with this exact `--user-data-dir`.
+/// Requires a path boundary after the marker so `…/x-default` does not match `…/x-default-extra`.
 pub fn command_owns_profile(cmd: &str, profile_dir: &Path) -> bool {
     let marker = format!("--user-data-dir={}", profile_dir.display());
-    cmd.contains(&marker)
+    for (idx, _) in cmd.match_indices(&marker) {
+        let after = &cmd[idx + marker.len()..];
+        if after.is_empty() || after.starts_with(|c: char| c.is_whitespace()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Parses `--remote-debugging-port=N` from a Chrome command line.
@@ -604,7 +700,15 @@ pub const PROFILE_LOCK_NAMES: &[&str] = &["SingletonLock", "SingletonCookie", "S
 
 /// Removes stale Singleton* locks when **no** live process still owns this profile.
 /// Never touches locks while a Chrome with this `--user-data-dir` is running.
+/// Never touches the system Chrome default profile (personal browsing).
 pub fn clear_stale_profile_locks(profile_dir: &Path) -> usize {
+    if is_system_default_chrome_profile(profile_dir) {
+        log::warn!(
+            "refusing to clear locks under system Chrome profile {}",
+            profile_dir.display()
+        );
+        return 0;
+    }
     if !find_processes_for_profile(profile_dir).is_empty() {
         return 0;
     }
@@ -716,7 +820,11 @@ async fn terminate_profile_owner(pid: u32, port: Option<u16>) -> ReclaimOutcome 
 /// Closes a Chrome left behind by a crashed or force-killed app, but only if the recorded pid still
 /// belongs to a process running with this exact `--user-data-dir` (never an unrelated process).
 /// Skips reclaim when that process still answers CDP — callers should attach/reuse instead.
+/// Never reclaims against the system Chrome default profile.
 pub async fn reclaim_stale_chrome(profile_dir: &Path) -> ReclaimOutcome {
+    if is_system_default_chrome_profile(profile_dir) {
+        return ReclaimOutcome::NothingToReclaim;
+    }
     let Some(rec) = read_record(profile_dir) else {
         return ReclaimOutcome::NothingToReclaim;
     };
@@ -740,7 +848,11 @@ pub async fn reclaim_stale_chrome(profile_dir: &Path) -> ReclaimOutcome {
 
 /// After attach failed: stop any Chrome still holding this profile **without** a usable CDP endpoint,
 /// so a fresh spawn is not blocked by SingletonLock. Never kills a process whose debugging port answers.
+/// Never reclaims against the system Chrome default profile.
 pub async fn reclaim_unattachable_chrome(profile_dir: &Path) -> ReclaimOutcome {
+    if is_system_default_chrome_profile(profile_dir) {
+        return ReclaimOutcome::NothingToReclaim;
+    }
     let owners = find_processes_for_profile(profile_dir);
     if owners.is_empty() {
         return ReclaimOutcome::NothingToReclaim;
@@ -762,7 +874,11 @@ pub async fn reclaim_unattachable_chrome(profile_dir: &Path) -> ReclaimOutcome {
 
 /// Last resort after CDP attach failed: terminate every process still holding this profile, even if
 /// `/json/version` answers (empty target list / stuck login window that refused `createTarget`).
+/// Never reclaims against the system Chrome default profile.
 pub async fn force_reclaim_profile_owners(profile_dir: &Path) -> ReclaimOutcome {
+    if is_system_default_chrome_profile(profile_dir) {
+        return ReclaimOutcome::NothingToReclaim;
+    }
     let owners = find_processes_for_profile(profile_dir);
     if owners.is_empty() {
         clear_record(profile_dir);
@@ -808,12 +924,23 @@ mod tests {
         for flag in FORBIDDEN_FLAGS {
             assert!(!args.iter().any(|a| a.starts_with(flag)), "forbidden flag {flag} present");
         }
+        assert_eq!(args[0], "--user-data-dir=/data/browser-profiles/x-default");
+        assert!(args.contains(&"--profile-directory=Default".to_string()));
         assert!(args.contains(&"--app=https://x.com/home".to_string()));
-        assert!(args.contains(&"--user-data-dir=/data/browser-profiles/x-default".to_string()));
         assert!(args.contains(&"--remote-debugging-port=4242".to_string()));
         assert!(args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
         assert!(args.contains(&"--no-first-run".to_string()));
         assert!(args.contains(&"--no-default-browser-check".to_string()));
+    }
+
+    #[test]
+    fn prepare_app_profile_refuses_system_default_chrome_dir() {
+        let Some(system) = system_default_chrome_user_data_dir() else {
+            return;
+        };
+        let err = prepare_app_profile_dir(&system).unwrap_err();
+        assert!(err.to_string().contains("system Chrome profile"), "{err}");
+        assert!(is_system_default_chrome_profile(&system));
     }
 
     #[test]
@@ -866,6 +993,15 @@ mod tests {
         ));
         assert!(!command_owns_profile(
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/data/browser-profiles/x-default --remote-debugging-port=9",
+            p
+        ));
+        // Prefix paths must not collide (`x-scout` vs `x-scout-extra`).
+        assert!(!command_owns_profile(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/data/browser-profiles/x-scout-extra --remote-debugging-port=9",
+            p
+        ));
+        assert!(command_owns_profile(
+            "/x/chrome --user-data-dir=/data/browser-profiles/x-scout",
             p
         ));
     }

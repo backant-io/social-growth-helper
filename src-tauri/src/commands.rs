@@ -204,6 +204,8 @@ pub struct BrowserInfo {
     pub placement_hint: Option<String>,
     /// Managed `x-default` has an `auth_token` the system Chrome binary can read.
     pub x_logged_in: bool,
+    /// Absolute app-owned `--user-data-dir` for the visible X window (never the system Chrome profile).
+    pub profile_dir: String,
 }
 
 #[tauri::command]
@@ -234,6 +236,7 @@ pub async fn browser_info(state: State<'_, AppState>) -> AppResult<BrowserInfo> 
         display_server,
         placement_hint: display_server.placement_hint().map(str::to_string),
         x_logged_in,
+        profile_dir: state.paths.browser_profile_dir.display().to_string(),
     })
 }
 

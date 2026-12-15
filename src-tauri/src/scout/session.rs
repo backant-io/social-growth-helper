@@ -2546,7 +2546,7 @@ mod tests {
             "Target closed",
             "session closed",
             "connection closed",
-            "Chrome exited immediately (exit 0). Another Chrome may already be using the app's profile; close it and try again",
+            "Chrome exited immediately (exit 0). A leftover Social Growth Helper Chrome may still hold the managed profile — close that managed window (your personal Chrome is separate) and try again",
             "no page target found in Chrome",
             "NO PAGE TARGET found in Chrome",
             "timed out: Chrome's debugging endpoint",
@@ -2585,7 +2585,7 @@ mod tests {
         let e = ScoutEnv { relaunch: Some(&reopen), ..env(&f, &svc, Arc::new(UnconfiguredProvider)) };
         let mut strikes = Strikes::default();
         let chrome_exited =
-            "Chrome exited immediately (exit 0). Another Chrome may already be using the app's profile; close it and try again";
+            "Chrome exited immediately (exit 0). A leftover Social Growth Helper Chrome may still hold the managed profile — close that managed window (your personal Chrome is separate) and try again";
         for _ in 0..MAX_SOFT_ERRORS + 4 {
             mock.crash();
             assert!(
@@ -2633,7 +2633,7 @@ mod tests {
         let svc = Arc::new(browser(&mock).await);
         let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let chrome_exited =
-            "Chrome exited immediately (exit 0). Another Chrome may already be using the app's profile; close it and try again";
+            "Chrome exited immediately (exit 0). A leftover Social Growth Helper Chrome may still hold the managed profile — close that managed window (your personal Chrome is separate) and try again";
         let reopen = Reopen { svc: svc.clone(), times: times.clone(), fail: Some(chrome_exited) };
         let f = fixture();
         let p = params(100, None);
@@ -2675,7 +2675,7 @@ mod tests {
         let e = env(&f, &b, Arc::new(UnconfiguredProvider));
         let mut strikes = Strikes::default();
         let chrome_exited =
-            "Chrome exited immediately (exit 0). Another Chrome may already be using the app's profile; close it and try again";
+            "Chrome exited immediately (exit 0). A leftover Social Growth Helper Chrome may still hold the managed profile — close that managed window (your personal Chrome is separate) and try again";
         for _ in 0..MAX_SOFT_ERRORS {
             assert!(
                 soft_fail(&e, &sid, &mut strikes, "open the next feed", chrome_exited, X_HOME_URL, false).await,
