@@ -12,3 +12,5 @@ pub mod repo;
 pub mod score;
 pub mod search;
 pub mod session;
+pub mod stale_cdp;
+pub mod transient;
