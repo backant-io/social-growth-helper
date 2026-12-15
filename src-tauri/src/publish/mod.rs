@@ -31,3 +31,6 @@ mod retry_tests;
 
 #[cfg(test)]
 mod same_text_tests;
+
+#[cfg(test)]
+mod review_tests;

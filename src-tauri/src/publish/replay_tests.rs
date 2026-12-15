@@ -207,6 +207,10 @@ pub(super) struct Compose {
     pub text: Arc<Mutex<String>>,
     pub url: Arc<Mutex<String>>,
     pub profile_hidden: Arc<AtomicBool>,
+    pub me: Arc<Mutex<String>>,
+    pub shown_as: Arc<Mutex<Option<String>>>,
+    pub feed: Arc<Mutex<Option<Vec<Value>>>>,
+    pub scrolls: Arc<AtomicUsize>,
 }
 
 impl Compose {
@@ -214,8 +218,21 @@ impl Compose {
         let now = crate::util::now_epoch_secs();
         let path = self.url.lock().unwrap().replace("https://x.com", "");
         let mut cards = vec![];
+        let me = self.me.lock().unwrap().clone();
+        if me != "me" {
+            let cards: Vec<Value> = (0..6).map(|n| json!({"id": format!("8{n}"), "handle": me, "text": "other account", "at": now - 90_000 - n})).collect();
+            return json!({ "page": "ok", "path": path, "me": me, "cards": cards });
+        }
+        if let (true, Some(feed)) = (path == "/me", &*self.feed.lock().unwrap()) {
+            let mut all: Vec<Value> = (0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.text.lock().unwrap(), now)).collect();
+            all.extend(feed.iter().cloned());
+            let feed = all;
+            let from = (self.scrolls.load(SeqCst) * 3).min(feed.len().saturating_sub(6));
+            let cards: Vec<Value> = feed.iter().skip(from).take(6).cloned().collect();
+            return json!({ "page": "ok", "path": path, "me": me, "cards": cards });
+        }
         if path == "/me" && !self.profile_hidden.load(SeqCst) {
-            cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.text.lock().unwrap(), now)));
+            cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.shown_as.lock().unwrap().clone().unwrap_or_else(|| self.text.lock().unwrap().clone()), now)));
             cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
         json!({ "page": "ok", "path": path, "me": "me", "cards": cards })
@@ -232,6 +249,7 @@ impl BrowserDriver for Compose {
     }
     async fn navigate(&self, url: &str) -> Result<(), BrowserError> {
         *self.url.lock().unwrap() = url.to_string();
+        self.scrolls.store(0, SeqCst);
         self.open.store(true, SeqCst);
         Ok(())
     }
@@ -271,6 +289,7 @@ impl BrowserDriver for Compose {
         Ok(())
     }
     async fn wheel_scroll(&self, _: f64, _: f64, _: f64) -> Result<(), BrowserError> {
+        self.scrolls.fetch_add(1, SeqCst);
         Ok(())
     }
     async fn insert_text(&self, t: &str) -> Result<(), BrowserError> {
@@ -302,7 +321,7 @@ pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, pag
 }
 
 pub(super) fn compose(fault: Fault) -> Compose {
-    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default() }
+    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default(), me: Arc::new(Mutex::new("me".into())), shown_as: Arc::default(), feed: Arc::default(), scrolls: Arc::default() }
 }
 
 #[tokio::test]
