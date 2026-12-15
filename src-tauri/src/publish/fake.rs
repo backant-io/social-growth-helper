@@ -42,6 +42,8 @@ pub struct FakeState {
     pub toast: Option<String>,
     pub hide_profile: bool,
     pub reply_hidden: bool,
+    pub profile_start: Vec<Value>,
+    pub scrolled: bool,
     pub engage_after_like: Option<Arc<KillSwitch>>,
     next_id: u64,
 }
@@ -89,7 +91,10 @@ impl FakeState {
         };
         let mut cards: Vec<Value> = self.published.iter().rev().filter(|(id, _)| shown(id)).map(|(id, text)| own_card(id, text, now)).collect();
         if on_profile {
-            cards.push(own_card("5", "an older post of mine", now - 90_000));
+            cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
+        }
+        if on_profile && !self.scrolled && !self.profile_start.is_empty() {
+            cards = self.profile_start.clone();
         }
         if on_profile && self.hide_profile {
             cards.clear();
@@ -333,6 +338,7 @@ impl BrowserDriver for FakeX {
         Ok(())
     }
     async fn wheel_scroll(&self, _x: f64, _y: f64, _d: f64) -> Result<(), BrowserError> {
+        self.0.lock().unwrap().scrolled = true;
         Ok(())
     }
     async fn insert_text(&self, text: &str) -> Result<(), BrowserError> {

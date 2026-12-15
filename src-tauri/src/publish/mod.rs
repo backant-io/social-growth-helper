@@ -27,3 +27,6 @@ mod replay_tests;
 
 #[cfg(test)]
 mod retry_tests;
+
+#[cfg(test)]
+mod same_text_tests;

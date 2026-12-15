@@ -48,6 +48,11 @@ fn a_wrong_clock_or_a_text_without_words_never_counts_as_absent() {
 }
 
 #[test]
+fn a_number_emoji_that_x_shows_as_a_picture_is_not_a_word() {
+    assert!(matches!(view(vec![card("one plan two steps", CLICK + 5)], "1\u{FE0F}\u{20E3} one plan 2\u{FE0F}\u{20E3} two steps"), View::Found(_)));
+}
+
+#[test]
 fn only_the_success_message_or_a_post_link_is_proof() {
     let submission = crate::publish::attempts::Submission { draft_id: "d".into(), kind: TextKind::Quote, target_handle: "a".into(), target_post_id: "111".into(), text: "hello world".into() };
     let attempt = Attempt { id: "a".into(), submission, clicked_at: CLICK };

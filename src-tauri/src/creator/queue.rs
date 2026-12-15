@@ -481,6 +481,17 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_goes_on_after_the_owner_discards_part_one() {
+        let (conn, pid, _d) = db();
+        let parts = ["one", "two", "three"].map(|t| draft(&conn, &pid, t).id);
+        enqueue_thread(&conn, &pid, &parts, 0).unwrap();
+        drafts::discard(&conn, &pid, &parts[0]).unwrap();
+        remove_for_draft(&conn, &pid, &parts[0]).unwrap();
+        ensure_thread_gap(&conn, &pid, &parts[1], 0, now_epoch_secs()).expect("part two is now the first part");
+        assert!(ensure_thread_gap(&conn, &pid, &parts[2], 0, now_epoch_secs()).is_err(), "part three still waits for part two");
+    }
+
+    #[test]
     fn a_finished_thread_leaves_no_rows_behind() {
         let (conn, pid, _d) = db();
         let (a, b) = (draft(&conn, &pid, "part one"), draft(&conn, &pid, "part two"));

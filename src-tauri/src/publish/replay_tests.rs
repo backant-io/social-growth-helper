@@ -216,7 +216,7 @@ impl Compose {
         let mut cards = vec![];
         if path == "/me" && !self.profile_hidden.load(SeqCst) {
             cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.text.lock().unwrap(), now)));
-            cards.push(own_card("5", "an older post of mine", now - 90_000));
+            cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
         json!({ "page": "ok", "path": path, "me": "me", "cards": cards })
     }

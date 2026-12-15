@@ -115,9 +115,9 @@ async fn the_same_text_in_a_new_draft_waits_until_the_first_result_is_known() {
     let page = compose(Fault::None);
     page.posts.store(1, SeqCst);
     *page.text.lock().unwrap() = "my own post".into();
-    publish_own(&db, &pid, &second, &page).await.unwrap();
+    let second_try = publish_own(&db, &pid, &second, &page).await.unwrap();
     assert_eq!(page.posts.load(SeqCst), 1);
-    assert_eq!(own_status(&db.lock().unwrap(), &pid, &second), "published");
+    assert!(second_try.message.unwrap().contains("already posted"));
 }
 
 fn submission(draft_id: &str, kind: TextKind, text: &str) -> Submission {
@@ -209,6 +209,9 @@ fn old_rows_get_a_true_status_at_the_update() {
     let stuck = reply("publishing", None, "pending", None);
     let done = reply("publishing", None, "done", None);
     let waiting = reply("queued_for_publish", None, "pending", None);
+    let lost = reply("queued_for_publish", None, "pending", None);
+    let queued_unknown = reply("queued_for_publish", None, "uncertain", Some("Not confirmed yet"));
+    super::repo::write_audit(&conn, &pid, "reply", Some(&lost), "ref", &[], None, None, false, Some("reply failed: stopped by the kill switch")).unwrap();
     let safe = reply("failed", Some("reply failed: the composer did not open"), "failed", Some("the composer did not open"));
     let own = |status: &str, message: Option<&str>| {
         let id = own_post(&conn, &pid, "my own post");
@@ -227,7 +230,7 @@ fn old_rows_get_a_true_status_at_the_update() {
         let v = repo::get_view(&conn, id).unwrap();
         (v.status, v.error_message.unwrap_or_default())
     };
-    for id in [&paused, &unknown, &stuck] {
+    for id in [&paused, &unknown, &stuck, &lost, &queued_unknown] {
         assert_eq!(shown(id), ("failed".into(), "Not confirmed yet".into()));
     }
     assert_eq!(shown(&done).0, "published");
