@@ -11,59 +11,68 @@ stateDiagram-v2
   class lg1 yellow
   class lg2 teal
   s0: Draft (an own post can also wait in the post queue)
-  s1: Waits for Chrome
-  s2: Didn't post
-  s3: App closed in the middle
-  s4: Job is gone, the next look at the draft shows its result
-  s5: Types the text in X
-  s6: Stored: about to press Post
-  s7: Pressed Post, looks for proof
-  s8: Not confirmed yet: is it on X?
-  s9: Saw the text on X
-  s10: Posted, because you said it is there
-  s11: Posted
-  s12: On X two times, because you said it was not there
+  s1: Old row, not confirmed: the text can be different
+  s2: Discarded
+  s3: Posted, because you said it is there
+  s4: Posted
+  s5: Waits for Chrome
+  s6: Didn't post
+  s7: App closed in the middle
+  s8: Job is gone, the next look at the draft shows its result
+  s9: Types the text in X
+  s10: Stored: about to press Post
+  s11: Pressed Post, looks for proof
+  s12: Not confirmed yet: is it on X?
+  s13: Saw the text on X
+  s14: On X two times, because you said it was not there
   [*] --> s0
-  s0 --> s1: you press Publish
-  s1 --> s2: Chrome does not start
-  s1 --> s3: the app crashes or quits
-  s1 --> s4: the result cannot be stored, or the job stops
-  s1 --> s5: Chrome is ready
-  s2 --> s1: you press Try again
-  s3 --> s2: you start the app again
-  s4 --> s2: the app reads the draft again
-  s4 --> s3: the app crashes or quits
-  s5 --> s2: the app stops before it presses Post
-  s5 --> s3: the app crashes or quits
-  s5 --> s4: the result cannot be stored, or the job stops
-  s5 --> s6: the app stores that it will press Post
-  s6 --> s3: the app crashes or quits
-  s6 --> s4: the result cannot be stored, or the job stops
-  s6 --> s7: the app presses Post
-  s3 --> s8: you start the app again
-  s4 --> s8: the app reads the draft again
-  s7 --> s3: the app crashes or quits
-  s7 --> s4: the result cannot be stored, or the job stops
-  s7 --> s8: no proof, an error, Pause everything, or Chrome closes
-  s7 --> s9: the app sees the post link, the post or the success message
-  s8 --> s0: you say: it is not on X, post again
-  s8 --> s10: you say: it is on X, but it is not
-  s8 --> s11: you say: it is on X
-  s9 --> s11: the app stores the result
-  s9 --> s3: the app crashes or quits
-  s9 --> s4: the result cannot be stored, or the job stops
-  s3 --> s11: you start the app again
-  s4 --> s11: the app reads the draft again
-  s6 --> s12: the app presses Post
+  [*] --> s1
+  s0 --> s5: you press Publish
+  s1 --> s2: you discard it [old row]
+  s1 --> s3: you say: it is on X, but it is not
+  s1 --> s4: you say: it is on X
+  s5 --> s6: Chrome does not start
+  s5 --> s7: the app crashes or quits
+  s5 --> s8: the result cannot be stored, or the job stops
+  s5 --> s9: Chrome is ready
+  s6 --> s5: you press Try again
+  s7 --> s6: you start the app again
+  s8 --> s6: the app reads the draft again
+  s8 --> s7: the app crashes or quits
+  s9 --> s6: the app stops before it presses Post
+  s9 --> s7: the app crashes or quits
+  s9 --> s8: the result cannot be stored, or the job stops
+  s9 --> s10: the app stores that it will press Post
+  s10 --> s6: you press Pause everything, the app does not click
+  s10 --> s7: the app crashes or quits
+  s10 --> s8: the result cannot be stored, or the job stops
+  s10 --> s11: the app presses Post
+  s7 --> s12: you start the app again
+  s8 --> s12: the app reads the draft again
+  s11 --> s7: the app crashes or quits
+  s11 --> s8: the result cannot be stored, or the job stops
+  s11 --> s12: no proof, an error, Pause everything, or Chrome closes
+  s11 --> s13: the app sees the post link, the post or the success message
+  s12 --> s6: you say: it is not on X, post again
+  s12 --> s3: you say: it is on X, but it is not
+  s12 --> s4: you say: it is on X
+  s13 --> s4: the app stores the result
+  s13 --> s7: the app crashes or quits
+  s13 --> s8: the result cannot be stored, or the job stops
+  s7 --> s4: you start the app again
+  s8 --> s4: the app reads the draft again
+  s10 --> s14: the app presses Post
   class s0 blue
-  class s1 yellow
-  class s2 blue
-  class s3 yellow
-  class s4 yellow
+  class s1 blue
+  class s2 teal
+  class s3 teal
+  class s4 teal
   class s5 yellow
-  class s6 yellow
+  class s6 blue
   class s7 yellow
-  class s8 blue
+  class s8 yellow
   class s9 yellow
-  class s10 teal
-  class s11 teal
+  class s10 yellow
+  class s11 yellow
+  class s12 blue
+  class s13 yellow
