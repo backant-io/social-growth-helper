@@ -264,7 +264,7 @@ const mock = {
   secrets: (): SecretsStatus => ({
     platform: "macos",
     available: true,
-    backend: "browser preview (no real keychain)",
+    backend: "browser preview (local app data)",
     issue: null,
     guide: null,
   }),

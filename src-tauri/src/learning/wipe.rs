@@ -1,6 +1,6 @@
 //! SHL-13: wipe everything this app stored on this machine and return to first-run onboarding.
 //!
-//! Order matters: keychain entries go first (and abort the wipe if they cannot be removed, since losing the
+//! Order matters: saved API keys go first (and abort the wipe if they cannot be removed, since losing the
 //! references would orphan them), then the database in one transaction, then every file in the data directory,
 //! including backups and the browser profile that holds the X session.
 
@@ -64,12 +64,16 @@ pub fn wipe(conn: &Connection, paths: &AppPaths, secrets: &SecretsService, confi
     if !failures.is_empty() {
         if !ignore_keychain_errors {
             return Err(AppError::Validation(format!(
-                "could not remove {} saved API key(s) from the system keychain ({}). Your data was not deleted. Fix the keychain and retry, or wipe anyway and delete the entries yourself.",
+                "could not remove {} saved API key(s) from local app data ({}). Your data was not deleted. Fix storage and retry, or wipe anyway.",
                 failures.len(),
                 failures[0]
             )));
         }
-        report.warnings.push(format!("{} keychain entr{} could not be removed; delete {} in your keychain app (service io.backant.social-growth-helper).", failures.len(), if failures.len() == 1 { "y" } else { "ies" }, if failures.len() == 1 { "it" } else { "them" }));
+        report.warnings.push(format!(
+            "{} saved API key entr{} could not be removed from local app data (and any leftover OS keychain items).",
+            failures.len(),
+            if failures.len() == 1 { "y" } else { "ies" }
+        ));
     }
 
     conn.execute_batch("PRAGMA foreign_keys=OFF")?;
@@ -256,7 +260,7 @@ mod tests {
         assert_eq!(n, 1);
 
         let r = wipe(&conn, &paths, &down, CONFIRMATION, true).unwrap();
-        assert!(r.warnings.iter().any(|w| w.contains("keychain")));
+        assert!(r.warnings.iter().any(|w| w.contains("API key") || w.contains("keychain")));
         let n: i64 = conn.query_row("SELECT count(*) FROM reply_drafts", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
     }

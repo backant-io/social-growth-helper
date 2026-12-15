@@ -834,8 +834,8 @@ fn health_status_str(h: ProviderHealth) -> &'static str {
 }
 
 fn to_account_view(state: &AppState, acct: ProviderAccount, remote_models: &[String]) -> ProviderAccountView {
-    // Derive secret presence from SQLite's keychain_ref without reading the OS keychain;
-    // reading here triggers macOS Keychain permission prompts whenever views mount (Creator, Style, Settings).
+    // Derive secret presence from SQLite's keychain_ref without reading secret storage;
+    // mount paths must stay side-effect free (Creator, Style, Settings).
     let has_secret = acct
         .keychain_ref
         .as_deref()

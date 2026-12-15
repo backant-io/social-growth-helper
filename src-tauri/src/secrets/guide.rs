@@ -15,54 +15,19 @@ pub struct SetupGuide {
     pub verify: String,
 }
 
-/// Install-and-start steps for the three supported Secret Service providers (SEC-11).
-/// Mirrored in `docs/linux-secret-service.md`.
+/// Historical Linux Secret Service steps (kept for serde/API shape).
+///
+/// Secrets now live in local app data on every platform, so Settings no longer surfaces this
+/// guide. See `docs/linux-secret-service.md`.
 pub fn linux_setup_guide() -> SetupGuide {
-    let o = |name: &str, steps: &[&str]| DistroSteps {
-        name: name.to_string(),
-        steps: steps.iter().map(|s| s.to_string()).collect(),
-    };
     SetupGuide {
-        title: "A Secret Service is required to store tokens on Linux".into(),
-        summary: "Social Growth Helper keeps API keys and OAuth tokens only in your desktop's Secret Service (libsecret). \
-                  There is no encrypted-file fallback, so provider connections stay disabled until one is running."
+        title: "API keys use local app data".into(),
+        summary: "Social Growth Helper stores API keys and OAuth tokens in the app data directory \
+                  (not Keychain / Secret Service), so Mac ACL prompts and missing libsecret no longer block the app."
             .into(),
-        no_file_fallback: true,
-        options: vec![
-            o(
-                "GNOME Keyring on Ubuntu LTS",
-                &[
-                    "sudo apt install gnome-keyring libsecret-1-0 seahorse",
-                    "Log out and back in so the keyring daemon starts with your session (or run: eval $(gnome-keyring-daemon --start --components=secrets))",
-                    "Open Passwords and Keys (seahorse) and make sure a default \"Login\" keyring exists and is unlocked",
-                ],
-            ),
-            o(
-                "GNOME Keyring on Fedora",
-                &[
-                    "sudo dnf install gnome-keyring libsecret seahorse",
-                    "Log out and back in, or run: eval $(gnome-keyring-daemon --start --components=secrets)",
-                    "Create and unlock a default \"Login\" keyring in Passwords and Keys",
-                ],
-            ),
-            o(
-                "KeePassXC (any distro)",
-                &[
-                    "Install KeePassXC (apt install keepassxc, or dnf install keepassxc)",
-                    "In KeePassXC open Settings > Secret Service Integration and enable it",
-                    "Open the database you want to expose and tick \"Expose entries under this group\"; keep KeePassXC running",
-                ],
-            ),
-            o(
-                "KDE Wallet",
-                &[
-                    "Install kwalletmanager (apt install kwalletmanager, or dnf install kwalletmanager)",
-                    "Open KDE Wallet Manager and make sure a wallet exists; KDE Plasma 6 provides the Secret Service from the wallet daemon",
-                    "Keep the wallet unlocked for your session",
-                ],
-            ),
-        ],
-        verify: "Click Re-check in Settings > Security. The status turns green once a test item can be written, read back and deleted.".into(),
+        no_file_fallback: false,
+        options: vec![],
+        verify: "Open Settings → Security. Status should show local app data as ready.".into(),
     }
 }
 
@@ -71,13 +36,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guide_covers_all_required_providers() {
+    fn guide_documents_app_data() {
         let g = linux_setup_guide();
-        let names: Vec<_> = g.options.iter().map(|o| o.name.to_lowercase()).collect();
-        assert!(names.iter().any(|n| n.contains("gnome") && n.contains("ubuntu")));
-        assert!(names.iter().any(|n| n.contains("gnome") && n.contains("fedora")));
-        assert!(names.iter().any(|n| n.contains("keepassxc")));
-        assert!(names.iter().any(|n| n.contains("kde wallet")));
-        assert!(g.options.iter().all(|o| !o.steps.is_empty()));
+        assert!(!g.no_file_fallback);
+        assert!(g.summary.to_lowercase().contains("app data"));
     }
 }

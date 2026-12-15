@@ -11,7 +11,7 @@ Run on an Apple Silicon Mac (macOS, arm64) with Chrome 158.
 | `pnpm build` (tsc + vite) | ok |
 | `pnpm test` (vitest) | 9 passed |
 | Live Chrome (`--ignored`): launch `--app`, isolated profile, run script in isolated world, screenshot, `Browser.close`, no leftover process | passed. `navigator.webdriver` is false and `Runtime.enable` never appears in the protocol log |
-| Live macOS Keychain round trip (`--ignored`) | passed |
+| Live app-data secrets round trip (`--ignored`) | passed (supersedes Keychain round trip) |
 | `pnpm tauri build --target aarch64-apple-darwin` | `.app` (ad-hoc signed, arm64) and `.dmg` built |
 | Packaged `.app` smoke run with a throwaway `HOME` | starts, creates `app.db`, `user_version` 2, WAL, 7 unset model routes |
 

@@ -43,12 +43,15 @@ async fn chrome_launches_clean_runs_script_and_closes_gracefully() {
 }
 
 #[test]
-#[ignore = "touches the real OS keychain"]
-fn real_keychain_round_trip() {
+#[ignore = "writes under the real app data directory"]
+fn real_app_data_secrets_round_trip() {
     use social_growth_helper_lib::secrets::SecretsService;
-    let svc = SecretsService::system();
+    use social_growth_helper_lib::state::AppPaths;
+    let paths = AppPaths::resolve();
+    let svc = SecretsService::system(&paths.data_dir);
     let st = svc.status();
-    assert!(st.available, "keychain unavailable: {:?}", st.issue);
+    assert!(st.available, "app-data secrets unavailable: {:?}", st.issue);
+    assert_eq!(st.backend, "local app data");
     let key = format!("live-test-{}", std::process::id());
     svc.store(&key, "s3cret").unwrap();
     assert_eq!(svc.load(&key).unwrap().as_deref(), Some("s3cret"));

@@ -146,7 +146,7 @@ export function DataPanel({ onDataChanged }: Props) {
             </label>
             <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
               <input type="checkbox" checked={ignoreKeychain} onChange={(e) => setIgnoreKeychain(e.target.checked)} />
-              Continue even if saved API keys cannot be removed from the system keychain
+              Continue even if saved API keys cannot be removed from local storage
             </label>
             <div className="flex gap-2">
               <button

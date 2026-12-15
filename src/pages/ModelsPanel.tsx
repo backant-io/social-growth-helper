@@ -51,7 +51,7 @@ function KeyForm({ label, placeholder, stored, disabled, onSave }: { label: stri
   const [key, setKey] = useState("");
   return (
     <div className="flex flex-wrap gap-2">
-      <input type="password" aria-label={label} className={`${input} min-w-[16rem] flex-1`} placeholder={stored ? "Key saved in your keychain. Paste a new one to replace it." : placeholder} value={key} onChange={(e) => setKey(e.target.value)} />
+      <input type="password" aria-label={label} className={`${input} min-w-[16rem] flex-1`} placeholder={stored ? "Key saved in app data. Paste a new one to replace it." : placeholder} value={key} onChange={(e) => setKey(e.target.value)} />
       <button
         type="button"
         className={btnPrimary}

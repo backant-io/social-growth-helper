@@ -55,7 +55,7 @@ impl XaiApiProvider {
             .ok_or_else(|| {
                 LlmError::new(
                     LlmErrorKind::AuthExpired,
-                    "No xAI API key found in Keychain. Save your key in Settings.",
+                    "No xAI API key found. Save your key in Settings.",
                 )
             })
     }
