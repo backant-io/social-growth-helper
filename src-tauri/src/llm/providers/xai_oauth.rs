@@ -46,7 +46,7 @@ pub struct StoredOAuthTokens {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum DevicePollOutcome {
     Pending { slow_down: bool },
     Authorized,
