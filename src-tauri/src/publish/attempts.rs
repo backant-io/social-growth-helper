@@ -1,10 +1,11 @@
+use super::wording::same_message;
 use crate::creator::drafts::extract_status_id_from_url;
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
 use crate::util::{format_unix, new_id, now_epoch_secs};
 use rusqlite::{params, Connection, OptionalExtension};
 
-const OTHER_DRAFT_WINDOW_SECS: i64 = 86_400;
+const OTHER_TARGET_WINDOW_SECS: i64 = 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKind {
@@ -82,41 +83,39 @@ fn insert(conn: &Connection, profile_id: &str, a: &Attempt) -> AppResult<()> {
     Ok(())
 }
 
-fn same_words(a: &str, b: &str) -> bool {
-    a.split_whitespace().map(str::to_lowercase).eq(b.split_whitespace().map(str::to_lowercase))
-}
-
 pub fn unresolved(conn: &Connection, profile_id: &str, wanted: &Submission) -> AppResult<Vec<Attempt>> {
-    let recent = format_unix(now_epoch_secs() - OTHER_DRAFT_WINDOW_SECS);
-    let mut stmt = conn.prepare(
-        "SELECT id, draft_id, kind, target_handle, target_post_id, body, clicked_at FROM publish_attempts
-         WHERE profile_id = ?1 AND outcome = 'unknown' AND (draft_id = ?2 OR (target_post_id = ?3 AND clicked_at >= ?4))
-         ORDER BY clicked_at",
-    )?;
-    let rows = stmt.query_map(params![profile_id, wanted.draft_id, wanted.target_post_id, recent], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?))
-    })?;
-    let mut open = vec![];
-    for row in rows {
-        let (id, draft_id, kind, target_handle, target_post_id, text, clicked_at) = row?;
-        if draft_id != wanted.draft_id && !same_words(&text, &wanted.text) {
-            continue;
-        }
-        let clicked_at = parse_ts(&clicked_at).ok_or_else(|| AppError::Other(format!("publish attempt {id} has no valid time: {clicked_at}")))?;
-        open.push(Attempt { id, submission: Submission { draft_id, kind: TextKind::parse(&kind)?, target_handle, target_post_id, text }, clicked_at });
-    }
+    let mut open = with_outcome(conn, profile_id, "unknown")?;
+    open.retain(|a| a.submission.draft_id == wanted.draft_id || same_message(&a.submission.text, &wanted.text));
     Ok(open)
 }
 
-pub fn mark_on_x(conn: &Connection, profile_id: &str, attempt: &Attempt, draft_id: &str, url: Option<&str>) -> AppResult<()> {
-    let tx = conn.unchecked_transaction()?;
-    if attempt.submission.draft_id != draft_id {
-        let copy = Attempt { id: new_id(), submission: Submission { draft_id: draft_id.to_string(), ..attempt.submission.clone() }, clicked_at: attempt.clicked_at };
-        insert(&tx, profile_id, &copy)?;
-        tx.execute("UPDATE publish_attempts SET outcome = 'on_x', url = ?2 WHERE id = ?1", params![copy.id, url])?;
+pub fn posted_by_another_draft(conn: &Connection, profile_id: &str, wanted: &Submission) -> AppResult<bool> {
+    let recent = now_epoch_secs() - OTHER_TARGET_WINDOW_SECS;
+    Ok(with_outcome(conn, profile_id, "on_x")?.iter().any(|a| {
+        a.submission.draft_id != wanted.draft_id
+            && (a.submission.target_post_id == wanted.target_post_id || a.clicked_at >= recent)
+            && same_message(&a.submission.text, &wanted.text)
+    }))
+}
+
+fn with_outcome(conn: &Connection, profile_id: &str, outcome: &str) -> AppResult<Vec<Attempt>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, draft_id, kind, target_handle, target_post_id, body, clicked_at FROM publish_attempts
+         WHERE profile_id = ?1 AND outcome = ?2 ORDER BY clicked_at",
+    )?;
+    let mut rows = stmt.query(params![profile_id, outcome])?;
+    let mut attempts = vec![];
+    while let Some(r) = rows.next()? {
+        let (id, kind, clicked_at): (String, String, String) = (r.get(0)?, r.get(2)?, r.get(6)?);
+        let clicked_at = parse_ts(&clicked_at).ok_or_else(|| AppError::Other(format!("publish attempt {id} has no valid time: {clicked_at}")))?;
+        let submission = Submission { draft_id: r.get(1)?, kind: TextKind::parse(&kind)?, target_handle: r.get(3)?, target_post_id: r.get(4)?, text: r.get(5)? };
+        attempts.push(Attempt { id, submission, clicked_at });
     }
-    tx.execute("UPDATE publish_attempts SET outcome = 'on_x', url = ?2 WHERE id = ?1", params![attempt.id, url])?;
-    tx.commit()?;
+    Ok(attempts)
+}
+
+pub fn mark_on_x(conn: &Connection, attempt: &Attempt, url: Option<&str>) -> AppResult<()> {
+    conn.execute("UPDATE publish_attempts SET outcome = 'on_x', url = ?2 WHERE id = ?1", params![attempt.id, url])?;
     Ok(())
 }
 

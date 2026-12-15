@@ -207,14 +207,18 @@ pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, de
     if index <= 0 {
         return Ok(());
     }
-    let prev_id: String = conn
+    let prev_id: Option<String> = conn
         .query_row(
-            "SELECT draft_id FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = ?2 AND thread_index = ?3",
-            params![profile_id, thread_id, index - 1],
+            "SELECT q.draft_id FROM ogc_post_queue q JOIN ogc_drafts d ON d.id = q.draft_id
+             WHERE q.profile_id = ?1 AND q.thread_id = ?2 AND q.thread_index < ?3 AND d.status <> 'discarded'
+             ORDER BY q.thread_index DESC LIMIT 1",
+            params![profile_id, thread_id, index],
             |r| r.get(0),
         )
-        .optional()?
-        .ok_or_else(|| AppError::Validation("post the earlier thread part first".into()))?;
+        .optional()?;
+    let Some(prev_id) = prev_id else {
+        return Ok(());
+    };
     let prev = drafts::get(conn, profile_id, &prev_id)?.ok_or_else(|| AppError::Validation("post the earlier thread part first".into()))?;
     if prev.published_at.is_none() {
         return Err(AppError::Validation("post the earlier thread part first".into()));

@@ -15,6 +15,7 @@ pub mod posting;
 pub mod queue;
 pub mod repo;
 pub mod vision;
+mod wording;
 
 #[cfg(test)]
 mod fake;

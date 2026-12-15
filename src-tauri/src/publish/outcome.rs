@@ -79,23 +79,33 @@ pub fn close_approval(conn: &Connection, profile_id: &str, a: &Approval, problem
 }
 
 pub fn recover_interrupted(conn: &Connection) -> AppResult<usize> {
+    let engagements = ids(conn, "SELECT id, profile_id FROM reply_drafts WHERE status IN ('queued_for_publish', 'publishing')")?;
+    let own_posts = ids(conn, "SELECT id, profile_id FROM ogc_drafts WHERE status = 'publishing'")?;
+    close_all(conn, &engagements, &own_posts)?;
+    settle_known(conn)?;
+    Ok(engagements.len() + own_posts.len() + crate::auto_dm::drafts::recover_interrupted(conn)?)
+}
+
+pub fn settle_known(conn: &Connection) -> AppResult<()> {
     let engagements = ids(
         conn,
-        "SELECT id, profile_id FROM reply_drafts WHERE status IN ('queued_for_publish', 'publishing')
-         OR (status = 'failed' AND id IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x'))",
+        "SELECT id, profile_id FROM reply_drafts WHERE status = 'failed' AND id IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x')",
     )?;
     let own_posts = ids(
         conn,
-        "SELECT id, profile_id FROM ogc_drafts WHERE status = 'publishing'
-         OR (status IN ('draft', 'failed', 'unconfirmed') AND id IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x'))",
+        "SELECT id, profile_id FROM ogc_drafts WHERE status IN ('draft', 'failed', 'unconfirmed') AND id IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x')",
     )?;
-    for (draft_id, _) in &engagements {
+    close_all(conn, &engagements, &own_posts)
+}
+
+fn close_all(conn: &Connection, engagements: &[(String, String)], own_posts: &[(String, String)]) -> AppResult<()> {
+    for (draft_id, _) in engagements {
         close_engagement(conn, draft_id, Some(CLOSED_BEFORE_POST))?;
     }
-    for (draft_id, profile_id) in &own_posts {
+    for (draft_id, profile_id) in own_posts {
         close_own_post(conn, profile_id, draft_id, Some(CLOSED_BEFORE_POST))?;
     }
-    Ok(engagements.len() + own_posts.len() + crate::auto_dm::drafts::recover_interrupted(conn)?)
+    Ok(())
 }
 
 fn ids(conn: &Connection, sql: &str) -> AppResult<Vec<(String, String)>> {

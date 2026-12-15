@@ -11,7 +11,7 @@ fn page(cards: Vec<Card>) -> Snapshot {
 }
 
 fn view(cards: Vec<Card>, text: &str) -> View {
-    page(cards).view(text, CLICK)
+    page(cards).view(text, CLICK, "111")
 }
 
 #[test]
@@ -31,12 +31,19 @@ fn another_post_with_the_same_start_is_not_taken_for_the_text() {
 }
 
 #[test]
-fn a_text_is_absent_only_when_older_posts_are_in_view() {
-    assert_eq!(view(vec![], "hello world"), View::Nothing, "an empty page proves nothing");
-    assert_eq!(view(vec![card("something new", CLICK + 60)], "hello world"), View::Nothing);
-    assert_eq!(view(vec![card("something new", CLICK + 60), card("something old", CLICK - 5_000)], "hello world"), View::OlderPostsReached);
-    let pinned = Card { labelled: true, ..card("pinned", CLICK - 5_000) };
-    assert_eq!(view(vec![pinned], "hello world"), View::Nothing, "a pinned post says nothing about the new posts");
+fn the_search_ends_only_after_many_older_posts_in_a_row() {
+    let old = |n: i64| card("something old", CLICK - 5_000 - n);
+    let ends = |cards: Vec<Card>| {
+        let mut timeline = Timeline::default();
+        timeline.observe(&page(cards), since(CLICK));
+        timeline.is_past_the_click()
+    };
+    assert!(!ends(vec![]), "an empty page proves nothing");
+    assert!(!ends(vec![old(1)]), "an old post can stand above a new answer");
+    assert!(!ends(vec![old(1), old(2), old(3), old(4), card("new", CLICK), old(5)]));
+    assert!(ends(vec![card("new", CLICK), old(1), old(2), old(3), old(4), old(5)]));
+    assert!(!ends((1..9).map(|n| Card { labelled: true, ..old(n) }).collect()), "pinned posts and reposts say nothing");
+    assert!(!ends((1..9).map(|n| Card { handle: "other".into(), ..old(n) }).collect()));
     let stranger = Card { handle: "other".into(), ..card("hello world", CLICK + 5) };
     assert_eq!(view(vec![stranger], "hello world"), View::Nothing);
 }

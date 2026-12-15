@@ -341,7 +341,7 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
         attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission).unwrap()
     };
     let seen = click(&ids[0]);
-    attempts::mark_on_x(&h.db.lock().unwrap(), &h.pid, &seen, &ids[0], Some("https://x.com/a/status/1")).unwrap();
+    attempts::mark_on_x(&h.db.lock().unwrap(), &seen, Some("https://x.com/a/status/1")).unwrap();
     click(&ids[2]);
     assert!(record(&env, "ref-a", &ids[0], &Ok(PostResult::Posted { url: None })).ok);
     assert!(!record(&env, "ref-b", &ids[1], &Err(NotPosted::because("x"))).ok);

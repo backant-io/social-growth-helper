@@ -23,7 +23,25 @@ JOIN observed_posts o ON o.id = d.observed_post_id
 LEFT JOIN draft_steps s ON s.draft_id = d.id AND s.action = d.draft_kind
 WHERE d.draft_kind IN ('reply', 'quote')
   AND d.edited_text <> ''
+  AND d.status IN ('queued_for_publish', 'publishing', 'failed')
   AND (d.status = 'publishing'
+       OR s.status = 'uncertain'
+       OR EXISTS (
+           SELECT 1 FROM publish_audit_log l
+           WHERE l.target_draft_id = d.id AND l.success = 0
+             AND (l.error_message LIKE 'Not confirmed yet%'
+                  OR l.error_message LIKE 'reply failed: stopped by the kill switch'
+                  OR l.error_message LIKE 'reply failed: browser not connected'
+                  OR l.error_message LIKE 'reply failed: timed out: %'
+                  OR l.error_message LIKE 'reply failed: cdp error %'
+                  OR l.error_message LIKE 'reply failed: io error: %'
+                  OR l.error_message LIKE 'reply failed: script error: %'
+                  OR l.error_message LIKE 'quote failed: stopped by the kill switch'
+                  OR l.error_message LIKE 'quote failed: browser not connected'
+                  OR l.error_message LIKE 'quote failed: timed out: %'
+                  OR l.error_message LIKE 'quote failed: cdp error %'
+                  OR l.error_message LIKE 'quote failed: io error: %'
+                  OR l.error_message LIKE 'quote failed: script error: %'))
        OR (d.status = 'failed'
            AND (d.error_message LIKE 'Not confirmed yet%'
                 OR s.status = 'uncertain'
@@ -42,6 +60,15 @@ SELECT lower(hex(randomblob(16))), d.profile_id, d.id, 'post', d.edited_text,
        COALESCE((SELECT MIN(l.created_at) FROM publish_audit_log l WHERE l.target_draft_id = d.id), d.user_approved_at, d.created_at)
 FROM ogc_drafts d
 WHERE d.status IN ('publishing', 'unconfirmed')
+   OR (d.status IN ('draft', 'failed') AND EXISTS (
+           SELECT 1 FROM publish_audit_log l
+           WHERE l.target_draft_id = d.id AND l.success = 0
+             AND (l.error_message LIKE 'Not confirmed yet%'
+                  OR l.error_message = 'browser not connected'
+                  OR l.error_message LIKE 'timed out: %'
+                  OR l.error_message LIKE 'cdp error %'
+                  OR l.error_message LIKE 'io error: %'
+                  OR l.error_message LIKE 'script error: %')))
    OR (d.status = 'failed'
        AND (d.error_message = 'browser not connected'
             OR d.error_message LIKE 'timed out: %'

@@ -252,11 +252,6 @@ impl Page<'_> {
 
     pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<PostResult, NotPosted> {
         let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
-        if kind == ActionKind::Reply {
-            if let Some(url) = eyes.earlier_reply_below(text).await? {
-                return ledger.adopt(url);
-            }
-        }
         let button = self.write_text(kind, text).await?;
         let pressed = ledger.press(self.d, button).await?;
         Ok(ledger.result(pressed, &eyes).await)

@@ -1,18 +1,21 @@
 use super::actions::Timing;
 use super::attempts::{Attempt, TextKind};
+use super::wording::{same_text, similar_text, words};
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::drafts::repo::post_url;
 use crate::selectors::{list, prelude, sel};
 use crate::util::now_epoch_secs;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const X_HOME: &str = "https://x.com/home";
 const CLOCK_TOLERANCE_SECS: i64 = 600;
 const SAME_TEXT_DAY_SECS: i64 = 86_400;
-const CUT_TEXT_MIN_CHARS: usize = 60;
+const OLDER_POSTS_NEEDED: usize = 5;
+const FAILED_READS_ALLOWED: u32 = 3;
 const SCROLL_STEP: f64 = 700.0;
 static NEVER: AtomicBool = AtomicBool::new(false);
 
@@ -54,7 +57,6 @@ pub enum Sighting {
 enum View {
     Found(String),
     Similar,
-    OlderPostsReached,
     Nothing,
 }
 
@@ -81,27 +83,29 @@ return {{ page: pageState(), path: location.pathname, me, cards, toast_text: toa
     )
 }
 
-fn looks_like_a_link(word: &str) -> bool {
-    let chars: Vec<char> = word.chars().collect();
-    word.contains("://") || chars.windows(3).any(|w| w[0].is_alphanumeric() && w[1] == '.' && w[2].is_alphanumeric())
+fn since(clicked_at: i64) -> i64 {
+    clicked_at - CLOCK_TOLERANCE_SECS
 }
 
-fn words(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .filter(|w| !looks_like_a_link(w))
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect()
+#[derive(Default)]
+struct Timeline {
+    seen: HashSet<String>,
+    older_in_a_row: usize,
 }
 
-fn same_text(wanted: &[String], shown: &[String]) -> bool {
-    let (wanted, shown) = (wanted.join(" "), shown.join(" "));
-    !wanted.is_empty() && (wanted == shown || (shown.chars().count() >= CUT_TEXT_MIN_CHARS && wanted.starts_with(&shown)))
-}
+impl Timeline {
+    fn observe(&mut self, page: &Snapshot, since: i64) {
+        for card in page.own_cards().filter(|c| !c.labelled) {
+            if !self.seen.insert(card.id.clone()) {
+                continue;
+            }
+            self.older_in_a_row = if card.at.is_some_and(|at| at < since) { self.older_in_a_row + 1 } else { 0 };
+        }
+    }
 
-fn similar_text(wanted: &[String], shown: &[String]) -> bool {
-    let hits = wanted.iter().filter(|w| shown.contains(w)).count();
-    hits > 0 && hits * 10 >= wanted.len() * 6
+    fn is_past_the_click(&self) -> bool {
+        self.older_in_a_row >= OLDER_POSTS_NEEDED
+    }
 }
 
 impl Snapshot {
@@ -113,14 +117,14 @@ impl Snapshot {
         post_url(self.me.as_deref().unwrap_or_default(), id)
     }
 
-    fn view(&self, text: &str, clicked_at: i64) -> View {
+    fn view(&self, text: &str, clicked_at: i64, answered_post: &str) -> View {
         let wanted = words(text);
         if wanted.is_empty() {
             return View::Similar;
         }
-        let since = clicked_at - CLOCK_TOLERANCE_SECS;
+        let since = since(clicked_at);
         let mut similar = false;
-        for card in self.own_cards() {
+        for card in self.own_cards().filter(|c| c.id != answered_post) {
             let shown = words(&card.text);
             let same = same_text(&wanted, &shown);
             if same && card.at.is_some_and(|at| at >= since) {
@@ -130,11 +134,9 @@ impl Snapshot {
             similar |= similar_text(&wanted, &shown) && card.at.is_none_or(|at| at >= since);
         }
         if similar {
-            return View::Similar;
-        }
-        match self.own_cards().filter(|c| !c.labelled).last().and_then(|c| c.at) {
-            Some(at) if at < since => View::OlderPostsReached,
-            _ => View::Nothing,
+            View::Similar
+        } else {
+            View::Nothing
         }
     }
 
@@ -142,7 +144,7 @@ impl Snapshot {
         if let Some(id) = self.toast_post_id.as_deref().filter(|id| *id != attempt.submission.target_post_id) {
             return Some(Sighting::Found { url: Some(self.url_of(id)) });
         }
-        if let View::Found(url) = self.view(&attempt.submission.text, attempt.clicked_at) {
+        if let View::Found(url) = self.view(&attempt.submission.text, attempt.clicked_at, &attempt.submission.target_post_id) {
             return Some(Sighting::Found { url: Some(url) });
         }
         let says_sent = self.toast_text.as_deref().is_some_and(|t| words(t).join(" ").contains("was sent"));
@@ -168,19 +170,18 @@ impl Lookout<'_> {
         serde_json::from_value(raw).map_err(|e| BrowserError::Evaluation(format!("unexpected page snapshot: {e}")))
     }
 
-    pub async fn earlier_reply_below(&self, text: &str) -> Result<Option<String>, BrowserError> {
-        let page = self.snapshot().await?;
-        let wanted = words(text);
-        let earlier = page.own_cards().find(|c| same_text(&wanted, &words(&c.text)));
-        Ok(earlier.map(|c| page.url_of(&c.id)))
-    }
-
     pub async fn result_of(&self, attempt: &Attempt) -> Sighting {
+        let mut failed_reads = 0;
         for _ in 0..self.t.polls.saturating_mul(2) {
-            if let Some(proof) = self.snapshot().await.ok().and_then(|page| page.proof_of(attempt)) {
-                return proof;
+            match self.snapshot().await {
+                Ok(page) => {
+                    if let Some(proof) = page.proof_of(attempt) {
+                        return proof;
+                    }
+                }
+                Err(_) => failed_reads += 1,
             }
-            if self.kill.is_engaged() {
+            if self.kill.is_engaged() || failed_reads >= FAILED_READS_ALLOWED {
                 return Sighting::Unclear;
             }
             self.nap(self.t.poll_ms).await;
@@ -203,7 +204,7 @@ impl Lookout<'_> {
         if s.kind == TextKind::Reply {
             self.open(&post_url(&s.target_handle, &s.target_post_id)).await?;
             for _ in 0..self.t.polls {
-                if let View::Found(url) = self.snapshot().await?.view(&s.text, attempt.clicked_at) {
+                if let View::Found(url) = self.snapshot().await?.view(&s.text, attempt.clicked_at, &s.target_post_id) {
                     return Ok(Sighting::Found { url: Some(url) });
                 }
                 if self.kill.is_engaged() {
@@ -219,7 +220,7 @@ impl Lookout<'_> {
     }
 
     async fn search_profile(&self, attempt: &Attempt, path: &str) -> Result<Sighting, BrowserError> {
-        let mut older_posts_seen = false;
+        let mut timeline = Timeline::default();
         for _ in 0..self.t.polls.saturating_mul(3) {
             if self.kill.is_engaged() {
                 return Ok(Sighting::Unclear);
@@ -229,17 +230,15 @@ impl Lookout<'_> {
                 return Ok(Sighting::Unclear);
             }
             if page.path.trim_end_matches('/').eq_ignore_ascii_case(path) {
-                match page.view(&attempt.submission.text, attempt.clicked_at) {
+                match page.view(&attempt.submission.text, attempt.clicked_at, &attempt.submission.target_post_id) {
                     View::Found(url) => return Ok(Sighting::Found { url: Some(url) }),
                     View::Similar => return Ok(Sighting::Unclear),
-                    View::OlderPostsReached if older_posts_seen => return Ok(self.absent_if_x_had_time(attempt)),
-                    View::OlderPostsReached => older_posts_seen = true,
-                    View::Nothing => {
-                        older_posts_seen = false;
-                        if !page.cards.is_empty() {
-                            self.d.wheel_scroll(640.0, 450.0, SCROLL_STEP).await?;
-                        }
-                    }
+                    View::Nothing if timeline.is_past_the_click() => return Ok(self.absent_if_x_had_time(attempt)),
+                    View::Nothing => {}
+                }
+                timeline.observe(&page, since(attempt.clicked_at));
+                if !page.cards.is_empty() {
+                    self.d.wheel_scroll(640.0, 450.0, SCROLL_STEP).await?;
                 }
             }
             self.nap(self.t.poll_ms).await;

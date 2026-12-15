@@ -156,7 +156,7 @@ fn a_crash_after_the_app_saw_the_post_shows_posted_after_the_start() {
     let own = own_post(&conn, &pid, "my own post");
     approve_top_level(&conn, &pid, &own, "my own post", 280, false).unwrap();
     let seen = attempts::record_click(&conn, &pid, &submission(&own, TextKind::Post, "my own post")).unwrap();
-    attempts::mark_on_x(&conn, &pid, &seen, &own, Some("https://x.com/me/status/7")).unwrap();
+    attempts::mark_on_x(&conn, &seen, Some("https://x.com/me/status/7")).unwrap();
     recover_interrupted(&conn).unwrap();
     assert_eq!(own_status(&conn, &pid, &own), "published");
 }
