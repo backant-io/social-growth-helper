@@ -8,7 +8,10 @@ export const state = (v) => {
     if (v.app === "closed") return "App closed in the middle";
     if (v.job === "none") return "Shows Checking, but nothing works on it";
     if (v.job === "waiting") return "Waits for Chrome";
+    if (v.job === "looking") return "Looks on X for the earlier text";
     if (v.job === "typing") return "Types the text in X";
+    if (v.job === "stored") return "Stored: about to press Post";
+    if (v.job === "seen") return "Saw the text on X";
     return "Pressed Post, looks for the result";
   }
   if (v.row === "didntPost") return v.copies ? "Shows Didn't post, but it is on X" : "Didn't post";
@@ -35,30 +38,32 @@ export const step = (action, from, to) => {
     case "OwnerPublishes":
       return from.row === "draft" ? "you press Publish" : "you press Try again or Post again";
     case "OwnerReopens":
-      return "you see on X that it is not there, you press Post again [own post]";
+      return "you press Post again [own post]";
     case "ChromeDoesNotStart":
-      return "Chrome does not start";
+      return to.row === "didntPost" ? "Chrome does not start" : "Chrome does not start [earlier result unknown]";
     case "WorkerStarts":
-      return "Chrome is ready";
+      return to.job === "looking" ? "Chrome is ready [earlier result unknown]" : "Chrome is ready";
+    case "FindsEarlierText":
+      return "the app finds the text";
+    case "EarlierTextIsNotThere":
+      return "the text is not there";
+    case "CannotLook":
+      return "the app cannot look, it does not post";
     case "StopsBeforePost":
       return "the app stops before it presses Post";
-    case "FindsEarlierReply":
-      return "the app finds your earlier reply [reply]";
+    case "StoresTheClick":
+      return "the app stores that it will press Post";
     case "PressesPost":
-      return to.copies > 1 ? "the app presses Post again [quote or own post]" : "the app presses Post";
-    case "ChromeFailsDuringClick":
-      return to.copies > 1 ? "the app presses Post again [quote or own post]" : "Chrome fails during the click";
+      return to.copies > 1 ? "the app presses Post again" : "the app presses Post";
     case "SeesPost":
-      return "the app sees the result";
-    case "BoxClosesWithoutPost":
-      return "X closes the box but does not post [quote or own post]";
-    case "OwnerPausesAfterPost":
-      return "you press Pause everything [reply or quote]";
-    case "SeesNoResult":
-      return "the app sees no result, or Chrome closes";
+      return "the app sees the post link, the post or the success message";
+    case "SeesNoProof":
+      return "no proof, an error, Pause everything, or Chrome closes";
+    case "StoresPosted":
+      return "the app stores the result";
     case "AppStops":
-      return busy(from) && from.job === "none" && from.copies < 2 ? null : "the app crashes or quits";
+      return "the app crashes or quits";
     case "AppStarts":
-      return from.kind === "post" ? "you start the app again [own post]" : "you start the app again [reply or quote]";
+      return "you start the app again";
   }
 };

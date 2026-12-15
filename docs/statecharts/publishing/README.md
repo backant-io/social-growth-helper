@@ -1,13 +1,14 @@
 # Publishing a reply, a quote or an own post
 From your click on Publish to the result that the app shows.
 
-Rules:
-- The same text never goes out twice (`NeverTwice`): **breaks** for a quote and an own post.
-- Nothing goes out without your click (`OnlyAfterYourClick`): holds. The time in the post queue is only a reminder.
-- Nothing stays in "Checking" for ever (`NeverStuckInPublishing`): **breaks** when Chrome does not start, and for an own post after a crash.
-- An unknown result shows as unknown (`DidntPostIsTrue`, `PostedIsTrue`): both **break**.
+Rules, all hold:
+- The same text never goes out twice (`NeverTwice`).
+- Nothing goes out without your click (`OnlyAfterYourClick`). The time in the post queue is only a reminder.
+- Nothing stays in "Checking" for ever (`NeverStuckInPublishing`).
+- An unknown result shows as unknown (`DidntPostIsTrue`, `PostedIsTrue`).
 
-Assumed: X can close the text box without a post; a reply that is on X is visible when the app looks for it; you look on X before you press Post again for an own post.
-Left out: likes and other toggles, a text edit between two tries, threads, speed limits, discard, more than two clicks. Hidden: a crash while the app already hangs.
-Code at cf7bba9: `src-tauri/src/publish/` (gate, queue, executor, actions, repo, commands), `src-tauri/src/creator/` (queue, drafts, commands), the start in `src-tauri/src/lib.rs`.
+How: the app stores "about to press Post" first. From then on only proof changes "Not confirmed yet". A new try looks on X first.
+Assumed: the look on the profile is right, 60 seconds or more after the click.
+Left out: likes and other toggles, a text edit between two tries, threads, speed limits, discard, more than two clicks.
+Code: `src-tauri/src/publish/` (gate, queue, executor, actions, compose, posting, attempts, evidence, outcome), `src-tauri/src/creator/`, the start in `src-tauri/src/lib.rs`.
 Make it again: `<code-foundations>/plugin/skills/statechart/make-chart docs/statecharts/publishing`
