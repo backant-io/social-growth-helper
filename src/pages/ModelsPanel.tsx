@@ -131,18 +131,20 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
   const find = (t: ProviderType) => providers.find((p) => p.provider_type === t);
   const connected = connectedProviders(providers);
 
+  const assignDefaults = async (provider: string) => {
+    setOpen(null);
+    const r = await autoAssignDefaults(provider);
+    if (r.assigned > 0) setNote(`Ready. ${r.label ?? "A default model"} is now used for ${r.assigned} task${r.assigned === 1 ? "" : "s"}. Change it below any time.`);
+    else setNote("Connected. Models refreshed from the provider.");
+  };
+
   const run = async (tag: string, fn: () => Promise<void>, assignForProvider?: string) => {
     setBusy(tag);
     setError(null);
     setNote(null);
     try {
       await fn();
-      if (assignForProvider) {
-        setOpen(null);
-        const r = await autoAssignDefaults(assignForProvider);
-        if (r.assigned > 0) setNote(`Ready. ${r.label ?? "A default model"} is now used for ${r.assigned} task${r.assigned === 1 ? "" : "s"}. Change it below any time.`);
-        else setNote("Connected. Models refreshed from the provider.");
-      }
+      if (assignForProvider) await assignDefaults(assignForProvider);
       await onChanged();
     } catch (e) {
       setError(parseLlmError(e).message);
@@ -221,15 +223,12 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
                   className={btnPrimary}
                   disabled={offline || busy !== null}
                   onClick={() =>
-                    run(
-                      "xai-poll",
-                      async () => {
-                        const { outcome } = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
-                        setSignIn(outcome);
-                        if (outcome.state !== "pending") setChallenge(null);
-                      },
-                      "xai_oauth",
-                    )
+                    run("xai-poll", async () => {
+                      const { outcome } = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
+                      setSignIn(outcome);
+                      if (outcome.state !== "pending") setChallenge(null);
+                      if (outcome.state === "authorized") await assignDefaults("xai_oauth");
+                    })
                   }
                 >
                   I approved it
