@@ -6,8 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { GateError, matcher, parseConfig, parseJson } from "./config.mjs";
 import { formatHelp, USAGE } from "./help.mjs";
-import { baseId, proveProjectRules, readRules, TOOL_MESSAGES, writeAstGrepConfig, writeRules } from "./rules.mjs";
+import { baseId, proveProjectRules, readRules, STRICT_RULES, TOOL_MESSAGES, writeAstGrepConfig, writeRules } from "./rules.mjs";
 import { findTool, runTool } from "./tools.mjs";
+import { compareTypeConfigs } from "./types.mjs";
 
 const GATE_DIR = import.meta.dirname;
 const MAX_BUFFER = 1 << 30;
@@ -16,6 +17,8 @@ const SHOWN_PER_RULE = 10;
 const FILES_PER_RUN = 1000;
 const FETCH_HINT = "Run git fetch origin, or set fetch-depth: 0 for actions/checkout in CI.";
 
+const TYPE_CONFIG = /(^|\/)tsconfig[^/]*\.json$/;
+const HIDDEN = /(^|\/)\.[^/]+\//;
 const SCRIPT = /\.[cm]?[jt]sx?$/;
 const LINTED = /\.([cm]?[jt]sx?|rs|pyi?|swift)$/;
 const SIZED = /\.([cm]?[jt]sx?|rs|pyi?|swift|css|scss|vue|svelte|sh)$/;
@@ -164,6 +167,40 @@ function linkNodeModules(root, dir, files) {
   }
 }
 
+function findMissingModules(root, dir, files) {
+  const hasModules = (folder) =>
+    fs.existsSync(path.join(root, folder, "node_modules")) || (folder !== "." && hasModules(path.dirname(folder)));
+  return files.filter((file) => {
+    if (path.basename(file) !== "package.json" || !isRegularFile(dir, file)) return false;
+    const { dependencies, devDependencies } = parseJson(fs.readFileSync(path.join(dir, file), "utf8"), file);
+    return Object.keys({ ...dependencies, ...devDependencies }).length > 0 && !hasModules(path.dirname(file));
+  });
+}
+
+function listNames(files) {
+  return files.slice(0, 3).join(", ") + (files.length > 3 ? ` and ${files.length - 3} more` : "");
+}
+
+function readAddedLines(root, { env }, oldBlob, newBlob) {
+  const diff = git(["diff", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", oldBlob, newBlob], { cwd: root, env });
+  const hunks = [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)];
+  const [oldId, newId] = git(["rev-parse", oldBlob, newBlob], { cwd: root, env }).split("\n");
+  if (!hunks.length && oldId !== newId) return [[1, Infinity]];
+  return hunks.map(([, start, count = "1"]) => [Number(start), Number(start) + Number(count)]);
+}
+
+function makeAddedLineCheck({ root, base, working, changes, wasChecked }) {
+  const oldNames = new Map(changes.filter((change) => change.new).map((change) => [change.new, change.old]));
+  const addedIn = new Map();
+  return ({ rule, file, line, endLine = line }) => {
+    if (!oldNames.has(file)) return false;
+    const old = oldNames.get(file);
+    if (!old || !wasChecked(rule, old, file)) return true;
+    if (!addedIn.has(file)) addedIn.set(file, readAddedLines(root, working, `${base}:${old}`, `${working.tree}:${file}`));
+    return addedIn.get(file).some(([start, end]) => endLine >= start && line < end);
+  };
+}
+
 async function scanWithAstGrep({ tool, ruleDir, dir, files }) {
   const config = writeAstGrepConfig(dir, { ruleDirs: [ruleDir], languageGlobs: { tsx: ["*.js", "*.jsx", "*.mjs", "*.cjs"] } });
   const present = files.filter((file) => isRegularFile(dir, file));
@@ -176,6 +213,7 @@ async function scanWithAstGrep({ tool, ruleDir, dir, files }) {
         rule: baseId(match.ruleId),
         file: match.file,
         line: match.range.start.line + 1,
+        endLine: match.range.end.line + (match.range.end.column > 0 ? 1 : 0),
         text: match.lines.split("\n")[0].trim(),
         message: match.message,
         match: match.text,
@@ -217,7 +255,7 @@ async function scanWithOxlint(tool, dir) {
 
 function oxlintCacheFile(root, tool, base, files) {
   const hash = createHash("sha256").update(base).update(root).update(String(fs.statSync(tool).mtimeMs));
-  for (const name of ["gate.mjs", "oxlint.json", "messages.json"]) hash.update(fs.readFileSync(path.join(GATE_DIR, name)));
+  for (const name of ["gate.mjs", "types.mjs", "oxlint.json", "messages.json"]) hash.update(fs.readFileSync(path.join(GATE_DIR, name)));
   for (const manifest of files.filter((file) => path.basename(file) === "package.json")) {
     const modules = path.join(root, path.dirname(manifest), "node_modules");
     hash.update(`${manifest}:${fs.statSync(modules, { throwIfNoEntry: false })?.mtimeMs}`);
@@ -251,17 +289,6 @@ async function scanBaseWithOxlint(cacheFile, scan) {
   return violations;
 }
 
-function compareTypeConfigs(before, after, isIgnored) {
-  const broken = after.find(({ rule, file }) => rule === "tsconfig-error" && !isIgnored(file));
-  if (broken) {
-    throw new GateError(`oxlint cannot read ${broken.file}, so the type rules did not run. Install the dependencies or correct the file. ${broken.message}`);
-  }
-  if (!before.some(({ rule }) => rule === "tsconfig-error")) return { before, after };
-  const typeRules = ["no-floating-promises", "switch-exhaustiveness-check", "tsconfig-error"];
-  const keep = ({ rule }) => !typeRules.includes(rule);
-  return { before: before.filter(keep), after: after.filter(keep) };
-}
-
 async function scanBothSides({ root, scratch, config, rules, base, working, changes }) {
   const isIgnored = matcher(config.ignore);
   const isLinted = (file) => file && LINTED.test(file) && !MACHINE_MADE.test(file) && !file.startsWith(".gate/") && !isIgnored(file);
@@ -269,21 +296,28 @@ async function scanBothSides({ root, scratch, config, rules, base, working, chan
     { name: "old", treeish: base, changed: changes.map((change) => change.old).filter(isLinted) },
     { name: "new", treeish: working.tree, changed: changes.map((change) => change.new).filter(isLinted) },
   ];
-  if (sides.every(({ changed }) => !changed.length)) return { before: [], after: [] };
-  const hasScripts = sides.some(({ changed }) => changed.some((file) => SCRIPT.test(file)));
+  const notes = [];
+  const touched = changes.flatMap((change) => [change.old, change.new]).filter((file) => file && !file.startsWith(".gate/"));
+  const excluded = [...new Set(touched.filter((file) => LINTED.test(file) && !isLinted(file)))];
+  if (excluded.length) notes.push(`No rule scanned these changed files, because they are ignored or generated: ${listNames(excluded)}.`);
+  const hasScripts = touched.some((file) => (SCRIPT.test(file) && isLinted(file)) || (TYPE_CONFIG.test(file) && !isIgnored(file)));
+  if (!hasScripts) notes.push("The oxlint rules did not run, because no TypeScript, JavaScript or tsconfig file to check changed.");
+  if (!hasScripts && sides.every(({ changed }) => !changed.length)) return { before: [], after: [], onAddedLines: [], notes };
   const astGrep = findTool(root, config, "ast-grep");
   const oxlint = hasScripts && findTool(root, config, "oxlint");
   const ruleDir = writeRules(scratch, rules, config.boundaries.length > 0);
 
   const scanSide = async ({ name, treeish, changed }) => {
     const project = hasScripts
-      ? listFiles(root, treeish, working.env).filter((file) => !/(^|\/)\.[^/]+\//.test(file) && (SCRIPT.test(file) || /(?<!-lock)\.json$/.test(file)))
+      ? listFiles(root, treeish, working.env).filter((file) => !HIDDEN.test(file) && (SCRIPT.test(file) || /(?<!-lock)\.json$/.test(file)))
       : [];
     const files = [...new Set([...changed, ...project])];
     const dir = extractFiles({ root, scratch, name, treeish, env: working.env, files });
     const scanProject = async () => {
       if (!project.some((file) => SCRIPT.test(file))) return [];
       linkNodeModules(root, dir, project);
+      const missing = name === "new" ? findMissingModules(root, dir, project).filter((file) => !isIgnored(file)) : [];
+      if (missing.length) notes.push(`The type rules see less, because the dependencies are not installed: ${listNames(missing)}.`);
       return scanWithOxlint(oxlint, dir);
     };
     const cacheFile = hasScripts && oxlintCacheFile(root, oxlint, base, project);
@@ -291,15 +325,41 @@ async function scanBothSides({ root, scratch, config, rules, base, working, chan
       scanWithAstGrep({ tool: astGrep, ruleDir, dir, files: changed }),
       name === "old" && hasScripts ? scanBaseWithOxlint(cacheFile, scanProject) : scanProject(),
     ]);
-    return { own: own.flatMap((violation) => checkBoundary(violation, config.boundaries)), whole };
+    if (name === "new") {
+      const links = changed.filter((file) => !isRegularFile(dir, file));
+      if (links.length) notes.push(`No rule scanned these changed files, because they are links: ${listNames(links)}.`);
+      const hidden = changed.filter((file) => SCRIPT.test(file) && HIDDEN.test(file));
+      if (hidden.length) notes.push(`The oxlint rules do not read hidden folders: ${listNames(hidden)}.`);
+    }
+    const scripts = project.filter((file) => SCRIPT.test(file));
+    return { own: own.flatMap((violation) => checkBoundary(violation, config.boundaries)), whole, scripts };
   };
-  const [old, current] = await Promise.all(sides.map(scanSide));
-  const whole = compareTypeConfigs(old.whole, current.whole, isIgnored);
+  const [old, now] = await Promise.all(sides.map(scanSide));
   const isCounted = ({ rule, file }) => {
     const setting = config.rules[rule];
     return setting !== "off" && !matcher(setting?.allow)(file) && !MACHINE_MADE.test(file) && !isIgnored(file);
   };
-  return { before: [...old.own, ...whole.before].filter(isCounted), after: [...current.own, ...whole.after].filter(isCounted) };
+  const isSameLanguage = (old, file) => (SCRIPT.test(old) && SCRIPT.test(file)) || path.extname(old) === path.extname(file);
+  const wasChecked = (rule, old, file) =>
+    isLinted(old) && isCounted({ rule, file: old }) && isSameLanguage(old, file) && (STRICT_RULES.has(rule) || !HIDDEN.test(old));
+  const isAddedLine = makeAddedLineCheck({ root, base, working, changes, wasChecked });
+  const isStrict = ({ rule }) => STRICT_RULES.has(rule);
+  const types = compareTypeConfigs({
+    old,
+    now,
+    isIgnored: (file) => isIgnored(file) || MACHINE_MADE.test(file),
+    oldNameOf: (file) => changes.find((change) => change.new === file)?.old ?? file,
+    isAddedLine,
+  });
+  return {
+    before: [...old.own, ...types.before].filter((violation) => isCounted(violation) && !isStrict(violation)),
+    after: [...now.own, ...types.after].filter((violation) => isCounted(violation) && !isStrict(violation)),
+    onAddedLines: [
+      ...now.own.filter((violation) => isStrict(violation) && isAddedLine(violation)),
+      ...types.onAddedLines,
+    ].filter(isCounted),
+    notes: [...notes, ...types.notes],
+  };
 }
 
 function findIncreases({ before, after }, changes) {
@@ -319,6 +379,13 @@ function findIncreases({ before, after }, changes) {
   });
 }
 
+function groupByRule(violations) {
+  return Object.entries(Object.groupBy(violations, ({ rule }) => rule)).map(([rule, group]) => ({
+    rule,
+    violations: group.map(({ file, line, text, message }) => ({ file, line, text, message })),
+  }));
+}
+
 function countLines(text) {
   return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
@@ -326,9 +393,10 @@ function countLines(text) {
 function findLargeFiles(changes, config, readOld, readNew) {
   const isExempt = matcher([...config.ignore, ...(config.rules["file-size"]?.allow ?? [])]);
   const violations = changes.flatMap(({ old, new: file }) => {
-    if (!file || !SIZED.test(file) || MACHINE_MADE.test(file) || file.startsWith(".gate/") || isExempt(file)) return [];
+    const isLimited = (name) => name && SIZED.test(name) && !MACHINE_MADE.test(name) && !name.startsWith(".gate/") && !isExempt(name);
+    if (!isLimited(file)) return [];
     const after = countLines(readNew(file));
-    const before = old ? countLines(readOld(old)) : 0;
+    const before = isLimited(old) ? countLines(readOld(old)) : 0;
     if (after <= config.maxLines || after <= before) return [];
     const message = `This file has ${after} lines (before: ${before}, limit: ${config.maxLines}). Move one responsibility into its own module first.`;
     return [{ file, line: config.maxLines + 1, text: "", message }];
@@ -336,8 +404,7 @@ function findLargeFiles(changes, config, readOld, readNew) {
   return violations.length ? [{ rule: "file-size", violations }] : [];
 }
 
-function findGateTampering(root, base, changes) {
-  if (gitOrNull(["cat-file", "-e", `${base}:.gate`], { cwd: root }) === null) return [];
+function findGateTampering(changes) {
   const touched = (change) => [change.old, change.new].filter(Boolean);
   const guarded = changes.filter(
     (change) =>
@@ -415,10 +482,16 @@ async function runGate({ root, config, rules, mode, baseRef }) {
     const changes = listChanges(root, base, working);
     const readFrom = (treeish) => (file) => git(["cat-file", "blob", `${treeish}:${file}`], { cwd: root, env: working.env });
     const contents = [readFrom(base), readFrom(working.tree)];
+    const proofs = await proveProjectRules(root, config, scratch);
+    const scan = await scanBothSides({ root, scratch, config, rules, base, working, changes });
+    const { notes } = scan;
+    const isIntroduction = gitOrNull(["cat-file", "-e", `${base}:.gate`], { cwd: root }) === null;
+    if (isIntroduction) notes.push("The rule gate-protection did not run, because the base has no .gate folder.");
     const findings = [
-      ...findGateTampering(root, base, changes),
-      ...(await proveProjectRules(root, config, scratch)),
-      ...findIncreases(await scanBothSides({ root, scratch, config, rules, base, working, changes }), changes),
+      ...(isIntroduction ? [] : findGateTampering(changes)),
+      ...proofs,
+      ...findIncreases(scan, changes),
+      ...groupByRule(scan.onAddedLines),
       ...findLargeFiles(changes, config, ...contents),
       ...findFixesWithoutTest(root, base, changes, ...contents),
     ].filter(({ rule }) => config.rules[rule] !== "off");
@@ -427,9 +500,10 @@ async function runGate({ root, config, rules, mode, baseRef }) {
     const steps = [];
     for (const step of mode === "full" ? [...config.fast, ...config.full] : config.fast) {
       if (!step.paths || touched.some(matcher(step.paths))) steps.push(await runStep(root, step));
+      else notes.push(`The step ${step.name} did not run, because no changed file matches its paths.`);
     }
     const ok = !findings.length && steps.every((step) => step.ok);
-    return { ok, mode, base, changedFiles: changes.length, lintMs, ms: Math.round(performance.now() - started), findings, steps };
+    return { ok, mode, base, changedFiles: changes.length, lintMs, ms: Math.round(performance.now() - started), findings, steps, notes };
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
@@ -454,7 +528,7 @@ function formatStep({ name, run, ok, exit, ms, tail }) {
 
 function formatReport(report) {
   const summary = `gate ${report.mode}: ${report.ok ? "green" : "RED"}. ${report.changedFiles} changed files since ${report.base.slice(0, 10)}, rules ${(report.lintMs / 1000).toFixed(1)} s, total ${(report.ms / 1000).toFixed(1)} s`;
-  return [...report.findings.map(formatFinding), ...report.steps.map(formatStep), summary].join("\n");
+  return [...report.findings.map(formatFinding), ...report.steps.map(formatStep), ...report.notes.map((note) => `NOTE ${note}`), summary].join("\n");
 }
 
 function parseArguments(rest) {
