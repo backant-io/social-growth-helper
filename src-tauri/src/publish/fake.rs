@@ -42,6 +42,7 @@ pub struct FakeState {
     pub toast: Option<String>,
     pub hide_profile: bool,
     pub reply_hidden: bool,
+    pub engage_on_look: Option<Arc<KillSwitch>>,
     pub engage_after_like: Option<Arc<KillSwitch>>,
     next_id: u64,
 }
@@ -269,6 +270,9 @@ impl BrowserDriver for FakeX {
         let me = self.clone();
         let s = me.0.lock().unwrap();
         let out = if js.contains("toast_link") {
+            if let Some(kill) = &s.engage_on_look {
+                kill.engage();
+            }
             s.snapshot()
         } else if js.contains("posts.push") {
             json!({ "state": s.page, "me": "me", "posts": [] })

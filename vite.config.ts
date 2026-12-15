@@ -11,7 +11,7 @@ export default defineConfig({
     watch: { ignored: ["**/src-tauri/target/**"] },
   },
   test: {
-    environment: "node",
+    environment: "jsdom",
     execArgv: ["--no-experimental-webstorage"],
   },
 });
