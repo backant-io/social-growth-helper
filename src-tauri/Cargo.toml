@@ -48,6 +48,7 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 keyring = { version = "3", default-features = false }
 
 [dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
 
 [profile.release]

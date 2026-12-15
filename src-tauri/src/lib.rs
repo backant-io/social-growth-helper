@@ -21,6 +21,8 @@ pub mod logging;
 mod menu;
 pub mod onboarding;
 pub mod phase3;
+#[cfg(test)]
+mod property_tests;
 pub mod publish;
 pub mod replyvoice;
 pub mod research;
