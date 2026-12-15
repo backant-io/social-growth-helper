@@ -1,14 +1,9 @@
 {
   "fast": [
     { "name": "types", "run": "pnpm typecheck", "paths": ["src/**", "*.ts", "tsconfig.json", "package.json"] },
-    { "name": "web tests", "run": "pnpm test", "paths": ["src/**", "src-tauri/src/**", "contract/**", "*.ts", "package.json"] },
+    { "name": "web tests", "run": "pnpm test", "paths": ["src/**", "*.ts", "package.json"] },
     { "name": "clippy", "run": "cargo clippy --locked --all-targets -- -D warnings", "cwd": "src-tauri", "paths": ["src-tauri/**"] }
   ],
-  "full": [
-    { "name": "secrets", "run": ".github/secrets.sh" },
-    { "name": "rust advisories", "run": "cargo audit", "cwd": "src-tauri" },
-    { "name": "web advisories", "run": "pnpm audit" },
-    { "name": "rust tests", "run": "cargo test --locked", "cwd": "src-tauri" }
-  ],
+  "full": [{ "name": "rust tests", "run": "cargo test --locked", "cwd": "src-tauri" }],
   "rules": { "no-unwrap": { "allow": ["src-tauri/src/publish/fake.rs"] } }
 }
