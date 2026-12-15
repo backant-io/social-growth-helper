@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { btnGhost, btnPrimary, input, muted } from "../../components/ui";
-import { growthApi, type WhatWorked } from "../../lib/growth";
+import type { WhatWorked } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import { researchApi, type Learned, type LearnedFrom, type MetaStat, type ResearchApi, type ResearchRun, type TemplateStat } from "../../lib/researchApi";
 import type { Generated } from "../../lib/types";
 import { WhatWorkedBody, whatWorkedHasContent, type WhatWorkedActions } from "./WhatWorkedView";

@@ -4,7 +4,8 @@ import { btn, btnGhost, EmptyBlock, field, LoadingBlock, muted } from "../../com
 import { XPostCard } from "../../components/XPostCard";
 import { listen } from "../../lib/api";
 import { xPostUrl } from "../../lib/creator";
-import { ago, growthApi, HOT_MINUTES, minutesSince, replyAsQueueItem, type FirstHourPost, type ReplyRow } from "../../lib/growth";
+import { ago, HOT_MINUTES, minutesSince, replyAsQueueItem, type FirstHourPost, type ReplyRow } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
 

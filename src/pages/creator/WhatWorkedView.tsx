@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { muted } from "../../components/ui";
 import { creatorApi } from "../../lib/creatorApi";
-import { ago, compactCount, growthApi, scoreLabel, type OwnPost, type WhatWorked } from "../../lib/growth";
+import { ago, compactCount, scoreLabel, type OwnPost, type WhatWorked } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import type { Generated } from "../../lib/types";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));

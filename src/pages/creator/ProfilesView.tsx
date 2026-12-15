@@ -3,7 +3,8 @@ import { btn, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
-import { ago, compactCount, growthApi, postingWindow, suggestionSignal, type Analysis, type ProfilesView as View, type Suggestion } from "../../lib/growth";
+import { ago, compactCount, postingWindow, suggestionSignal, type Analysis, type ProfilesView as View, type Suggestion } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import type { Generated } from "../../lib/types";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));

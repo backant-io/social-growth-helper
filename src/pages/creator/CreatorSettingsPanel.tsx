@@ -3,7 +3,8 @@ import { btn, field, muted, Notice, sectionTitle } from "../../components/ui";
 import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, type AutoDmSettings } from "../../lib/autoDm";
 import { autoDmApi } from "../../lib/autoDmApi";
 import { creatorApi } from "../../lib/creatorApi";
-import { DEFAULT_GROWTH_SETTINGS, growthApi, type GrowthSettings } from "../../lib/growth";
+import { DEFAULT_GROWTH_SETTINGS, type GrowthSettings } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import type { CreatorSettings, ViralThresholds } from "../../lib/types";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
