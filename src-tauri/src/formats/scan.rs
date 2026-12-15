@@ -24,7 +24,18 @@ pub const READ_POSTS_WITH_METRICS_JS: &str = r#"(() => {
       metrics: a.querySelector('[role="group"][aria-label]')?.getAttribute('aria-label') || '',
       time: a.querySelector('time')?.getAttribute('datetime') || null,
       name: (a.querySelector('[data-testid="User-Name"]')?.innerText || '').split('\n')[0],
-      avatar: (() => { const u = a.querySelector('[data-testid="Tweet-User-Avatar"] img')?.src || ''; return /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(u) ? u.replace(/_(normal|mini|bigger)\./, '_bigger.') : null; })(),
+      avatar: (() => {
+        const q = a.querySelector('[data-testid="Tweet-User-Avatar"] img') || a.querySelector('img[src*="profile_images"], img[srcset*="profile_images"]');
+        if (!q) return null;
+        let u = (q.currentSrc || q.src || '').trim();
+        if (!/^https:\/\/(?:pbs|abs)\.twimg\.com\//.test(u)) {
+          const ss = q.getAttribute('srcset') || '';
+          const m = ss.match(/https:\/\/(?:pbs|abs)\.twimg\.com\/[^\s,]+/);
+          if (m) u = m[0];
+        }
+        if (/^https:\/\/abs\.twimg\.com\//.test(u)) return u.split('?')[0];
+        return /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(u) ? u.replace(/_(normal|mini|bigger|x96|400x400)\./, '_bigger.') : null;
+      })(),
       media: (() => {
         const quote = a.querySelector('[data-testid="quoteTweet"]');
         const items = [];

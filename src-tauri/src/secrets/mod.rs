@@ -19,8 +19,43 @@ const PROBE_KEY: &str = "__sgh_probe__";
 pub enum SecretError {
     #[error("no Secret Service is available: {0}. Secrets are not stored without one; follow the setup guide")]
     ServiceUnavailable(String),
+    /// Keychain item exists but this binary cannot read it (typical after an ad-hoc Mac rebuild).
+    /// Callers should ask the user to re-save the key in Settings instead of retry-spamming Keychain.
+    #[error("saved API key could not be read from the Keychain; re-save it in Settings → AI models")]
+    AccessDenied,
     #[error("keychain error: {0}")]
     Backend(String),
+}
+
+fn looks_like_access_denied(msg: &str) -> bool {
+    let l = msg.to_lowercase();
+    l.contains("passphrase")
+        || l.contains("user name")
+        || l.contains("secure storage")
+        || l.contains("errsecauthfailed")
+        || l.contains("-25293")
+        || l.contains("authorization denied")
+        || l.contains("user denied")
+}
+
+impl SecretError {
+    /// Calm, user-facing copy for LLM/provider callers (never dump raw Keychain OS text into the UI).
+    pub fn user_message(&self) -> String {
+        match self {
+            SecretError::AccessDenied => self.to_string(),
+            SecretError::ServiceUnavailable(_) => {
+                "the system keychain is unavailable; follow the setup guide in Settings".into()
+            }
+            SecretError::Backend(msg) if looks_like_access_denied(msg) => {
+                SecretError::AccessDenied.to_string()
+            }
+            other => other.to_string(),
+        }
+    }
+
+    pub fn is_access_denied(&self) -> bool {
+        matches!(self, SecretError::AccessDenied) || matches!(self, SecretError::Backend(m) if looks_like_access_denied(m))
+    }
 }
 
 pub trait SecretBackend: Send + Sync {
@@ -56,7 +91,22 @@ fn map_err(e: keyring::Error) -> SecretError {
         keyring::Error::PlatformFailure(inner) if cfg!(target_os = "linux") => {
             SecretError::ServiceUnavailable(inner.to_string())
         }
-        other => SecretError::Backend(other.to_string()),
+        keyring::Error::PlatformFailure(inner) => {
+            let msg = inner.to_string();
+            if looks_like_access_denied(&msg) {
+                SecretError::AccessDenied
+            } else {
+                SecretError::Backend(format!("Platform secure storage failure: {msg}"))
+            }
+        }
+        other => {
+            let msg = other.to_string();
+            if looks_like_access_denied(&msg) {
+                SecretError::AccessDenied
+            } else {
+                SecretError::Backend(msg)
+            }
+        }
     }
 }
 
@@ -227,12 +277,13 @@ pub fn session_bus_present() -> bool {
 
 /// Keychain wrapper that refuses to store anything unless the OS secret store is available, and caches
 /// secrets in-process after the first read or write so the OS keychain is not re-prompted repeatedly
-/// during a session.
+/// during a session. Access-denied failures are also cached so Scout auto-draft does not spam Keychain.
 pub struct SecretsService {
     backend: Box<dyn SecretBackend>,
     platform: Platform,
     has_session_bus: bool,
     cache: Mutex<HashMap<String, String>>,
+    denied: Mutex<HashMap<String, ()>>,
 }
 
 impl SecretsService {
@@ -242,11 +293,18 @@ impl SecretsService {
             platform: Platform::current(),
             has_session_bus: session_bus_present(),
             cache: Mutex::default(),
+            denied: Mutex::default(),
         }
     }
 
     pub fn with_backend(backend: Box<dyn SecretBackend>, platform: Platform, has_session_bus: bool) -> Self {
-        Self { backend, platform, has_session_bus, cache: Mutex::default() }
+        Self {
+            backend,
+            platform,
+            has_session_bus,
+            cache: Mutex::default(),
+            denied: Mutex::default(),
+        }
     }
 
     pub fn status(&self) -> SecretsStatus {
@@ -269,7 +327,9 @@ impl SecretsService {
     pub fn store(&self, key: &str, value: &str) -> Result<(), SecretError> {
         self.require_platform_ready()?;
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut denied = self.denied.lock().unwrap_or_else(|e| e.into_inner());
         self.backend.set(key, value)?;
+        denied.remove(key);
         guard.insert(key.to_string(), value.to_string());
         Ok(())
     }
@@ -282,18 +342,37 @@ impl SecretsService {
         if let Some(cached) = guard.get(key) {
             return Ok(Some(cached.clone()));
         }
-        let value = self.backend.get(key)?;
-        if let Some(ref secret) = value {
-            guard.insert(key.to_string(), secret.clone());
+        {
+            let denied = self.denied.lock().unwrap_or_else(|e| e.into_inner());
+            if denied.contains_key(key) {
+                return Err(SecretError::AccessDenied);
+            }
         }
-        Ok(value)
+        match self.backend.get(key) {
+            Ok(value) => {
+                if let Some(ref secret) = value {
+                    guard.insert(key.to_string(), secret.clone());
+                }
+                Ok(value)
+            }
+            Err(SecretError::AccessDenied) => {
+                self.denied
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.to_string(), ());
+                Err(SecretError::AccessDenied)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn remove(&self, key: &str) -> Result<(), SecretError> {
         self.require_platform_ready()?;
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut denied = self.denied.lock().unwrap_or_else(|e| e.into_inner());
         self.backend.delete(key)?;
         guard.remove(key);
+        denied.remove(key);
         Ok(())
     }
 }
@@ -524,6 +603,59 @@ mod tests {
         let st = svc.status();
         assert!(st.available && st.guide.is_none());
         svc.store("k", "v").unwrap();
+    }
+
+    #[test]
+    fn access_denied_is_cached_and_cleared_on_store() {
+        struct DenyOnce {
+            gets: AtomicUsize,
+        }
+        impl SecretBackend for DenyOnce {
+            fn set(&self, _k: &str, _v: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
+            fn get(&self, _k: &str) -> Result<Option<String>, SecretError> {
+                self.gets.fetch_add(1, Ordering::SeqCst);
+                Err(SecretError::AccessDenied)
+            }
+            fn delete(&self, _k: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
+        }
+        let backend = Arc::new(DenyOnce { gets: AtomicUsize::new(0) });
+        struct SharedDeny(Arc<DenyOnce>);
+        impl SecretBackend for SharedDeny {
+            fn set(&self, k: &str, v: &str) -> Result<(), SecretError> {
+                self.0.set(k, v)
+            }
+            fn get(&self, k: &str) -> Result<Option<String>, SecretError> {
+                self.0.get(k)
+            }
+            fn delete(&self, k: &str) -> Result<(), SecretError> {
+                self.0.delete(k)
+            }
+        }
+        let svc = SecretsService::with_backend(Box::new(SharedDeny(backend.clone())), Platform::Macos, true);
+        assert!(matches!(svc.load("provider:x").unwrap_err(), SecretError::AccessDenied));
+        assert!(matches!(svc.load("provider:x").unwrap_err(), SecretError::AccessDenied));
+        assert_eq!(backend.gets.load(Ordering::SeqCst), 1, "denied loads must not re-hit the OS keychain");
+        svc.store("provider:x", "sk-new").unwrap();
+        // After re-save, a later backend that still denies would hit once again; here set succeeded and
+        // cache holds the value so load does not call get.
+        assert_eq!(svc.load("provider:x").unwrap().as_deref(), Some("sk-new"));
+        assert_eq!(backend.gets.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn passphrase_style_messages_map_to_access_denied() {
+        assert!(looks_like_access_denied(
+            "Platform secure storage failure: The user name or passphrase you entered is not correct."
+        ));
+        assert_eq!(
+            SecretError::AccessDenied.user_message(),
+            "saved API key could not be read from the Keychain; re-save it in Settings → AI models"
+        );
+        assert!(!looks_like_access_denied("disk full"));
     }
 
     #[test]

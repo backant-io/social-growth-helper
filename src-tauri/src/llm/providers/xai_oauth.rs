@@ -268,7 +268,14 @@ impl XaiOAuthProvider {
         let raw = self
             .secrets
             .load(&self.keychain_ref)
-            .map_err(|e| LlmError::new(LlmErrorKind::InvalidConfig, e.to_string()))?
+            .map_err(|e| {
+                let kind = if e.is_access_denied() {
+                    LlmErrorKind::AuthExpired
+                } else {
+                    LlmErrorKind::InvalidConfig
+                };
+                LlmError::new(kind, e.user_message())
+            })?
             .ok_or_else(|| {
                 LlmError::new(
                     LlmErrorKind::AuthExpired,
@@ -287,7 +294,14 @@ impl XaiOAuthProvider {
                 .map_err(|e| LlmError::new(LlmErrorKind::Other, e.to_string()))?;
             self.secrets
                 .store(&self.keychain_ref, &serialized)
-                .map_err(|e| LlmError::new(LlmErrorKind::InvalidConfig, e.to_string()))?;
+                .map_err(|e| {
+                    let kind = if e.is_access_denied() {
+                        LlmErrorKind::AuthExpired
+                    } else {
+                        LlmErrorKind::InvalidConfig
+                    };
+                    LlmError::new(kind, e.user_message())
+                })?;
         }
         Ok(tokens)
     }
