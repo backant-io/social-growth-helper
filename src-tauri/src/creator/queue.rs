@@ -226,8 +226,6 @@ pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, de
     Ok(())
 }
 
-/// Open (not-yet-posted) items only. Published thread tombstones stay in SQLite for gap checks
-/// but are omitted from the UI list.
 pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<QueueItem>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLS} FROM ogc_post_queue q \
@@ -239,16 +237,7 @@ pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<QueueItem>> {
     for row in rows {
         let (id, draft_id, scheduled_for, position, created_at, thread_id, thread_index) = row?;
         let Some(draft) = drafts::get(conn, profile_id, &draft_id)? else { continue };
-        if matches!(draft.status.as_str(), "published" | "discarded" | "publishing" | "unconfirmed") {
-            if draft.status == "published" {
-                if let Some(tid) = thread_id.as_deref() {
-                    if thread_has_open_parts(conn, profile_id, tid)? {
-                        // Keep the SQLite row for ensure_thread_gap; do not show it in the UI.
-                        continue;
-                    }
-                }
-            }
-            let _ = conn.execute("DELETE FROM ogc_post_queue WHERE id = ?1", [&id]);
+        if !queueable(&draft.status) {
             continue;
         }
         out.push(QueueItem { id, draft_id, scheduled_for, position, created_at, thread_id, thread_index, draft });
@@ -268,13 +257,11 @@ pub fn remove(conn: &Connection, profile_id: &str, queue_id: &str) -> AppResult<
 }
 
 pub fn remove_for_draft(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
-    // Keep published thread parts while siblings are still open so the delay check can find them.
-    if let Some(item) = find_by_draft(conn, profile_id, draft_id)? {
-        if let Some(tid) = item.thread_id.as_deref() {
-            if thread_has_open_parts(conn, profile_id, tid)? {
-                return Ok(());
-            }
+    if let Some(tid) = find_by_draft(conn, profile_id, draft_id)?.and_then(|item| item.thread_id) {
+        if !thread_has_open_parts(conn, profile_id, &tid)? {
+            conn.execute("DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = ?2", params![profile_id, tid])?;
         }
+        return Ok(());
     }
     conn.execute(
         "DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2",

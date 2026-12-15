@@ -117,9 +117,9 @@ pub fn creator_pick_media_files() -> AppResult<Vec<String>> {
 #[tauri::command]
 pub fn creator_discard(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();
-    let _ = queue::remove_for_draft(&db, &state.profile_id, &id);
-    let _ = saves::remove_for_draft(&db, &state.profile_id, &id);
-    drafts::discard(&db, &state.profile_id, &id)
+    drafts::discard(&db, &state.profile_id, &id)?;
+    queue::remove_for_draft(&db, &state.profile_id, &id)?;
+    saves::remove_for_draft(&db, &state.profile_id, &id)
 }
 
 #[tauri::command]
