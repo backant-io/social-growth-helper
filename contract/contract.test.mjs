@@ -46,6 +46,12 @@ describe("web calls and Rust commands", () => {
     expect(checkSample({ rust: RUST, web: WEB })).toEqual([]);
   });
 
+  it("reads a command after a function that only one module can use", () => {
+    const helper = "pub(in crate::publish) fn approve(id: &str) -> bool { true }\n";
+    const rust = RUST.replace("#[tauri::command]", `${helper}#[tauri::command]`).replace("pub text:", "pub body:");
+    expect(checkSample({ rust, web: WEB })).toContain("save_guide(args).newGuide.body: Rust needs this field, TypeScript does not send it");
+  });
+
   it("finds the max_1 value that Rust did not accept", () => {
     const rust = RUST.replace('#[serde(rename = "max_1")] ', "");
     expect(checkSample({ rust, web: WEB })).toEqual([

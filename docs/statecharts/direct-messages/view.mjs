@@ -9,11 +9,11 @@ export const state = (v) => {
   }
   if (v.dialog === "fresh") return "The app asks: Send this DM?";
   if (v.dialog === "old") return "The question shows an old text";
-  return "Draft in the review list";
+  return v.row === "failed" ? "Didn't send, back in the review list" : "Draft in the review list";
 };
 
 export const group = (v) =>
-  v.row === "sending" ? "in progress" : v.row === "draft" ? "waits for you" : "finished";
+  v.row === "sending" ? "in progress" : v.row === "draft" || v.row === "failed" ? "waits for you" : "finished";
 
 export const colors = { "waits for you": "blue", "in progress": "yellow", finished: "teal" };
 

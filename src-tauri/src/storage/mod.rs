@@ -128,6 +128,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_queue",
         sql: include_str!("migrations/0023_thread_queue.sql"),
     },
+    Migration {
+        version: 24,
+        name: "publish_attempts",
+        sql: include_str!("migrations/0024_publish_attempts.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

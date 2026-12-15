@@ -6,70 +6,73 @@ stateDiagram-v2
     lg0: waits for you
     lg1: in progress
     lg2: finished
-    lg3: Breaks DidntPostIsTrue or NeverStuckInPublishing or NeverTwice or PostedIsTrue
-    lg4: Path to the DidntPostIsTrue or NeverStuckInPublishing or NeverTwice or PostedIsTrue bug
   }
   class lg0 blue
   class lg1 yellow
   class lg2 teal
-  class lg3 breaks
-  class lg4 bugPath
   s0: Draft (an own post can also wait in the post queue)
-  s1: Waits for Chrome
-  s2: App closed in the middle
-  s3: Shows Checking, but nothing works on it
-  s4: Types the text in X
-  s5: Didn't post
-  s6: Shows Didn't post, but it is on X
-  s7: Not confirmed yet
-  s8: Pressed Post, looks for the result
-  s9: Shows Posted, but it is not on X
-  s10: Posted
-  s11: On X two times
+  s1: Old row, not confirmed: the text can be different
+  s2: Discarded
+  s3: Posted, because you said it is there
+  s4: Posted
+  s5: Waits for Chrome
+  s6: Didn't post
+  s7: App closed in the middle
+  s8: Job is gone, the next look at the draft shows its result
+  s9: Types the text in X
+  s10: Stored: about to press Post
+  s11: Pressed Post, looks for proof
+  s12: Not confirmed yet: is it on X?
+  s13: Saw the text on X
+  s14: On X two times, because you said it was not there
   [*] --> s0
-  s0 --> s1: you press Publish
-  s1 --> s2: the app crashes or quits
-  s1 --> s3: Chrome does not start
-  s1 --> s4: Chrome is ready
-  s2 --> s3: you start the app again [own post]
-  s2 --> s7: you start the app again [reply or quote]
-  s4 --> s2: the app crashes or quits
-  s4 --> s5: Chrome fails during the click or the app stops before it presses Post
-  s4 --> s6: Chrome fails during the click or the app stops before it presses Post
-  s4 --> s8: the app presses Post
-  s5 --> s1: you press Try again or Post again
-  s6 --> s1: you press Try again or Post again
-  s7 --> s1: you press Try again or Post again
-  s8 --> s2: the app crashes or quits
-  s8 --> s9: X closes the box but does not post [quote or own post]
-  s8 --> s7: the app sees no result, or Chrome closes
-  s8 --> s10: the app sees the result
-  s8 --> s5: you press Pause everything [reply or quote]
-  s8 --> s6: you press Pause everything [reply or quote]
-  s7 --> s0: you see on X that it is not there, you press Post again [own post]
-  s4 --> s11: the app presses Post again [quote or own post]
-  s4 --> s10: the app finds your earlier reply [reply]
-  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  [*] --> s1
+  s0 --> s5: you press Publish
+  s1 --> s2: you discard it [old row]
+  s1 --> s3: you say: it is on X, but it is not
+  s1 --> s4: you say: it is on X
+  s5 --> s6: Chrome does not start
+  s5 --> s7: the app crashes or quits
+  s5 --> s8: the result cannot be stored, or the job stops
+  s5 --> s9: Chrome is ready
+  s6 --> s5: you press Try again
+  s7 --> s6: you start the app again
+  s8 --> s6: the app reads the draft again
+  s8 --> s7: the app crashes or quits
+  s9 --> s6: the app stops before it presses Post
+  s9 --> s7: the app crashes or quits
+  s9 --> s8: the result cannot be stored, or the job stops
+  s9 --> s10: the app stores that it will press Post
+  s10 --> s6: you press Pause everything, the app does not click
+  s10 --> s7: the app crashes or quits
+  s10 --> s8: the result cannot be stored, or the job stops
+  s10 --> s11: the app presses Post
+  s7 --> s12: you start the app again
+  s8 --> s12: the app reads the draft again
+  s11 --> s7: the app crashes or quits
+  s11 --> s8: the result cannot be stored, or the job stops
+  s11 --> s12: no proof, an error, Pause everything, or Chrome closes
+  s11 --> s13: the app sees the post link, the post or the success message
+  s12 --> s6: you say: it is not on X, post again
+  s12 --> s3: you say: it is on X, but it is not
+  s12 --> s4: you say: it is on X
+  s13 --> s4: the app stores the result
+  s13 --> s7: the app crashes or quits
+  s13 --> s8: the result cannot be stored, or the job stops
+  s7 --> s4: you start the app again
+  s8 --> s4: the app reads the draft again
+  s10 --> s14: the app presses Post
   class s0 blue
-  class s0 bugPath
-  class s1 yellow
-  class s1 bugPath
-  class s2 yellow
-  class s3 yellow
-  class s3 breaks
-  class s3 bugPath
-  class s4 yellow
-  class s4 bugPath
-  class s5 blue
+  class s1 blue
+  class s2 teal
+  class s3 teal
+  class s4 teal
+  class s5 yellow
   class s6 blue
-  class s6 breaks
-  class s6 bugPath
-  class s7 blue
+  class s7 yellow
   class s8 yellow
-  class s8 bugPath
-  class s9 teal
-  class s9 breaks
-  class s9 bugPath
-  class s10 teal
-  class s11 breaks
-  class s11 bugPath
+  class s9 yellow
+  class s10 yellow
+  class s11 yellow
+  class s12 blue
+  class s13 yellow

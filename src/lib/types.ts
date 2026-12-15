@@ -1,3 +1,6 @@
+import type { OgcDraft } from "./ogcDraft";
+export type { DraftStatus, OgcDraft, UnknownResult } from "./ogcDraft";
+
 export interface Preferences {
   niche_topics: string[];
   prefer_accounts: string[];
@@ -532,27 +535,6 @@ export interface CreatorSettings {
 export interface FormatMatch {
   format_id: string;
   score: number;
-}
-
-export type DraftStatus = "variant" | "draft" | "publishing" | "published" | "failed" | "unconfirmed" | "discarded";
-
-export interface OgcDraft {
-  id: string;
-  viral_format_id: string | null;
-  batch_id: string | null;
-  topic_seed: string;
-  initial_text: string;
-  edited_text: string;
-  edit_distance: number;
-  media_paths: string[];
-  model_used: string;
-  status: DraftStatus;
-  similarity: number | null;
-  published_url: string | null;
-  error_message: string | null;
-  user_approved_at: string | null;
-  published_at: string | null;
-  created_at: string;
 }
 
 export interface Generated {

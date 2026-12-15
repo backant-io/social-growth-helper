@@ -3,21 +3,46 @@
 
 use super::executor::JobResult;
 use super::gate::Approval;
+use super::outcome;
+use rusqlite::Connection;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
 pub struct Job {
     pub approval: Approval,
+    pub alive: Arc<Alive>,
     pub reply: Option<oneshot::Sender<JobResult>>,
 }
 
 #[async_trait::async_trait]
 pub trait JobRunner: Send + Sync {
     async fn run(&self, approval: &Approval) -> JobResult;
+    fn finished(&self, _approval: &Approval) {}
+}
+
+type Counts = Arc<Mutex<HashMap<String, usize>>>;
+
+pub struct Alive {
+    draft_id: String,
+    counts: Counts,
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = counts.get_mut(&self.draft_id) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&self.draft_id);
+            }
+        }
+    }
 }
 
 pub struct PublishQueue {
+    alive: Counts,
     tx: mpsc::UnboundedSender<Job>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<Job>>>,
     pending: AtomicUsize,
@@ -32,18 +57,36 @@ impl Default for PublishQueue {
 impl PublishQueue {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        Self { tx, rx: Mutex::new(Some(rx)), pending: AtomicUsize::new(0) }
+        Self { alive: Counts::default(), tx, rx: Mutex::new(Some(rx)), pending: AtomicUsize::new(0) }
     }
 
-    pub fn submit(&self, approval: Approval) {
+    pub fn keep_alive(&self, draft_id: &str) -> Arc<Alive> {
+        *self.alive.lock().unwrap().entry(draft_id.to_string()).or_default() += 1;
+        Arc::new(Alive { draft_id: draft_id.to_string(), counts: self.alive.clone() })
+    }
+
+    pub fn is_alive(&self, draft_id: &str) -> bool {
+        self.alive.lock().unwrap().contains_key(draft_id)
+    }
+
+    pub fn close_dead_jobs(&self, conn: &Connection) {
+        if let Err(e) = outcome::close_dead_jobs(conn, |id| self.is_alive(id)) {
+            log::error!("a stopped publish was not closed: {e}");
+        }
+    }
+
+    pub fn submit(&self, approval: Approval, alive: Arc<Alive>) -> Result<(), Box<Approval>> {
         self.pending.fetch_add(1, Ordering::SeqCst);
-        let _ = self.tx.send(Job { approval, reply: None });
+        self.tx.send(Job { approval, alive, reply: None }).map_err(|unsent| {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+            Box::new(unsent.0.approval)
+        })
     }
 
-    pub fn submit_and_wait(&self, approval: Approval) -> oneshot::Receiver<JobResult> {
+    pub fn submit_and_wait(&self, approval: Approval, alive: Arc<Alive>) -> oneshot::Receiver<JobResult> {
         let (reply, rx) = oneshot::channel();
         self.pending.fetch_add(1, Ordering::SeqCst);
-        let _ = self.tx.send(Job { approval, reply: Some(reply) });
+        let _ = self.tx.send(Job { approval, alive, reply: Some(reply) });
         rx
     }
 
@@ -60,6 +103,8 @@ impl PublishQueue {
         while let Some(job) = rx.recv().await {
             let result = runner.run(&job.approval).await;
             self.pending.fetch_sub(1, Ordering::SeqCst);
+            drop(job.alive);
+            runner.finished(&job.approval);
             if let Some(reply) = job.reply {
                 let _ = reply.send(result);
             }
@@ -73,7 +118,6 @@ mod tests {
     use crate::drafts::bundle::ActionKind;
     use crate::drafts::repo::testutil::*;
     use crate::publish::gate::approve_action;
-    use std::sync::Arc;
 
     struct Recorder(Mutex<Vec<String>>);
 
@@ -94,7 +138,7 @@ mod tests {
         let mut waits = vec![];
         for pid in ["1", "2", "3"] {
             let o = post(&conn, &profile, pid, "a", "t");
-            waits.push(q.submit_and_wait(approve_action(&conn, &o, ActionKind::Like, false, false).unwrap()));
+            waits.push(q.submit_and_wait(approve_action(&conn, &o, ActionKind::Like, false, false).unwrap(), q.keep_alive(pid)));
         }
         assert_eq!(q.pending(), 3);
         let rec = Recorder(Mutex::default());

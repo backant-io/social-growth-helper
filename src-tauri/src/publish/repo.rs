@@ -71,16 +71,6 @@ pub fn mark_published(conn: &Connection, draft_id: &str, post_id: Option<&str>, 
     Ok(())
 }
 
-/// Anything still queued or mid-publish when the app starts was interrupted. It is not re-run (approval
-/// was for that session); it becomes retryable so the user decides.
-pub fn recover_interrupted(conn: &Connection) -> AppResult<usize> {
-    Ok(conn.execute(
-        "UPDATE reply_drafts SET status = 'failed', error_message = 'Not confirmed yet'
-         WHERE status IN ('queued_for_publish', 'publishing')",
-        [],
-    )?)
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionState {
     pub like: bool,
@@ -146,17 +136,5 @@ mod tests {
         record_event(&conn, &profile, "1", "reply", "publish", true).unwrap();
         assert!(known_state(&conn, &profile, "1").unwrap().replied);
         assert!(!known_state(&conn, &profile, "2").unwrap().replied);
-    }
-
-    #[test]
-    fn interrupted_publishes_become_retryable_not_rerun() {
-        let (conn, profile) = db();
-        let o = crate::drafts::repo::testutil::post(&conn, &profile, "1", "a", "t");
-        let d = crate::drafts::repo::create(&conn, &profile, &o, None).unwrap();
-        crate::drafts::repo::set_status(&conn, &d, "publishing", None).unwrap();
-        assert_eq!(recover_interrupted(&conn).unwrap(), 1);
-        let v = crate::drafts::repo::get_view(&conn, &d).unwrap();
-        assert_eq!(v.status, "failed");
-        assert_eq!(v.error_message.as_deref(), Some("Not confirmed yet"));
     }
 }

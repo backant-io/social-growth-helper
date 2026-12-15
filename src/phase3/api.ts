@@ -1,7 +1,8 @@
 import { inTauri, listen } from "../lib/api";
-import { modeOfBundle, normalizeBundle } from "./logic";
+import { refreshNeedsAnswer } from "../lib/needsAnswer";
 import type {
   ActionName,
+  ComposeMode,
   ActivityEntry,
   ChecklistReport,
   CompletionStatus,
@@ -239,11 +240,10 @@ export const p3 = {
     const v = d.variants.find((x) => x.id === variantId)!;
     return put({ ...d, edited_text: v.text, tone_tag: v.tone });
   },
-  async draftSetActions(draftId: string, actions: ActionName[]): Promise<DraftView> {
-    if (inTauri()) return call("draft_set_actions", { draftId, actions });
-    const d = mem.drafts.get(draftId)!;
-    const bundle = normalizeBundle(actions);
-    return put({ ...d, actions: bundle, kind: modeOfBundle(bundle) });
+  async draftSetMode(draftId: string, mode: ComposeMode): Promise<DraftView> {
+    if (inTauri()) return call("draft_set_mode", { draftId, mode });
+    const d = await p3.draftGet(draftId);
+    return put({ ...d, kind: mode, actions: mode === "quote" ? ["quote"] : ["like", "reply"] });
   },
   async draftDiscard(draftId: string, reason: string | null): Promise<void> {
     if (inTauri()) return call("draft_discard", { draftId, reason });
@@ -263,8 +263,8 @@ export const p3 = {
     return put({ ...d, variants: [...d.variants, variant], edited_text: text });
   },
 
-  async publishDraft(draftId: string, confirmedText: string): Promise<void> {
-    if (inTauri()) return call("publish_draft", { draftId, confirmedText });
+  async publishDraft(draftId: string, confirmedText: string, confirmedMode: ComposeMode): Promise<void> {
+    if (inTauri()) return call<void>("publish_draft", { draftId, confirmedText, confirmedMode }).finally(refreshNeedsAnswer);
     const d = mem.drafts.get(draftId)!;
     const url = "https://x.com/i/status/9001";
     put({

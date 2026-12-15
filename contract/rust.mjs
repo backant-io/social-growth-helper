@@ -42,6 +42,11 @@ function splitList(tokens) {
   return parts.filter((part) => part.length);
 }
 
+function skipVisibility(tokens, at) {
+  if (tokens[at] !== "pub") return at;
+  return tokens[at + 1] === "(" ? findClose(tokens, at + 1) + 1 : at + 1;
+}
+
 function takeAttributes(tokens) {
   const attributes = [];
   let at = 0;
@@ -50,8 +55,7 @@ function takeAttributes(tokens) {
     attributes.push(tokens.slice(at + 2, end));
     at = end + 1;
   }
-  if (tokens[at] === "pub") at = tokens[at + 1] === "(" ? findClose(tokens, at + 1) + 1 : at + 1;
-  return { serde: readSerde(attributes), attributes, rest: tokens.slice(at) };
+  return { serde: readSerde(attributes), attributes, rest: tokens.slice(skipVisibility(tokens, at)) };
 }
 
 function readSerde(attributes) {
@@ -120,12 +124,13 @@ function parseFile(file, source) {
     if (tokens[i] === "#" && tokens[i + 1] !== "[") continue;
     const start = i;
     while (tokens[i] === "#") i = findClose(tokens, i + 1) + 1;
-    const { serde, attributes, rest } = takeAttributes(tokens.slice(start, i + 6));
+    const declaration = skipVisibility(tokens, i);
+    const { serde, attributes, rest } = takeAttributes(tokens.slice(start, declaration + 5));
     if (attributes.some((attribute) => attribute.join("") === "cfg(test)") && rest[0] === "mod" && rest[2] === "{") {
       i = findClose(tokens, tokens.indexOf("{", i));
       continue;
     }
-    if (tokens[i] === "pub") i += tokens[i + 1] === "(" ? 4 : 1;
+    i = declaration;
     if (tokens[i] === "async") i++;
     const [keyword, name] = tokens.slice(i, i + 2);
     if (keyword === "fn" && attributes.some((attribute) => attribute.join("").startsWith("tauri::command"))) {

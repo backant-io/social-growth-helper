@@ -31,6 +31,7 @@ uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 log = { version = "0.4", features = ["std"] }
 regex = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 rfd = "0.15"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tauri-plugin-updater = "2.12.0"
@@ -48,6 +49,7 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 keyring = { version = "3", default-features = false }
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
 

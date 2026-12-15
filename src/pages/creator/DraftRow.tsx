@@ -6,7 +6,9 @@ import { canEdit, canQueue, canSave, hasPlaceholders, mediaChipLabel, parsePaths
 import { pickComposeMediaFiles } from "../../lib/pickComposeMedia";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { creatorApi } from "../../lib/creatorApi";
+import { publishOwnPost } from "../../lib/publishOwnPost";
 import type { OgcDraft } from "../../lib/types";
+import { UnknownResultPanel } from "../../components/UnknownResultPanel";
 import { btn, btnPrimary, field, Modal, muted } from "../../components/ui";
 
 interface Props {
@@ -31,14 +33,14 @@ interface Props {
 const iconBtn = "rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50";
 
 /** The calm outcome line under a draft: a short fact, at most one action (design 5.7). */
-export function outcomeLine(d: Pick<OgcDraft, "status" | "error_message">): { text: string; detail?: string; action?: "again" | "retry" } | null {
+export function outcomeLine(d: Pick<OgcDraft, "status" | "error_message">): { text: string; reason?: string; action?: "retry" } | null {
   switch (d.status) {
     case "publishing":
       return { text: "Checking…" };
     case "unconfirmed":
-      return { text: "Not confirmed yet", detail: "Check your X profile to see if it went out.", action: "again" };
+      return { text: "Not confirmed yet" };
     case "failed":
-      return { text: "Didn't post", action: "retry" };
+      return { text: "Didn't post", action: "retry", ...(d.error_message ? { reason: d.error_message } : {}) };
     default:
       return null;
   }
@@ -185,8 +187,21 @@ export function DraftRow({
     if (!online || !confirming) return;
     const target = confirming;
     setConfirming(null);
-    const d = await run(() => api.publish(target.id, target.edited_text));
-    if (d) onChanged(d);
+    const result = await run(() => publishOwnPost(api, target));
+    if (!result) return;
+    onChanged(result.draft);
+    setError(result.error);
+  }
+
+  async function discard() {
+    if (await run(async () => (await api.discard(draft.id), true))) onRemoved(draft.id);
+  }
+
+  async function decided(answer: "on_x" | "not_on_x") {
+    const stored = await api.drafts();
+    stored.forEach(onChanged);
+    const after = stored.find((d) => d.id === draft.id);
+    if (after && answer === "not_on_x" && draft.status === "unconfirmed") setConfirming(after);
   }
 
   const warnings: string[] = [];
@@ -329,9 +344,7 @@ export function DraftRow({
               title="Discard draft"
               className={iconBtn}
               disabled={busy}
-              onClick={async () => {
-                if (await run(async () => (await api.discard(draft.id), true))) onRemoved(draft.id);
-              }}
+              onClick={() => void discard()}
             >
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" />
@@ -378,7 +391,7 @@ export function DraftRow({
 
       {draft.status === "published" && (
         <p className={`mt-2 text-sm ${muted}`}>
-          Posted
+          Posted{draft.error_message ? `. ${draft.error_message}` : ""}
           {draft.published_url && (
             <>
               {" · "}
@@ -397,32 +410,12 @@ export function DraftRow({
           )}
         </p>
       )}
-      {outcome && draft.status !== "failed" && (
-        <div className="mt-2 flex items-center justify-between gap-3 text-sm" aria-live="polite">
-          <span className={muted}>
-            {outcome.text}
-            {outcome.detail ? `. ${outcome.detail}` : ""}
-          </span>
-          {outcome.action === "again" && (
-            <button
-              type="button"
-              className={btn}
-              disabled={busy}
-              onClick={async () => {
-                const d = await run(() => api.reopen(draft.id));
-                if (d) onChanged(d);
-              }}
-            >
-              Post again
-            </button>
-          )}
-        </div>
-      )}
-      {draft.status === "failed" && (
-        <p className={`mt-2 text-sm ${muted}`} title={draft.error_message ?? undefined}>
-          Didn't post
+      {outcome && !(draft.status === "unconfirmed" && draft.unknown_result) && (
+        <p className={`mt-2 text-sm ${muted}`} aria-live="polite">
+          {outcome.reason ? `${outcome.text}: ${outcome.reason}` : outcome.text}
         </p>
       )}
+      {draft.unknown_result && <UnknownResultPanel result={draft.unknown_result} draftId={draft.id} onDecided={decided} onDiscard={discard} />}
       {error && <p className="mt-2 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
 
       {confirming && (
