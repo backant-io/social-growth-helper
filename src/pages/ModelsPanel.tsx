@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 import { parseLlmError } from "../lib/errors";
 import { modelLabel } from "../lib/modelCatalog";
 import { autoAssignDefaults, commonRoute, connectedProviders, recommendRoutes, recommendedModel, refreshLiveModels, routesForAll } from "../lib/modelDefaults";
-import type { ClaudeCliDetectionResponse, ProviderAccountView, ProviderHealth, ProviderType, TaskModelRoute, TaskType, XaiDeviceChallenge } from "../lib/types";
+import type { ClaudeCliDetection, DevicePollOutcome, ProviderAccountView, ProviderHealth, ProviderType, TaskModelRoute, TaskType, XaiDeviceChallenge } from "../lib/types";
 import { TASK_METAS } from "../lib/types";
 
 interface Props {
@@ -45,6 +45,25 @@ const STATUS: Record<ProviderHealth, string> = {
 function Dot({ status }: { status: ProviderHealth | "none" }) {
   const tone = status === "connected" ? "bg-emerald-600" : status === "none" ? "bg-zinc-300 dark:bg-zinc-700" : "bg-amber-500";
   return <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${tone}`} />;
+}
+
+export function ClaudeCliStatus({ detection }: { detection: ClaudeCliDetection }) {
+  return (
+    <p className={`text-xs ${muted}`}>
+      {detection.found ? `Found ${detection.binary_path} (${detection.version ?? "unknown version"})` : (detection.error ?? "claude not found. Install Claude Code and run claude login.")}
+    </p>
+  );
+}
+
+const XAI_SIGN_IN: Record<DevicePollOutcome["state"], string> = {
+  authorized: "Signed in.",
+  pending: "Still waiting for approval in your browser.",
+  expired: "Sign-in expired. Start again.",
+  denied: "Sign-in denied. Start again.",
+};
+
+export function XaiSignInStatus({ outcome }: { outcome: DevicePollOutcome }) {
+  return <p className={`text-xs ${muted}`}>{XAI_SIGN_IN[outcome.state]}</p>;
 }
 
 function KeyForm({ label, placeholder, stored, disabled, onSave }: { label: string; placeholder: string; stored: boolean; disabled: boolean; onSave: (key: string) => Promise<void> }) {
@@ -104,9 +123,9 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [cliPath, setCliPath] = useState("");
-  const [cliDetect, setCliDetect] = useState<ClaudeCliDetectionResponse | null>(null);
+  const [cliDetect, setCliDetect] = useState<ClaudeCliDetection | null>(null);
   const [challenge, setChallenge] = useState<XaiDeviceChallenge | null>(null);
-  const [oauthStatus, setOauthStatus] = useState<string | null>(null);
+  const [signIn, setSignIn] = useState<DevicePollOutcome | null>(null);
   const [showAll, setShowAll] = useState(false);
 
   const find = (t: ProviderType) => providers.find((p) => p.provider_type === t);
@@ -161,18 +180,14 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
             </p>
             <div className="flex flex-wrap gap-2">
               <input aria-label="Claude binary override" className={`${input} min-w-[14rem] flex-1`} placeholder="Optional: path to the claude binary" value={cliPath} onChange={(e) => setCliPath(e.target.value)} />
-              <button type="button" className={btn} disabled={busy !== null} onClick={() => run("detect-cli", async () => setCliDetect(await api.llmDetectClaudeCli(cliPath.trim() || null)))}>
+              <button type="button" className={btn} disabled={busy !== null} onClick={() => run("detect-cli", async () => setCliDetect((await api.llmDetectClaudeCli(cliPath.trim() || null)).detection))}>
                 Detect
               </button>
               <button type="button" className={btnPrimary} disabled={offline || busy !== null} onClick={() => run("connect-cli", async () => void (await api.llmConnectClaudeCli(null, cliPath.trim() || null)), "claude_cli")}>
                 Connect
               </button>
             </div>
-            {cliDetect && (
-              <p className={`text-xs ${muted}`}>
-                {cliDetect.detection.found ? `Found ${cliDetect.detection.binary_path} (${cliDetect.detection.version ?? "unknown version"})` : (cliDetect.detection.error ?? "claude not found. Install Claude Code and run claude login.")}
-              </p>
-            )}
+            {cliDetect && <ClaudeCliStatus detection={cliDetect} />}
           </>
         )}
         {def.type === "xai_oauth" && (
@@ -186,7 +201,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
                   run("xai-start", async () => {
                     const ch = await api.llmXaiOAuthStart();
                     setChallenge(ch);
-                    setOauthStatus(null);
+                    setSignIn(null);
                   })
                 }
               >
@@ -209,15 +224,9 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
                     run(
                       "xai-poll",
                       async () => {
-                        const res = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
-                        if (res.outcome.state === "authorized") {
-                          setChallenge(null);
-                          setOauthStatus("Signed in.");
-                        } else if (res.outcome.state === "pending") setOauthStatus("Still waiting for approval in your browser.");
-                        else {
-                          setChallenge(null);
-                          setOauthStatus(`Sign-in ${res.outcome.state}. Start again.`);
-                        }
+                        const { outcome } = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
+                        setSignIn(outcome);
+                        if (outcome.state !== "pending") setChallenge(null);
                       },
                       "xai_oauth",
                     )
@@ -227,7 +236,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
                 </button>
               </div>
             )}
-            {oauthStatus && <p className={`text-xs ${muted}`}>{oauthStatus}</p>}
+            {signIn && <XaiSignInStatus outcome={signIn} />}
           </>
         )}
         {def.type === "grok_web" && (
