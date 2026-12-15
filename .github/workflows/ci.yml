@@ -38,6 +38,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.2
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node .gate/gate.mjs full
@@ -69,11 +72,38 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.2
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node .gate/gate.mjs full
       - if: github.event_name == 'push'
         run: node .gate/gate.mjs full --base ${{ github.event.before }}
+
+  mutants:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Change each changed Rust line and see if a test fails
+        continue-on-error: true
+        run: .github/mutants.sh origin/${{ github.base_ref }}
 
   macos-package:
     runs-on: macos-15

@@ -395,47 +395,10 @@ fn record_activity(env: &ScoutEnv<'_>, kind: &str, title: &str, detail: Option<&
     crate::activity::record(&db, env.profile_id, kind, title, detail, ok, None);
 }
 
-pub(crate) fn is_transient_input_timeout(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    let timed_out = lower.contains("timed out") || lower.contains("timeout");
-    let input_like = ["input.", "runtime.evaluate", "scroll", "mouse", "wheel", "page.getframetree", "createisolatedworld"].iter().any(|k| lower.contains(k));
-    let focus_like = ["focus", "occlu", "not visible", "hidden", "backgrounded", "throttl", "compositor"].iter().any(|k| lower.contains(k));
-    (timed_out && input_like) || focus_like
-}
-
-pub(crate) fn is_reconnectable_disconnect(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    [
-        "browser not connected",
-        "the browser window is not open",
-        "websocket",
-        "disconnected",
-        "connection reset",
-        "broken pipe",
-        "connection closed",
-        "target closed",
-        "session closed",
-        "chrome exited",
-        "no page target",
-        "chrome's debugging endpoint",
-        "chrome did not appear",
-    ]
-    .iter()
-    .any(|k| lower.contains(k))
-}
-
-pub(crate) fn is_transient_page_load(err: &str) -> bool {
-    err.to_ascii_lowercase().contains("timed out: page load")
-}
-
-pub(crate) fn is_transient_navigation(err: &str) -> bool {
-    err.to_ascii_lowercase().contains("navigation failed")
-}
-
-pub(crate) fn is_transient_isolated_world(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("frame tree had no main frame") || lower.contains("no executioncontextid from createisolatedworld")
-}
+pub(crate) use super::transient::{
+    is_reconnectable_disconnect, is_transient_input_timeout, is_transient_isolated_world, is_transient_navigation,
+    is_transient_page_load,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Strikes {
@@ -504,9 +467,18 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
     if !env.sleep(Duration::from_millis(delay)).await {
         return true;
     }
-    let Some(running) = env.cancellable(env.browser.is_running()).await else {
+    let Some(mut running) = env.cancellable(env.browser.is_running()).await else {
         return true;
     };
+    if running && navigation && env.relaunch.is_some() && attempt >= 3 {
+        log::warn!("scout {session_id}: navigation still failing after {attempt} tries; reopening managed Chrome");
+        match env.cancellable(env.browser.close()).await {
+            None => return true,
+            Some(Err(e)) => log::warn!("scout {session_id}: close before reopen failed ({e})"),
+            Some(Ok(())) => {}
+        }
+        running = false;
+    }
     let mut relaunched = false;
     if !running {
         let Some(relaunch) = env.relaunch else { return true };
@@ -514,7 +486,12 @@ async fn soft_fail(env: &ScoutEnv<'_>, session_id: &str, strikes: &mut Strikes, 
             return true;
         };
         if let Err(why) = res {
-            if is_reconnectable_disconnect(&why) {
+            let ride = is_reconnectable_disconnect(&why)
+                || is_transient_navigation(&why)
+                || is_transient_page_load(&why)
+                || is_transient_isolated_world(&why)
+                || crate::scout::stale_cdp::is_transient_stale_cdp_session(&why);
+            if ride {
                 strikes.transient = strikes.transient.saturating_add(1);
                 log::warn!(
                     "scout {session_id}: relaunch failed while trying to {what} ({why}); will retry reopen (attempt {})",
@@ -2798,33 +2775,8 @@ mod tests {
         assert_eq!(strikes.hard, 1);
     }
 
-    #[test]
-    fn navigation_failed_wording_is_transient_navigation() {
-        for e in [
-            "navigation failed: net::ERR_ABORTED",
-            "navigation failed: net::ERR_FAILED",
-            "NAVIGATION FAILED: net::ERR_NAME_NOT_RESOLVED",
-        ] {
-            assert!(is_transient_navigation(e), "{e}");
-            assert!(!is_transient_input_timeout(e), "navigation failed is not a focus/input timeout: {e}");
-            assert!(!is_reconnectable_disconnect(e), "navigation failed is not a CDP disconnect: {e}");
-            assert!(!is_transient_page_load(e), "navigation failed is not a page-load timeout: {e}");
-        }
-        for e in [
-            "timed out: page load",
-            "timed out: CDP Input.dispatchMouseEvent",
-            "browser not connected",
-            "mock wheel failure",
-            "mock evaluation failure",
-        ] {
-            assert!(!is_transient_navigation(e), "{e}");
-        }
-    }
-
     #[tokio::test]
-    async fn repeated_navigation_failures_never_burn_the_hard_budget() {
-        // Page.navigate errorText flaps more times than MAX_SOFT_ERRORS while Chrome stays up. Those must not
-        // consume the hard budget — re-visit the feed and keep going.
+    async fn repeated_invalid_response_never_burns_the_hard_budget() {
         let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
         let b = browser(&mock).await;
         let f = fixture();
@@ -2833,19 +2785,11 @@ mod tests {
         let e = env(&f, &b, Arc::new(UnconfiguredProvider));
         let mut strikes = Strikes::default();
         let navs_before = navigations(&mock).len();
+        let msg = "navigation failed: net::ERR_INVALID_RESPONSE";
         for _ in 0..MAX_SOFT_ERRORS + 4 {
             assert!(
-                soft_fail(
-                    &e,
-                    &sid,
-                    &mut strikes,
-                    "open the next feed",
-                    "navigation failed: net::ERR_ABORTED",
-                    X_HOME_URL,
-                    false
-                )
-                .await,
-                "navigation failed must keep going"
+                soft_fail(&e, &sid, &mut strikes, "open the next feed", msg, X_HOME_URL, false).await,
+                "ERR_INVALID_RESPONSE must keep going"
             );
         }
         assert_eq!(strikes.hard, 0);
@@ -2858,6 +2802,55 @@ mod tests {
             "a hard error after a navigation-failed burst still gets its full retries"
         );
         assert_eq!(strikes.hard, 1);
+    }
+
+    #[tokio::test]
+    async fn relaunch_err_invalid_response_rides_out_instead_of_one_shot_stop() {
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let svc = Arc::new(browser(&mock).await);
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let reopen = Reopen {
+            svc: svc.clone(),
+            times: times.clone(),
+            fail: Some("navigation failed: net::ERR_INVALID_RESPONSE"),
+        };
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = ScoutEnv { relaunch: Some(&reopen), ..env(&f, &svc, Arc::new(UnconfiguredProvider)) };
+        let mut strikes = Strikes::default();
+        for _ in 0..MAX_SOFT_ERRORS + 4 {
+            mock.crash();
+            assert!(
+                soft_fail(&e, &sid, &mut strikes, "open the next feed", "browser not connected", X_HOME_URL, false).await,
+                "relaunch Err with ERR_INVALID_RESPONSE must ride out"
+            );
+        }
+        assert_eq!(strikes.hard, 0);
+        assert_eq!(times.load(Ordering::SeqCst), MAX_SOFT_ERRORS + 4);
+        assert!(!f.sink.0.lock().unwrap().iter().any(|(ev, _)| ev == "scout:error"));
+    }
+
+    #[tokio::test]
+    async fn repeated_invalid_response_reopens_managed_chrome() {
+        let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
+        let svc = Arc::new(browser(&mock).await);
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let reopen = Reopen { svc: svc.clone(), times: times.clone(), fail: None };
+        let f = fixture();
+        let p = params(100, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = ScoutEnv { relaunch: Some(&reopen), ..env(&f, &svc, Arc::new(UnconfiguredProvider)) };
+        let mut strikes = Strikes::default();
+        let msg = "navigation failed: net::ERR_INVALID_RESPONSE";
+        for _ in 0..5 {
+            assert!(soft_fail(&e, &sid, &mut strikes, "open the next feed", msg, X_HOME_URL, false).await);
+        }
+        assert_eq!(strikes.hard, 0);
+        assert!(
+            times.load(Ordering::SeqCst) >= 3,
+            "after the third navigation failure Scout must reopen managed Chrome"
+        );
     }
 
     #[test]

@@ -416,7 +416,7 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), BrowserError> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| BrowserError::Other(format!("Chrome zip entry: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| BrowserError::Other(format!("Chrome zip entry: {e}")))?.into_owned();
         if name.contains("..") {
             continue;
         }

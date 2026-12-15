@@ -226,10 +226,9 @@ impl ChromeCdpDriver {
                 session.send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session)).await?;
             }
         }
-        // Always navigate on attach/reuse so a stuck login (or blank) page is replaced with start_url.
         let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
         if let Some(err) = nav["errorText"].as_str() {
-            return Err(BrowserError::Other(format!("navigation failed: {err}")));
+            log::warn!("attach navigate to {} failed ({err}); keeping CDP session for Scout soft-fail retry", cfg.start_url);
         }
         Ok(Live {
             session,

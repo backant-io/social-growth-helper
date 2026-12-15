@@ -7,7 +7,7 @@ export interface PublishResultApi {
   isNotOnX(draftId: string): Promise<void>;
 }
 
-async function tell(command: string, args: Record<string, unknown>): Promise<void> {
+async function call(command: string, args: Record<string, unknown>): Promise<void> {
   if (!inTauri()) return;
   const { invoke } = await import("@tauri-apps/api/core");
   try {
@@ -20,8 +20,8 @@ async function tell(command: string, args: Record<string, unknown>): Promise<voi
 }
 
 export const publishResultApi: PublishResultApi = {
-  isOnX: (draftId, link) => tell("publish_is_on_x", { draftId, link: link.trim() || null }),
-  isNotOnX: (draftId) => tell("publish_is_not_on_x", { draftId }),
+  isOnX: (draftId, link) => call("publish_is_on_x", { draftId, link: link.trim() || null }),
+  isNotOnX: (draftId) => call("publish_is_not_on_x", { draftId }),
 };
 
 export function unknownResultWords(result: UnknownResult, draftId: string): { question: string; notOnX: string | null } {
