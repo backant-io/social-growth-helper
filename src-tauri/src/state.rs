@@ -76,7 +76,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(paths: AppPaths, db: Connection, profile_id: String) -> Self {
         let db = Arc::new(Mutex::new(db));
-        let secrets = Arc::new(SecretsService::system());
+        let secrets = Arc::new(SecretsService::system(&paths.data_dir));
         let browser = Arc::new(BrowserService::new(Box::new(ChromeCdpDriver::new())));
         let publish_browser = Arc::new(BrowserService::new(Box::new(ChromeCdpDriver::new())));
         let scout_browser = Arc::new(BrowserService::new(Box::new(ChromeCdpDriver::new())));

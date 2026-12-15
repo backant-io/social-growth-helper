@@ -1,7 +1,7 @@
 //! SHL-12: export your data to a zip and import it on another machine.
 //!
 //! The archive holds a sanitized copy of the SQLite database, a human-readable `style.json`, and a manifest.
-//! API keys never leave the OS keychain, the browser profile (X cookies and session) is never read, and the
+//! API keys never leave local secret storage, the browser profile (X cookies and session) is never read, and the
 //! rules acknowledgement is not carried over, so a new machine asks for it again.
 
 use super::patch::{active_rubric, active_style};
@@ -26,7 +26,7 @@ const MAX_SMALL_BYTES: u64 = 4 << 20;
 const MACHINE_TABLES: [&str; 2] = ["app_settings", "app_acknowledgements"];
 
 pub const EXCLUDED: [&str; 4] = [
-    "API keys and tokens (they stay in the OS keychain; accounts come back as 'needs key')",
+    "API keys and tokens (they stay in local app data; accounts come back as 'needs key')",
     "Browser profile, cookies and X login session",
     "Rules-of-engagement acknowledgement and tour state",
     "Machine settings such as the browser path",
@@ -364,7 +364,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
     let mut warnings = vec![];
     for r in old_refs {
         if let Err(e) = secrets.remove(&r) {
-            warnings.push(format!("could not remove a previous API key from the keychain: {e}"));
+            warnings.push(format!("could not remove a previous API key from local storage: {e}"));
             break;
         }
     }
@@ -507,7 +507,7 @@ mod tests {
         assert!(repo::latest_acknowledgement(&c2, "rules_of_engagement").unwrap().is_none(), "acknowledgement must be given again");
         let (n, ref_, status): (i64, Option<String>, String) = c2.query_row("SELECT count(*), keychain_ref, status FROM provider_accounts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!((n, ref_, status.as_str()), (1, None, "needs_key"));
-        assert!(sec.load("provider:old").unwrap().is_none(), "replaced accounts' keys are removed from the keychain");
+        assert!(sec.load("provider:old").unwrap().is_none(), "replaced accounts' keys are removed from secret storage");
         let fk: i64 = c2.query_row("SELECT count(*) FROM pragma_foreign_key_list('reply_drafts')", [], |r| r.get(0)).unwrap();
         assert!(fk > 0);
         let fk_on: i64 = c2.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();

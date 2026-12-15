@@ -94,9 +94,13 @@ pub async fn draft_generate(state: State<'_, AppState>, p3: State<'_, Phase3>, d
     let generated = generate(&*provider, &req).await.map_err(|e| {
         let msg = e.to_string();
         let calm = msg.to_lowercase();
-        if calm.contains("keychain") || calm.contains("secure storage") || calm.contains("passphrase") {
+        if calm.contains("keychain")
+            || calm.contains("secure storage")
+            || calm.contains("passphrase")
+            || calm.contains("could not be read")
+        {
             AppError::Other(
-                "Saved API key could not be read from the Keychain. Re-save it in Settings → AI models.".into(),
+                "Saved API key could not be read. Re-save it in Settings → AI models.".into(),
             )
         } else {
             AppError::Other(msg)

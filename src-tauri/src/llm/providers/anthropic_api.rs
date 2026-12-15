@@ -55,7 +55,7 @@ impl AnthropicApiProvider {
             .ok_or_else(|| {
                 LlmError::new(
                     LlmErrorKind::AuthExpired,
-                    "No Anthropic API key found in Keychain. Save your key in Settings.",
+                    "No Anthropic API key found. Save your key in Settings.",
                 )
             })
     }

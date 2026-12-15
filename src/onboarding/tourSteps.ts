@@ -66,7 +66,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "models",
     title: "You choose the model for each task",
-    body: "Seven tasks, each with its own model. Keys live in your OS keychain and are never written to disk in plain text.",
+    body: "Seven tasks, each with its own model. Keys are stored in local app data on this device.",
     phase: 2,
     target: "nav-settings",
     section: "settings",
@@ -104,7 +104,7 @@ export const SETUP_STEP_COPY: Record<"browser" | "providers" | "style", { title:
   },
   providers: {
     title: "Connect an AI",
-    intro: "Pick one. A sensible model is chosen for every task automatically, and API providers list their live models. Keys go to your OS keychain. You can do this later in Settings under AI models.",
+    intro: "Pick one. A sensible model is chosen for every task automatically, and API providers list their live models. Keys are stored in local app data. You can do this later in Settings under AI models.",
   },
   style: {
     title: "Write your style guide",

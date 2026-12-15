@@ -44,10 +44,10 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libsecret-1-0", "gnome-keyring | keepassxc | kwalletmanager"]
+        "depends": ["libwebkit2gtk-4.1-0"]
       },
       "rpm": {
-        "depends": ["webkit2gtk4.1", "libsecret", "gnome-keyring"]
+        "depends": ["webkit2gtk4.1"]
       },
       "appimage": {
         "bundleMediaFramework": false

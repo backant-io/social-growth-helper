@@ -1,6 +1,6 @@
 //! SuperGrok / X Premium RFC 8628 Device-Code OAuth + OpenAI-compatible inference (LLM-04, SPK-02).
 //!
-//! Tokens live exclusively in OS Keychain (`SecretsService`). SQLite stores only `keychain_ref`.
+//! Tokens live in local app data via `SecretsService`. SQLite stores only `keychain_ref`.
 
 use super::super::{
     classify_reqwest_error, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
@@ -279,7 +279,7 @@ impl XaiOAuthProvider {
             .ok_or_else(|| {
                 LlmError::new(
                     LlmErrorKind::AuthExpired,
-                    "No xAI OAuth token found in Keychain. Connect SuperGrok OAuth in Settings.",
+                    "No xAI OAuth token found. Connect SuperGrok OAuth in Settings.",
                 )
             })?;
         serde_json::from_str(&raw)

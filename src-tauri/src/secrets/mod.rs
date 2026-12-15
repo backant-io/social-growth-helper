@@ -1,29 +1,34 @@
-//! OS keychain access (SEC-01) and Linux Secret Service detection with a guided setup (SEC-11).
+//! Local app-data secret storage for API keys and OAuth tokens.
 //!
-//! macOS uses the login Keychain. Linux requires a running Secret Service (gnome-keyring, KeePassXC or
-//! KWallet's Secret Service). There is intentionally no encrypted-file fallback: when no service is
-//! available the app refuses to store secrets and shows the setup guide instead.
+//! Secrets live in `{data_dir}/secrets.json` (Application Support on macOS, XDG data on Linux).
+//! That path survives ad-hoc `.app` reinstalls and never triggers Keychain ACL / passphrase prompts.
+//!
+//! If a value still exists only in the legacy OS keychain / Secret Service, the first successful
+//! read copies it into app data and prefers the file thereafter. Keychain failures during that
+//! optional migrate are treated as "missing" so Scout / draft / scoring keep working when the
+//! file already has the key — or so the user can simply re-save in Settings.
 
 mod guide;
 
 pub use guide::{linux_setup_guide, SetupGuide};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const SERVICE_NAME: &str = "io.backant.social-growth-helper";
-const PROBE_KEY: &str = "__sgh_probe__";
+pub const SECRETS_FILE_NAME: &str = "secrets.json";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("no Secret Service is available: {0}. Secrets are not stored without one; follow the setup guide")]
+    #[error("secret storage is unavailable: {0}")]
     ServiceUnavailable(String),
-    /// Keychain item exists but this binary cannot read it (typical after an ad-hoc Mac rebuild).
-    /// Callers should ask the user to re-save the key in Settings instead of retry-spamming Keychain.
-    #[error("saved API key could not be read from the Keychain; re-save it in Settings → AI models")]
+    /// Legacy Keychain item exists but this binary cannot read it (typical after an ad-hoc Mac rebuild).
+    /// With app-data primary storage this is mainly a migrate soft-fail; callers should re-save in Settings.
+    #[error("saved API key could not be read; re-save it in Settings → AI models")]
     AccessDenied,
-    #[error("keychain error: {0}")]
+    #[error("secret storage error: {0}")]
     Backend(String),
 }
 
@@ -39,12 +44,12 @@ fn looks_like_access_denied(msg: &str) -> bool {
 }
 
 impl SecretError {
-    /// Calm, user-facing copy for LLM/provider callers (never dump raw Keychain OS text into the UI).
+    /// Calm, user-facing copy for LLM/provider callers (never dump raw OS text into the UI).
     pub fn user_message(&self) -> String {
         match self {
             SecretError::AccessDenied => self.to_string(),
             SecretError::ServiceUnavailable(_) => {
-                "the system keychain is unavailable; follow the setup guide in Settings".into()
+                "secret storage is unavailable; check Settings → Security".into()
             }
             SecretError::Backend(msg) if looks_like_access_denied(msg) => {
                 SecretError::AccessDenied.to_string()
@@ -54,7 +59,8 @@ impl SecretError {
     }
 
     pub fn is_access_denied(&self) -> bool {
-        matches!(self, SecretError::AccessDenied) || matches!(self, SecretError::Backend(m) if looks_like_access_denied(m))
+        matches!(self, SecretError::AccessDenied)
+            || matches!(self, SecretError::Backend(m) if looks_like_access_denied(m))
     }
 }
 
@@ -64,14 +70,172 @@ pub trait SecretBackend: Send + Sync {
     fn delete(&self, key: &str) -> Result<(), SecretError>;
 }
 
-/// Real OS keychain via the `keyring` crate.
+/// Durable JSON file under the app data directory.
+#[derive(Debug)]
+pub struct FileBackend {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct SecretsFile {
+    version: u32,
+    #[serde(default)]
+    secrets: HashMap<String, String>,
+}
+
+impl FileBackend {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn read_unlocked(&self) -> Result<SecretsFile, SecretError> {
+        if !self.path.exists() {
+            return Ok(SecretsFile {
+                version: 1,
+                secrets: HashMap::new(),
+            });
+        }
+        let raw = std::fs::read_to_string(&self.path).map_err(|e| {
+            SecretError::Backend(format!("could not read {}: {e}", self.path.display()))
+        })?;
+        if raw.trim().is_empty() {
+            return Ok(SecretsFile {
+                version: 1,
+                secrets: HashMap::new(),
+            });
+        }
+        serde_json::from_str(&raw).map_err(|e| {
+            SecretError::Backend(format!("could not parse {}: {e}", self.path.display()))
+        })
+    }
+
+    fn write_unlocked(&self, file: &SecretsFile) -> Result<(), SecretError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                SecretError::Backend(format!("could not create {}: {e}", parent.display()))
+            })?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let body = serde_json::to_string_pretty(file)
+            .map_err(|e| SecretError::Backend(format!("could not serialize secrets: {e}")))?;
+        std::fs::write(&tmp, body.as_bytes())
+            .map_err(|e| SecretError::Backend(format!("could not write {}: {e}", tmp.display())))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp, &self.path).map_err(|e| {
+            SecretError::Backend(format!(
+                "could not finalize {}: {e}",
+                self.path.display()
+            ))
+        })?;
+        Ok(())
+    }
+}
+
+impl SecretBackend for FileBackend {
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = self.read_unlocked()?;
+        file.version = 1;
+        file.secrets.insert(key.to_string(), value.to_string());
+        self.write_unlocked(&file)
+    }
+
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.read_unlocked()?.secrets.get(key).cloned())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = self.read_unlocked()?;
+        if file.secrets.remove(key).is_none() && !self.path.exists() {
+            return Ok(());
+        }
+        file.version = 1;
+        self.write_unlocked(&file)
+    }
+}
+
+/// App-data primary store with optional one-time migrate from a legacy OS secret backend.
+pub struct MigratingBackend {
+    primary: FileBackend,
+    legacy: Option<Box<dyn SecretBackend>>,
+}
+
+impl MigratingBackend {
+    pub fn new(primary: FileBackend, legacy: Option<Box<dyn SecretBackend>>) -> Self {
+        Self { primary, legacy }
+    }
+
+    pub fn primary_path(&self) -> &Path {
+        self.primary.path()
+    }
+}
+
+impl SecretBackend for MigratingBackend {
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        // Never write new secrets to Keychain — that reintroduces ACL / rebuild failures.
+        self.primary.set(key, value)
+    }
+
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        if let Some(v) = self.primary.get(key)? {
+            return Ok(Some(v));
+        }
+        let Some(legacy) = self.legacy.as_ref() else {
+            return Ok(None);
+        };
+        match legacy.get(key) {
+            Ok(Some(v)) => {
+                // Copy once into app data; prefer the file on every subsequent read.
+                if let Err(e) = self.primary.set(key, &v) {
+                    log::warn!("migrated secret could not be written to app data: {e}");
+                }
+                // Best-effort cleanup of the legacy item; ignore ACL / missing service errors.
+                let _ = legacy.delete(key);
+                Ok(Some(v))
+            }
+            Ok(None) => Ok(None),
+            // Missing Keychain / ACL / passphrase must not fail reads when app-data is empty —
+            // the user can re-save; Scout must not hard-fail.
+            Err(e) => {
+                log::debug!("legacy secret migrate skipped for {key}: {e}");
+                Ok(None)
+            }
+        }
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.primary.delete(key)?;
+        if let Some(legacy) = self.legacy.as_ref() {
+            let _ = legacy.delete(key);
+        }
+        Ok(())
+    }
+}
+
+/// Legacy OS keychain via the `keyring` crate (migrate-only; not used for new writes).
 pub struct KeyringBackend {
     service: String,
 }
 
 impl KeyringBackend {
     pub fn new() -> Self {
-        Self { service: SERVICE_NAME.to_string() }
+        Self {
+            service: SERVICE_NAME.to_string(),
+        }
     }
 
     fn entry(&self, key: &str) -> Result<keyring::Entry, SecretError> {
@@ -87,7 +251,9 @@ impl Default for KeyringBackend {
 
 fn map_err(e: keyring::Error) -> SecretError {
     match e {
-        keyring::Error::NoStorageAccess(inner) => SecretError::ServiceUnavailable(inner.to_string()),
+        keyring::Error::NoStorageAccess(inner) => {
+            SecretError::ServiceUnavailable(inner.to_string())
+        }
         keyring::Error::PlatformFailure(inner) if cfg!(target_os = "linux") => {
             SecretError::ServiceUnavailable(inner.to_string())
         }
@@ -113,9 +279,6 @@ fn map_err(e: keyring::Error) -> SecretError {
 impl SecretBackend for KeyringBackend {
     fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
         let entry = self.entry(key)?;
-        // With ad-hoc code signing on macOS, updating an existing login Keychain item in place
-        // preserves the older build's CDHash ACL and can re-prompt on access. Deleting first so
-        // `set_password` adds a fresh entry binds the ACL to the current binary.
         #[cfg(target_os = "macos")]
         {
             let _ = entry.delete_credential();
@@ -139,7 +302,7 @@ impl SecretBackend for KeyringBackend {
     }
 }
 
-/// In-memory backend for tests; can simulate a missing Secret Service.
+/// In-memory backend for tests; can simulate an unavailable store.
 #[derive(Default)]
 pub struct MemoryBackend {
     items: Mutex<HashMap<String, String>>,
@@ -152,7 +315,10 @@ impl MemoryBackend {
     }
 
     pub fn unavailable(reason: &str) -> Self {
-        Self { items: Mutex::default(), unavailable: Some(reason.to_string()) }
+        Self {
+            items: Mutex::default(),
+            unavailable: Some(reason.to_string()),
+        }
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -215,69 +381,44 @@ pub struct SecretsStatus {
     pub guide: Option<SetupGuide>,
 }
 
-/// Round-trips a throwaway item to prove the keychain / Secret Service really works.
-fn probe(backend: &dyn SecretBackend) -> Result<(), SecretError> {
-    backend.set(PROBE_KEY, "ok")?;
-    let read = backend.get(PROBE_KEY);
-    let _ = backend.delete(PROBE_KEY);
-    match read? {
-        Some(v) if v == "ok" => Ok(()),
-        _ => Err(SecretError::Backend("probe item could not be read back".into())),
-    }
-}
-
-/// Pure detector: platform and session-bus presence are passed in so Linux behaviour is testable on a Mac.
-///
-/// On macOS, the login Keychain is a built-in OS subsystem, so we report it ready without running a
-/// synthetic write/read/delete probe that would trigger macOS Keychain permission prompts during
-/// navigation or diagnostics. Linux keeps the live Secret Service probe so missing/locked daemons
-/// surface the setup guide with no encrypted-file fallback.
-pub fn detect_status(platform: Platform, backend: &dyn SecretBackend, has_session_bus: bool) -> SecretsStatus {
-    let backend_name = match platform {
-        Platform::Macos => "macOS Keychain",
-        Platform::Linux => "Secret Service (libsecret)",
-        Platform::Other => "unsupported platform",
-    }
-    .to_string();
-
-    let outcome: Result<(), String> = match platform {
-        Platform::Macos => Ok(()),
-        Platform::Other => Err("only macOS and Linux with a Secret Service are supported".into()),
-        Platform::Linux if !has_session_bus => {
-            Err("no D-Bus session bus found (DBUS_SESSION_BUS_ADDRESS is unset), so no Secret Service can be reached".into())
-        }
-        Platform::Linux => probe(backend).map_err(|e| e.to_string()),
-    };
-
-    match outcome {
-        Ok(()) => SecretsStatus { platform, available: true, backend: backend_name, issue: None, guide: None },
-        Err(issue) => SecretsStatus {
+/// App-data storage needs no OS secure-storage probe and never shows the Linux Secret Service guide.
+pub fn detect_status(platform: Platform, _backend: &dyn SecretBackend, _has_session_bus: bool) -> SecretsStatus {
+    match platform {
+        Platform::Macos | Platform::Linux => SecretsStatus {
+            platform,
+            available: true,
+            backend: "local app data".into(),
+            issue: None,
+            guide: None,
+        },
+        Platform::Other => SecretsStatus {
             platform,
             available: false,
-            backend: backend_name,
-            issue: Some(issue),
-            guide: (platform == Platform::Linux).then(linux_setup_guide),
+            backend: "unsupported platform".into(),
+            issue: Some("only macOS and Linux are supported".into()),
+            guide: None,
         },
     }
 }
 
 pub fn session_bus_present() -> bool {
-    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").map(|v| !v.is_empty()).unwrap_or(false) {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+    {
         return true;
     }
     #[cfg(unix)]
     {
-        // Same fallback libdbus uses: $XDG_RUNTIME_DIR/bus.
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-            return std::path::Path::new(&dir).join("bus").exists();
+            return Path::new(&dir).join("bus").exists();
         }
     }
     false
 }
 
-/// Keychain wrapper that refuses to store anything unless the OS secret store is available, and caches
-/// secrets in-process after the first read or write so the OS keychain is not re-prompted repeatedly
-/// during a session. Access-denied failures are also cached so Scout auto-draft does not spam Keychain.
+/// Caches secrets in-process after the first read or write. Primary storage is local app data;
+/// legacy Keychain is only consulted for one-time migrate.
 pub struct SecretsService {
     backend: Box<dyn SecretBackend>,
     platform: Platform,
@@ -287,9 +428,12 @@ pub struct SecretsService {
 }
 
 impl SecretsService {
-    pub fn system() -> Self {
+    /// Production constructor: file under `data_dir`, with optional Keychain migrate.
+    pub fn system(data_dir: &Path) -> Self {
+        let primary = FileBackend::new(data_dir.join(SECRETS_FILE_NAME));
+        let legacy: Option<Box<dyn SecretBackend>> = Some(Box::new(KeyringBackend::new()));
         Self {
-            backend: Box::new(KeyringBackend::new()),
+            backend: Box::new(MigratingBackend::new(primary, legacy)),
             platform: Platform::current(),
             has_session_bus: session_bus_present(),
             cache: Mutex::default(),
@@ -307,6 +451,20 @@ impl SecretsService {
         }
     }
 
+    /// Test/helper: file primary + an in-memory legacy store for migrate coverage.
+    pub fn with_file_and_legacy(
+        data_dir: &Path,
+        legacy: Box<dyn SecretBackend>,
+        platform: Platform,
+    ) -> Self {
+        let primary = FileBackend::new(data_dir.join(SECRETS_FILE_NAME));
+        Self::with_backend(
+            Box::new(MigratingBackend::new(primary, Some(legacy))),
+            platform,
+            true,
+        )
+    }
+
     pub fn status(&self) -> SecretsStatus {
         detect_status(self.platform, self.backend.as_ref(), self.has_session_bus)
     }
@@ -314,10 +472,7 @@ impl SecretsService {
     fn require_platform_ready(&self) -> Result<(), SecretError> {
         match self.platform {
             Platform::Other => Err(SecretError::ServiceUnavailable(
-                "only macOS and Linux with a Secret Service are supported".into(),
-            )),
-            Platform::Linux if !self.has_session_bus => Err(SecretError::ServiceUnavailable(
-                "no D-Bus session bus found (DBUS_SESSION_BUS_ADDRESS is unset), so no Secret Service can be reached".into(),
+                "only macOS and Linux are supported".into(),
             )),
             Platform::Macos | Platform::Linux => Ok(()),
         }
@@ -336,8 +491,6 @@ impl SecretsService {
 
     pub fn load(&self, key: &str) -> Result<Option<String>, SecretError> {
         self.require_platform_ready()?;
-        // Hold the cache lock across the cold-miss backend read so concurrent callers on the
-        // first AI call serialize instead of stacking duplicate macOS Keychain password prompts.
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.get(key) {
             return Ok(Some(cached.clone()));
@@ -382,6 +535,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use tempfile::tempdir;
 
     struct CountingBackend {
         inner: MemoryBackend,
@@ -430,6 +584,7 @@ mod tests {
     fn available_service_stores_and_loads() {
         let svc = SecretsService::with_backend(Box::new(MemoryBackend::new()), Platform::Macos, true);
         assert!(svc.status().available);
+        assert_eq!(svc.status().backend, "local app data");
         svc.store("provider:abc", "tok").unwrap();
         assert_eq!(svc.load("provider:abc").unwrap().as_deref(), Some("tok"));
         svc.remove("provider:abc").unwrap();
@@ -437,41 +592,151 @@ mod tests {
     }
 
     #[test]
-    fn macos_status_does_not_touch_keychain() {
+    fn file_backend_round_trips_and_persists() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let backend = FileBackend::new(&path);
+        backend.set("provider:a", "sk-1").unwrap();
+        assert_eq!(backend.get("provider:a").unwrap().as_deref(), Some("sk-1"));
+        drop(backend);
+        let backend2 = FileBackend::new(&path);
+        assert_eq!(backend2.get("provider:a").unwrap().as_deref(), Some("sk-1"));
+        backend2.set("provider:b", "sk-2").unwrap();
+        backend2.delete("provider:a").unwrap();
+        assert_eq!(backend2.get("provider:a").unwrap(), None);
+        assert_eq!(backend2.get("provider:b").unwrap().as_deref(), Some("sk-2"));
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("provider:b"));
+        assert!(!raw.contains("provider:a"));
+    }
+
+    #[test]
+    fn migrate_copies_legacy_into_app_data_once() {
+        let dir = tempdir().unwrap();
+        let legacy = CountingBackend::new();
+        legacy.inner.set("provider:anthropic_api", "sk-legacy").unwrap();
+        let svc = SecretsService::with_file_and_legacy(
+            dir.path(),
+            Box::new(SharedCounting(legacy.clone())),
+            Platform::Macos,
+        );
+
+        assert_eq!(
+            svc.load("provider:anthropic_api").unwrap().as_deref(),
+            Some("sk-legacy")
+        );
+        assert_eq!(legacy.gets.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy.deletes.load(Ordering::SeqCst), 1, "legacy item cleaned after migrate");
+
+        // Second load must hit cache / file only — never re-touch legacy.
+        assert_eq!(
+            svc.load("provider:anthropic_api").unwrap().as_deref(),
+            Some("sk-legacy")
+        );
+        assert_eq!(legacy.gets.load(Ordering::SeqCst), 1);
+
+        let on_disk = FileBackend::new(dir.path().join(SECRETS_FILE_NAME));
+        assert_eq!(
+            on_disk.get("provider:anthropic_api").unwrap().as_deref(),
+            Some("sk-legacy")
+        );
+    }
+
+    #[test]
+    fn app_data_wins_over_legacy_and_skips_keychain() {
+        let dir = tempdir().unwrap();
+        FileBackend::new(dir.path().join(SECRETS_FILE_NAME))
+            .set("provider:x", "from-file")
+            .unwrap();
+        let legacy = CountingBackend::new();
+        legacy.inner.set("provider:x", "from-keychain").unwrap();
+        let svc = SecretsService::with_file_and_legacy(
+            dir.path(),
+            Box::new(SharedCounting(legacy.clone())),
+            Platform::Linux,
+        );
+        assert_eq!(svc.load("provider:x").unwrap().as_deref(), Some("from-file"));
+        assert_eq!(legacy.gets.load(Ordering::SeqCst), 0, "must not read Keychain when file has the key");
+    }
+
+    #[test]
+    fn legacy_access_denied_does_not_fail_load() {
+        struct DenyLegacy;
+        impl SecretBackend for DenyLegacy {
+            fn set(&self, _k: &str, _v: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
+            fn get(&self, _k: &str) -> Result<Option<String>, SecretError> {
+                Err(SecretError::AccessDenied)
+            }
+            fn delete(&self, _k: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
+        }
+        let dir = tempdir().unwrap();
+        let svc = SecretsService::with_file_and_legacy(dir.path(), Box::new(DenyLegacy), Platform::Macos);
+        assert_eq!(svc.load("provider:missing").unwrap(), None);
+    }
+
+    #[test]
+    fn store_writes_only_to_app_data_not_legacy() {
+        let dir = tempdir().unwrap();
+        let legacy = CountingBackend::new();
+        let svc = SecretsService::with_file_and_legacy(
+            dir.path(),
+            Box::new(SharedCounting(legacy.clone())),
+            Platform::Macos,
+        );
+        svc.store("provider:new", "sk-new").unwrap();
+        assert_eq!(legacy.sets.load(Ordering::SeqCst), 0);
+        assert_eq!(svc.load("provider:new").unwrap().as_deref(), Some("sk-new"));
+        let on_disk = FileBackend::new(dir.path().join(SECRETS_FILE_NAME));
+        assert_eq!(on_disk.get("provider:new").unwrap().as_deref(), Some("sk-new"));
+    }
+
+    #[test]
+    fn status_is_always_ready_on_supported_platforms() {
         let counter = CountingBackend::new();
         let st = detect_status(Platform::Macos, &SharedCounting(counter.clone()), true);
         assert!(st.available);
+        assert_eq!(st.backend, "local app data");
         assert!(st.guide.is_none());
-        assert_eq!(counter.total_ops(), 0, "macOS status must not write/read/delete probe items");
+        assert_eq!(counter.total_ops(), 0);
+
+        let st_linux = detect_status(Platform::Linux, &SharedCounting(counter.clone()), false);
+        assert!(st_linux.available);
+        assert!(st_linux.guide.is_none());
+        assert_eq!(counter.total_ops(), 0, "Linux status must not probe Secret Service");
     }
 
     #[test]
-    fn linux_probe_leaves_no_residue() {
-        let mem = Arc::new(MemoryBackend::new());
-        struct Shared(Arc<MemoryBackend>);
-        impl SecretBackend for Shared {
-            fn set(&self, k: &str, v: &str) -> Result<(), SecretError> { self.0.set(k, v) }
-            fn get(&self, k: &str) -> Result<Option<String>, SecretError> { self.0.get(k) }
-            fn delete(&self, k: &str) -> Result<(), SecretError> { self.0.delete(k) }
-        }
-        let st = detect_status(Platform::Linux, &Shared(mem.clone()), true);
-        assert!(st.available);
-        assert!(!mem.contains(PROBE_KEY));
+    fn linux_works_without_session_bus_or_secret_service() {
+        let dir = tempdir().unwrap();
+        let primary = FileBackend::new(dir.path().join(SECRETS_FILE_NAME));
+        let svc = SecretsService::with_backend(
+            Box::new(MigratingBackend::new(
+                primary,
+                Some(Box::new(MemoryBackend::unavailable("no secret service"))),
+            )),
+            Platform::Linux,
+            false,
+        );
+        assert!(svc.status().available);
+        svc.store("k", "v").unwrap();
+        assert_eq!(svc.load("k").unwrap().as_deref(), Some("v"));
     }
 
     #[test]
-    fn load_caches_in_process_and_never_runs_probe() {
+    fn load_caches_in_process() {
         let counter = CountingBackend::new();
         counter.inner.set("provider:anthropic_api", "sk-ant-123").unwrap();
         let svc = SecretsService::with_backend(Box::new(SharedCounting(counter.clone())), Platform::Macos, true);
 
         assert_eq!(svc.load("provider:anthropic_api").unwrap().as_deref(), Some("sk-ant-123"));
         assert_eq!(svc.load("provider:anthropic_api").unwrap().as_deref(), Some("sk-ant-123"));
-        assert_eq!(svc.load("provider:anthropic_api").unwrap().as_deref(), Some("sk-ant-123"));
-
-        assert_eq!(counter.gets.load(Ordering::SeqCst), 1, "only the first load should read OS keychain");
-        assert_eq!(counter.sets.load(Ordering::SeqCst), 0, "load must never write probe items");
-        assert_eq!(counter.deletes.load(Ordering::SeqCst), 0, "load must never delete probe items");
+        assert_eq!(counter.gets.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.sets.load(Ordering::SeqCst), 0);
+        assert_eq!(counter.deletes.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -482,7 +747,7 @@ mod tests {
         svc.store("provider:xai_api", "xai-key-1").unwrap();
         assert_eq!(svc.load("provider:xai_api").unwrap().as_deref(), Some("xai-key-1"));
         assert_eq!(counter.sets.load(Ordering::SeqCst), 1);
-        assert_eq!(counter.gets.load(Ordering::SeqCst), 0, "store already cached the secret");
+        assert_eq!(counter.gets.load(Ordering::SeqCst), 0);
 
         svc.store("provider:xai_api", "xai-key-2").unwrap();
         assert_eq!(svc.load("provider:xai_api").unwrap().as_deref(), Some("xai-key-2"));
@@ -500,18 +765,24 @@ mod tests {
             fail_first: std::sync::atomic::AtomicBool,
         }
         impl SecretBackend for FlakyBackend {
-            fn set(&self, _k: &str, _v: &str) -> Result<(), SecretError> { Ok(()) }
+            fn set(&self, _k: &str, _v: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
             fn get(&self, _k: &str) -> Result<Option<String>, SecretError> {
                 if self.fail_first.swap(false, Ordering::SeqCst) {
-                    Err(SecretError::Backend("user canceled".into()))
+                    Err(SecretError::Backend("disk full".into()))
                 } else {
                     Ok(Some("sk-ok".into()))
                 }
             }
-            fn delete(&self, _k: &str) -> Result<(), SecretError> { Ok(()) }
+            fn delete(&self, _k: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
         }
         let svc = SecretsService::with_backend(
-            Box::new(FlakyBackend { fail_first: std::sync::atomic::AtomicBool::new(true) }),
+            Box::new(FlakyBackend {
+                fail_first: std::sync::atomic::AtomicBool::new(true),
+            }),
             Platform::Macos,
             true,
         );
@@ -520,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_first_loads_only_touch_keychain_once() {
+    fn concurrent_first_loads_only_touch_backend_once() {
         use std::sync::Barrier;
         use std::time::Duration;
 
@@ -528,22 +799,34 @@ mod tests {
             gets: AtomicUsize,
         }
         impl SecretBackend for SlowCountingBackend {
-            fn set(&self, _k: &str, _v: &str) -> Result<(), SecretError> { Ok(()) }
+            fn set(&self, _k: &str, _v: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
             fn get(&self, _k: &str) -> Result<Option<String>, SecretError> {
                 self.gets.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(25));
                 Ok(Some("sk-shared".into()))
             }
-            fn delete(&self, _k: &str) -> Result<(), SecretError> { Ok(()) }
+            fn delete(&self, _k: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
         }
         struct SharedSlow(Arc<SlowCountingBackend>);
         impl SecretBackend for SharedSlow {
-            fn set(&self, k: &str, v: &str) -> Result<(), SecretError> { self.0.set(k, v) }
-            fn get(&self, k: &str) -> Result<Option<String>, SecretError> { self.0.get(k) }
-            fn delete(&self, k: &str) -> Result<(), SecretError> { self.0.delete(k) }
+            fn set(&self, k: &str, v: &str) -> Result<(), SecretError> {
+                self.0.set(k, v)
+            }
+            fn get(&self, k: &str) -> Result<Option<String>, SecretError> {
+                self.0.get(k)
+            }
+            fn delete(&self, k: &str) -> Result<(), SecretError> {
+                self.0.delete(k)
+            }
         }
 
-        let backend = Arc::new(SlowCountingBackend { gets: AtomicUsize::new(0) });
+        let backend = Arc::new(SlowCountingBackend {
+            gets: AtomicUsize::new(0),
+        });
         let svc = Arc::new(SecretsService::with_backend(
             Box::new(SharedSlow(backend.clone())),
             Platform::Macos,
@@ -564,45 +847,7 @@ mod tests {
         for h in handles {
             assert_eq!(h.join().unwrap().as_deref(), Some("sk-shared"));
         }
-        assert_eq!(
-            backend.gets.load(Ordering::SeqCst),
-            1,
-            "concurrent cold loads for the same key must coalesce into one OS keychain read"
-        );
-    }
-
-    #[test]
-    fn linux_without_secret_service_refuses_and_shows_guide() {
-        let svc = SecretsService::with_backend(
-            Box::new(MemoryBackend::unavailable("org.freedesktop.secrets was not provided by any .service files")),
-            Platform::Linux,
-            true,
-        );
-        let st = svc.status();
-        assert!(!st.available);
-        assert!(st.issue.unwrap().contains("org.freedesktop.secrets"));
-        let guide = st.guide.expect("guide is shown on Linux");
-        assert!(guide.no_file_fallback);
-        let err = svc.store("provider:x", "secret").unwrap_err();
-        assert!(matches!(err, SecretError::ServiceUnavailable(_)));
-        assert!(svc.load("provider:x").is_err());
-    }
-
-    #[test]
-    fn linux_without_session_bus_is_reported_before_probing() {
-        let svc = SecretsService::with_backend(Box::new(MemoryBackend::new()), Platform::Linux, false);
-        let st = svc.status();
-        assert!(!st.available);
-        assert!(st.issue.unwrap().contains("D-Bus"));
-        assert!(svc.store("k", "v").is_err(), "healthy backend must still be refused without a bus");
-    }
-
-    #[test]
-    fn linux_with_service_running_works() {
-        let svc = SecretsService::with_backend(Box::new(MemoryBackend::new()), Platform::Linux, true);
-        let st = svc.status();
-        assert!(st.available && st.guide.is_none());
-        svc.store("k", "v").unwrap();
+        assert_eq!(backend.gets.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -622,7 +867,9 @@ mod tests {
                 Ok(())
             }
         }
-        let backend = Arc::new(DenyOnce { gets: AtomicUsize::new(0) });
+        let backend = Arc::new(DenyOnce {
+            gets: AtomicUsize::new(0),
+        });
         struct SharedDeny(Arc<DenyOnce>);
         impl SecretBackend for SharedDeny {
             fn set(&self, k: &str, v: &str) -> Result<(), SecretError> {
@@ -638,10 +885,8 @@ mod tests {
         let svc = SecretsService::with_backend(Box::new(SharedDeny(backend.clone())), Platform::Macos, true);
         assert!(matches!(svc.load("provider:x").unwrap_err(), SecretError::AccessDenied));
         assert!(matches!(svc.load("provider:x").unwrap_err(), SecretError::AccessDenied));
-        assert_eq!(backend.gets.load(Ordering::SeqCst), 1, "denied loads must not re-hit the OS keychain");
+        assert_eq!(backend.gets.load(Ordering::SeqCst), 1);
         svc.store("provider:x", "sk-new").unwrap();
-        // After re-save, a later backend that still denies would hit once again; here set succeeded and
-        // cache holds the value so load does not call get.
         assert_eq!(svc.load("provider:x").unwrap().as_deref(), Some("sk-new"));
         assert_eq!(backend.gets.load(Ordering::SeqCst), 1);
     }
@@ -653,7 +898,7 @@ mod tests {
         ));
         assert_eq!(
             SecretError::AccessDenied.user_message(),
-            "saved API key could not be read from the Keychain; re-save it in Settings → AI models"
+            "saved API key could not be read; re-save it in Settings → AI models"
         );
         assert!(!looks_like_access_denied("disk full"));
     }
