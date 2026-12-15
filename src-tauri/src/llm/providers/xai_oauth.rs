@@ -531,6 +531,15 @@ mod tests {
     use crate::llm::{JsonSchemaSpec, LlmMessage, TaskType};
 
     #[test]
+    fn the_panel_gets_the_state_of_each_sign_in_result() {
+        let sent = |outcome: DevicePollOutcome| serde_json::to_value(outcome).unwrap();
+        assert_eq!(sent(DevicePollOutcome::Authorized), json!({ "state": "authorized" }));
+        assert_eq!(sent(DevicePollOutcome::Pending { slow_down: false }), json!({ "state": "pending", "slow_down": false }));
+        assert_eq!(sent(DevicePollOutcome::Expired), json!({ "state": "expired" }));
+        assert_eq!(sent(DevicePollOutcome::Denied), json!({ "state": "denied" }));
+    }
+
+    #[test]
     fn refresh_skew_triggers_five_minutes_before_expiry() {
         let tok = StoredOAuthTokens {
             access_token: "a".into(),

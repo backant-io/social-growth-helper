@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ClaudeCliDetection } from "../lib/types";
-import { ClaudeCliStatus } from "./ModelsPanel";
+import { ClaudeCliStatus, XaiSignInStatus } from "./ModelsPanel";
 
 const DETECTED: ClaudeCliDetection = {
   state: "installed_ready",
@@ -29,5 +29,16 @@ describe("Detect Claude Code", () => {
     const html = renderToStaticMarkup(<ClaudeCliStatus detection={missing} />);
     expect(html).toContain("Claude Code CLI was not found on PATH.");
     expect(html).not.toContain("Found");
+  });
+});
+
+describe("xAI sign-in", () => {
+  it.each([
+    [{ state: "authorized" }, "Signed in."],
+    [{ state: "pending", slow_down: false }, "Still waiting for approval in your browser."],
+    [{ state: "expired" }, "Sign-in expired. Start again."],
+    [{ state: "denied" }, "Sign-in denied. Start again."],
+  ] as const)("shows the result %o", (outcome, text) => {
+    expect(renderToStaticMarkup(<XaiSignInStatus outcome={outcome} />)).toContain(text);
   });
 });
