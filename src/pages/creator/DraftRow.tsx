@@ -6,6 +6,7 @@ import { canEdit, canQueue, canSave, hasPlaceholders, mediaChipLabel, parsePaths
 import { pickComposeMediaFiles } from "../../lib/pickComposeMedia";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { creatorApi } from "../../lib/creatorApi";
+import { publishOwnPost } from "../../lib/publishOwnPost";
 import type { OgcDraft } from "../../lib/types";
 import { btn, btnPrimary, field, Modal, muted } from "../../components/ui";
 
@@ -185,8 +186,10 @@ export function DraftRow({
     if (!online || !confirming) return;
     const target = confirming;
     setConfirming(null);
-    const d = await run(() => api.publish(target.id, target.edited_text));
-    if (d) onChanged(d);
+    const result = await run(() => publishOwnPost(api, target));
+    if (!result) return;
+    onChanged(result.draft);
+    setError(result.error);
   }
 
   const warnings: string[] = [];
