@@ -1,6 +1,8 @@
+use super::attempts::{unknown_result, UnknownResult};
 use super::bundle::{self, ActionKind};
 use super::edit::edit_distance;
 use super::generate::{StyleContext, StyleShot, Variant};
+pub use super::links::post_url;
 use crate::scout::model::MediaItem;
 use crate::style::repo::{get_active_style_guide, retrieve_examples_for_prompt};
 use crate::style::ExampleKind;
@@ -69,30 +71,7 @@ pub struct DraftView {
     pub variants: Vec<VariantView>,
     pub steps: Vec<StepView>,
     pub created_at: String,
-}
-
-/// Permalink of a post. A missing or odd handle falls back to `/i/status/<id>`, which X resolves on its own.
-pub fn post_url(handle: &str, id: &str) -> String {
-    let handle = handle.trim().trim_start_matches('@');
-    let id = id.trim();
-    if !handle.is_empty() && handle.len() <= 15 && handle.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        format!("https://x.com/{handle}/status/{id}")
-    } else {
-        format!("https://x.com/i/status/{id}")
-    }
-}
-
-#[cfg(test)]
-mod post_url_tests {
-    use super::post_url;
-
-    #[test]
-    fn builds_a_permalink_and_never_a_broken_one() {
-        assert_eq!(post_url("naval", "111"), "https://x.com/naval/status/111");
-        assert_eq!(post_url("@naval", " 111 "), "https://x.com/naval/status/111");
-        assert_eq!(post_url("", "111"), "https://x.com/i/status/111");
-        assert_eq!(post_url("not a handle", "111"), "https://x.com/i/status/111");
-    }
+    pub unknown_result: Option<UnknownResult>,
 }
 
 pub fn load_style(conn: &Connection, profile_id: &str) -> AppResult<StyleContext> {
@@ -270,6 +249,13 @@ pub fn set_actions(conn: &Connection, draft_id: &str, actions: &[String]) -> App
     Ok(normalized)
 }
 
+pub fn set_mode(conn: &Connection, draft_id: &str, mode: bundle::TextMode) -> AppResult<()> {
+    if bundle::draft_kind(&bundle_of(conn, draft_id)?) != mode.as_str() {
+        set_actions(conn, draft_id, &mode.actions().iter().map(|a| a.to_string()).collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
 pub fn set_status(conn: &Connection, draft_id: &str, status: &str, error: Option<&str>) -> AppResult<()> {
     conn.execute("UPDATE reply_drafts SET status = ?2, error_message = ?3 WHERE id = ?1", params![draft_id, status, error])?;
     Ok(())
@@ -300,7 +286,7 @@ pub fn bundle_of(conn: &Connection, draft_id: &str) -> AppResult<Vec<ActionKind>
 
 pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
     let mut st = conn.prepare(
-        "SELECT edited_text FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> ''
+        "SELECT edited_text FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0)
          ORDER BY published_at DESC LIMIT ?2",
     )?;
     let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;
@@ -308,11 +294,11 @@ pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -
 }
 
 pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {
-    let mut view = conn
+    let (mut view, profile_id) = conn
         .query_row(
             "SELECT d.id, d.evaluation_id, d.observed_post_id, d.draft_kind, d.initial_text, d.edited_text, d.edit_distance, d.tone_tag,
                     d.model_used, d.actions_json, d.status, d.error_message, d.published_url, d.created_at,
-                    e.angle_summary, e.reasoning, e.potential_score, e.outlier_score, e.breakout_flags_json, o.author_followers
+                    e.angle_summary, e.reasoning, e.potential_score, e.outlier_score, e.breakout_flags_json, o.author_followers, d.profile_id
              FROM reply_drafts d
              LEFT JOIN scout_evaluations e ON e.id = d.evaluation_id
              LEFT JOIN observed_posts o ON o.id = d.observed_post_id
@@ -345,14 +331,15 @@ pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {
                         author_followers: r.get(19)?,
                         variants: vec![],
                         steps: vec![],
+                        unknown_result: None,
                     },
-                    (),
+                    r.get::<_, String>(20)?,
                 ))
             },
         )
         .optional()?
-        .ok_or_else(|| AppError::Validation("draft not found".into()))?
-        .0;
+        .ok_or_else(|| AppError::Validation("draft not found".into()))?;
+    view.unknown_result = unknown_result(conn, &profile_id, draft_id, &view.status, &view.edited_text)?;
     view.post = post_by_observed(conn, &view.post.observed_id)?;
     let mut st = conn.prepare("SELECT id, text, tone, model_used FROM draft_variants WHERE draft_id = ?1 ORDER BY created_at, rowid")?;
     view.variants = st

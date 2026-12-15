@@ -1,0 +1,64 @@
+use super::*;
+use crate::drafts::attempts::Submission;
+
+const CLICK: i64 = 1_700_000_000;
+
+fn attempt(kind: TextKind, text: &str) -> Attempt {
+    let submission = Submission { draft_id: "d".into(), kind, target_handle: "naval".into(), target_post_id: "111".into(), text: text.into() };
+    Attempt { id: "a".into(), submission, account: Some("me".into()), text_known: true, clicked_at: CLICK, url: None }
+}
+
+fn card(id: &str, handle: &str, text: &str, at: i64) -> Card {
+    Card { id: id.into(), handle: handle.into(), at: Some(at), text: text.into() }
+}
+
+fn seen(path: &str, cards: Vec<Card>, attempt: &Attempt) -> bool {
+    Snapshot { path: path.into(), cards, ..Default::default() }.proof_of(attempt).is_some()
+}
+
+#[test]
+fn only_exactly_the_same_text_is_proof() {
+    let shows = |sent: &str, shown: &str| seen("/Me", vec![card("7", "Me", shown, CLICK)], &attempt(TextKind::Post, sent));
+    assert!(shows("Cafe\u{301}  is\nopen", "Café is open"));
+    for (sent, shown) in [("We shipped v3.0", "We shipped v2.9"), ("+10%", "-10%"), ("Hello", "hello"), ("\u{2139}\u{FE0F} News", "News"), ("a long text", "a long\u{2026}")] {
+        assert!(!shows(sent, shown), "{sent} / {shown}");
+    }
+}
+
+#[test]
+fn a_post_before_the_click_or_by_another_account_is_no_proof() {
+    let post = attempt(TextKind::Post, "hello");
+    assert!(seen("/me", vec![card("7", "me", "hello", CLICK)], &post));
+    assert!(!seen("/me", vec![card("7", "me", "hello", CLICK - 1)], &post));
+    assert!(!seen("/me", vec![card("7", "other", "hello", CLICK)], &post));
+    assert!(!seen("/me", vec![Card { at: None, ..card("7", "me", "hello", CLICK) }], &post));
+    assert!(!seen("/me", vec![card("7", "me", "hello", CLICK)], &Attempt { account: None, ..post }));
+}
+
+#[test]
+fn a_reply_counts_only_below_the_right_post_and_a_quote_only_on_the_profile() {
+    let target = || card("111", "naval", "a post", CLICK - 100);
+    let mine = || card("7", "me", "hello", CLICK + 1);
+    let reply = attempt(TextKind::Reply, "hello");
+    assert!(seen("/naval/status/111", vec![target(), mine()], &reply));
+    assert!(!seen("/naval/status/111", vec![mine(), target()], &reply), "this is higher in the conversation");
+    assert!(!seen("/naval/status/222", vec![target(), mine()], &reply));
+    assert!(!seen("/me", vec![mine()], &reply));
+    let quote = attempt(TextKind::Quote, "hello");
+    assert!(seen("/me", vec![mine()], &quote));
+    assert!(!seen("/naval/status/111", vec![target(), mine()], &quote));
+}
+
+#[test]
+fn the_message_of_x_is_proof_only_when_it_says_sent_or_links_the_own_post() {
+    let quote = attempt(TextKind::Quote, "hello");
+    let says = |text: &str| Snapshot { toast_text: Some(text.into()), ..Default::default() }.proof_of(&quote);
+    assert_eq!(says("Your post was sent.\nView"), Some(Proof { url: None }));
+    for text in ["Added to your Bookmarks", "Whoops! You already said that.", "Something went wrong", "Your post could not be sent", "Your reply wasn\u{2019}t sent", "Your message was sent"] {
+        assert_eq!(says(text), None, "{text}");
+    }
+    let link = |href: &str| Snapshot { toast_link: Some(href.into()), ..Default::default() }.proof_of(&quote);
+    assert_eq!(link("/me/status/222"), Some(Proof { url: Some("https://x.com/me/status/222".into()) }));
+    assert_eq!(link("/naval/status/222"), None);
+    assert_eq!(link("/me/status/111"), None, "this is the original post");
+}

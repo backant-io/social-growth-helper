@@ -414,7 +414,7 @@ pub fn dismiss(conn: &Connection, evaluation_id: &str, reason: &str) -> AppResul
     if n == 0 {
         return Err(AppError::Validation("that queue entry is already handled".into()));
     }
-    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status IN ('draft', 'failed')", [evaluation_id])?;
+    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status = 'draft'", [evaluation_id])?;
     Ok(())
 }
 

@@ -286,7 +286,6 @@ export function createMockCreator(): CreatorApi {
       saves = saves.filter((s) => s.draft_id !== did);
       replaceDraft({ ...find(did), status: "discarded" });
     },
-    reopen: async (did) => replaceDraft({ ...find(did), status: "draft", error_message: null }),
     publish: async (did, expected) => {
       const d = find(did);
       if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");

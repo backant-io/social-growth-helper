@@ -1,16 +1,22 @@
 use super::actions::Timing;
+use super::compose;
 use super::executor::{self, JobResult, PublishEnv};
 use super::gate::{self, Approval};
+use super::needs_answer::{self, NeedsAnswer};
+use super::outcome;
 use super::pacing::{self, PacingConfig, PacingUsage};
 use super::queue::JobRunner;
 use super::repo::{self as prepo, ActionState};
-use crate::drafts::bundle::ActionKind;
+use crate::control::EventSink;
+use crate::drafts::bundle::{ActionKind, TextMode};
 use crate::drafts::repo as drepo;
 use crate::error::{AppError, AppResult};
 use crate::phase3::{Phase3, TauriSink};
 use crate::state::AppState;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+
+pub const WORKER_STOPPED: &str = "the publish worker stopped";
 
 pub struct AppRunner {
     pub handle: AppHandle,
@@ -24,13 +30,6 @@ impl JobRunner for AppRunner {
         let sink = TauriSink(self.handle.clone());
         let completion = p3.completion();
         let _job = state.jobs.register("Publishing");
-        if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
-            return JobResult {
-                ok: false,
-                message: Some(format!("Could not prepare background publish browser: {e}")),
-                published_post_id: None,
-            };
-        }
         let env = PublishEnv {
             db: &state.db,
             browser: &state.publish_browser,
@@ -42,10 +41,19 @@ impl JobRunner for AppRunner {
             shots_dir: Some(state.paths.data_dir.join("audit-shots")),
             vision: Some(&*completion),
         };
+        if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
+            return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}"));
+        }
         if a.top_level().is_some() {
-            return executor::execute_top_level(&env, a, executor::ComposeTiming::default()).await;
+            return compose::execute_top_level(&env, a, compose::ComposeTiming::default()).await;
         }
         executor::execute(&env, a).await
+    }
+
+    fn finished(&self, a: &Approval) {
+        if let Some(draft_id) = a.draft_id().or(a.top_level().map(|(id, _, _)| id)) {
+            TauriSink(self.handle.clone()).emit("publish:update", serde_json::json!({ "draft_id": draft_id }));
+        }
     }
 }
 
@@ -64,13 +72,50 @@ pub fn spawn_worker(app: &AppHandle) {
 /// The user pressed Publish and confirmed the exact text. Queues the whole approved bundle
 /// on the separate invisible publish browser (sharing cookies/profile state with the Scout browser).
 #[tauri::command]
-pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String) -> AppResult<()> {
+pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode) -> AppResult<()> {
+    let alive = p3.publish.keep_alive(&draft_id);
     let approval = {
         let db = state.db.lock().unwrap();
-        gate::approve_bundle(&db, &state.profile_id, &draft_id, &confirmed_text, p3.kill.is_engaged())?
+        gate::approve_confirmed(&db, &state.profile_id, &draft_id, &gate::Confirmed { text: confirmed_text, mode: confirmed_mode }, p3.kill.is_engaged())?
     };
-    crate::commands::ensure_publish_browser_ready(&state).await?;
-    p3.publish.submit(approval);
+    if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
+        outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;
+        return Err(e);
+    }
+    if let Err(unsent) = p3.publish.submit(approval, alive) {
+        outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &unsent, WORKER_STOPPED)?;
+        return Err(AppError::Other(WORKER_STOPPED.into()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn needs_answer(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<Vec<NeedsAnswer>> {
+    let db = state.db.lock().unwrap();
+    p3.publish.close_dead_jobs(&db);
+    needs_answer::list(&db, &state.profile_id)
+}
+
+#[tauri::command]
+pub fn publish_is_on_x(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, link: Option<String>) -> AppResult<()> {
+    let link = link.filter(|l| !l.trim().is_empty()).map(|l| crate::commands::x_post_permalink(&l)).transpose()?;
+    let db = state.db.lock().unwrap();
+    require_finished(&p3, &draft_id)?;
+    outcome::owner_says_on_x(&db, &state.profile_id, &draft_id, link.as_deref())?;
+    crate::creator::commands::after_own_post(&db, &state.profile_id, &draft_id)
+}
+
+#[tauri::command]
+pub fn publish_is_not_on_x(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String) -> AppResult<()> {
+    let db = state.db.lock().unwrap();
+    require_finished(&p3, &draft_id)?;
+    outcome::owner_says_not_on_x(&db, &draft_id)
+}
+
+fn require_finished(p3: &Phase3, draft_id: &str) -> AppResult<()> {
+    if p3.publish.is_alive(draft_id) {
+        return Err(AppError::Validation("The app still works on this post. Wait a moment.".into()));
+    }
     Ok(())
 }
 
@@ -83,7 +128,7 @@ pub async fn engage_action(state: State<'_, AppState>, p3: State<'_, Phase3>, ob
         gate::approve_action(&db, &observed_post_id, kind, undo, p3.kill.is_engaged())?
     };
     crate::commands::ensure_publish_browser_ready(&state).await?;
-    let rx = p3.publish.submit_and_wait(approval);
+    let rx = p3.publish.submit_and_wait(approval, p3.publish.keep_alive(&observed_post_id));
     rx.await.map_err(|_| AppError::Other("the publish worker stopped".into()))
 }
 
@@ -156,7 +201,7 @@ impl super::checklist::Toggler for LiveToggler<'_> {
             gate::approve_action(&db, &self.observed_id, kind, undo, self.p3.kill.is_engaged())
         };
         match approval {
-            Ok(a) => match self.p3.publish.submit_and_wait(a).await {
+            Ok(a) => match self.p3.publish.submit_and_wait(a, self.p3.publish.keep_alive(&self.observed_id)).await {
                 Ok(r) => r,
                 Err(_) => JobResult { ok: false, message: Some("the publish worker stopped".into()), published_post_id: None },
             },

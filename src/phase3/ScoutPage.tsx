@@ -6,7 +6,7 @@ import { EmptyBlock, LoadingBlock, Modal, Page, PageHeader, Segmented } from "..
 import { p3 } from "./api";
 import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
-import { sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type ComposeMode, type RepostChoice, type ScoutFeed } from "./logic";
+import { sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
 import { ReplyBox } from "./ReplyBox";
 import type { CompletionStatus, QueueItem, ScoutProgress } from "./types";
 import { ReplyVoicePanel } from "./ReplyVoicePanel";
@@ -43,7 +43,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const [loaded, setLoaded] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [completion, setCompletion] = useState<CompletionStatus>({ scoring: true, drafting: true, browser_navigation: true });
-  const [modes, setModes] = useState<Record<string, ComposeMode>>({});
+  const [quoteTurns, setQuoteTurns] = useState<Record<string, number>>({});
   const [reposted, setReposted] = useState<Record<string, boolean>>({});
   const [repostBusy, setRepostBusy] = useState<Record<string, boolean>>({});
   const remembered = useRef(false);
@@ -182,12 +182,21 @@ export function ScoutPage({ onGoToSettings }: Props) {
     setQueue((q) => q.filter((x) => x.evaluation_id !== item.evaluation_id));
   }, []);
 
-  const setMode = useCallback((id: string, mode: ComposeMode) => setModes((m) => (m[id] === mode ? m : { ...m, [id]: mode })), []);
+  const quoteInstead = async (id: string) => {
+    setError(null);
+    try {
+      const draft = await p3.draftOpen(id);
+      await p3.draftSetMode(draft.id, "quote");
+      setQuoteTurns((turns) => ({ ...turns, [id]: (turns[id] ?? 0) + 1 }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const chooseRepost = async (item: QueueItem, choice: RepostChoice) => {
     const id = item.evaluation_id;
     if (choice === "quote") {
-      setMode(id, "quote");
+      await quoteInstead(id);
       return;
     }
     const undo = Boolean(reposted[id]);
@@ -332,12 +341,11 @@ export function ScoutPage({ onGoToSettings }: Props) {
                 repostBusy={Boolean(repostBusy[item.evaluation_id])}
               >
                 <ReplyBox
+                  key={quoteTurns[item.evaluation_id] ?? 0}
                   item={item}
                   canDraft={completion.drafting}
                   onDismiss={(reason) => void dismiss(item, reason)}
                   onChanged={refreshQueue}
-                  mode={modes[item.evaluation_id] ?? "reply"}
-                  onModeChange={(m) => setMode(item.evaluation_id, m)}
                 />
               </XPostCard>
             </li>

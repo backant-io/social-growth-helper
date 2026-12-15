@@ -1,6 +1,7 @@
 //! OGC drafts: storage, editing, media validation, and the claim step the publish gate uses after a user click.
 //! Publishing itself only happens through `publish::gate::approve_top_level` and the Phase 3 executor (DRF-04, OGC-09).
 
+use crate::drafts::attempts::{unknown_result, UnknownResult};
 use crate::error::{AppError, AppResult};
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -34,6 +35,7 @@ pub struct OgcDraft {
     pub user_approved_at: Option<String>,
     pub published_at: Option<String>,
     pub created_at: String,
+    pub unknown_result: Option<UnknownResult>,
 }
 
 const COLS: &str = "id, viral_format_id, batch_id, topic_seed, initial_text, edited_text, edit_distance, media_paths_json, \
@@ -58,6 +60,7 @@ fn row(r: &Row) -> rusqlite::Result<OgcDraft> {
         user_approved_at: r.get(13)?,
         published_at: r.get(14)?,
         created_at: r.get(15)?,
+        unknown_result: None,
     })
 }
 
@@ -97,9 +100,10 @@ pub fn insert(conn: &Connection, profile_id: &str, d: &NewDraft) -> AppResult<Og
 }
 
 pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<OgcDraft>> {
-    Ok(conn
-        .query_row(&format!("SELECT {COLS} FROM ogc_drafts WHERE id=?1 AND profile_id=?2"), params![id, profile_id], row)
-        .optional()?)
+    conn.query_row(&format!("SELECT {COLS} FROM ogc_drafts WHERE id=?1 AND profile_id=?2"), params![id, profile_id], row)
+        .optional()?
+        .map(|d| with_unknown_result(conn, profile_id, d))
+        .transpose()
 }
 
 pub fn list_recent(conn: &Connection, profile_id: &str, limit: usize) -> AppResult<Vec<OgcDraft>> {
@@ -107,7 +111,12 @@ pub fn list_recent(conn: &Connection, profile_id: &str, limit: usize) -> AppResu
         "SELECT {COLS} FROM ogc_drafts WHERE profile_id=?1 AND status != 'discarded' ORDER BY created_at DESC, rowid DESC LIMIT ?2"
     ))?;
     let rows = stmt.query_map(params![profile_id, limit as i64], row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    rows.map(|d| with_unknown_result(conn, profile_id, d?)).collect()
+}
+
+fn with_unknown_result(conn: &Connection, profile_id: &str, mut d: OgcDraft) -> AppResult<OgcDraft> {
+    d.unknown_result = unknown_result(conn, profile_id, &d.id, &d.status, &d.edited_text)?;
+    Ok(d)
 }
 
 fn editable(status: &str) -> bool {
@@ -138,19 +147,6 @@ pub fn discard(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
     }
     conn.execute("UPDATE ogc_drafts SET status='discarded' WHERE id=?1 AND profile_id=?2", params![id, profile_id])?;
     Ok(())
-}
-
-/// For a post the user has confirmed is not on X: makes a failed or unconfirmed draft publishable again.
-pub fn reopen(conn: &Connection, profile_id: &str, id: &str) -> AppResult<OgcDraft> {
-    let d = must_get(conn, profile_id, id)?;
-    if !matches!(d.status.as_str(), "failed" | "unconfirmed") {
-        return Err(AppError::Validation("only failed or unconfirmed drafts can be reopened".into()));
-    }
-    conn.execute(
-        "UPDATE ogc_drafts SET status='draft', error_message=NULL, user_approved_at=NULL WHERE id=?1 AND profile_id=?2",
-        params![id, profile_id],
-    )?;
-    must_get(conn, profile_id, id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +268,7 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
 /// Texts of the most recent published original posts, newest first, for the duplicate check.
 pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
     let mut st = conn.prepare(
-        "SELECT edited_text FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' \
+        "SELECT edited_text FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0) \
          ORDER BY published_at DESC LIMIT ?2",
     )?;
     let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;
@@ -373,13 +369,13 @@ mod tests {
     }
 
     #[test]
-    fn unconfirmed_is_never_retried_until_reopened() {
+    fn unconfirmed_is_never_retried_until_the_owner_decides() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
         let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
         mark_failed(&conn, &pid, a.draft_id(), "unsure", true).unwrap();
         assert!(claim(&conn, &pid, &d.id, "hello", 280).is_err());
-        reopen(&conn, &pid, &d.id).unwrap();
+        conn.execute("UPDATE ogc_drafts SET status = 'draft' WHERE id = ?1", [&d.id]).unwrap();
         assert!(claim(&conn, &pid, &d.id, "hello", 280).is_ok());
     }
 

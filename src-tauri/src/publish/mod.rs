@@ -4,12 +4,35 @@
 pub mod actions;
 pub mod checklist;
 pub mod commands;
+pub mod compose;
+pub mod evidence;
 pub mod executor;
 pub mod gate;
+pub mod needs_answer;
+pub mod outcome;
 pub mod pacing;
+pub mod posting;
 pub mod queue;
 pub mod repo;
 pub mod vision;
 
 #[cfg(test)]
 mod fake;
+
+#[cfg(test)]
+mod flow_tests;
+
+#[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
+mod retry_tests;
+
+#[cfg(test)]
+mod same_text_tests;
+
+#[cfg(test)]
+mod review_tests;
+
+#[cfg(test)]
+mod third_review_tests;
