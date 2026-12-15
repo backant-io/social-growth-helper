@@ -14,40 +14,47 @@ stateDiagram-v2
   s1: Waits for Chrome
   s2: Didn't post
   s3: App closed in the middle
-  s4: Types the text in X
-  s5: Stored: about to press Post
-  s6: Pressed Post, looks for the result
-  s7: Not confirmed yet
-  s8: Saw the text on X
-  s9: Posted
-  s10: Looks on X for the earlier text
+  s4: Job is gone, the next look at the draft shows its result
+  s5: Types the text in X
+  s6: Stored: about to press Post
+  s7: Pressed Post, looks for proof
+  s8: Not confirmed yet: is it on X?
+  s9: Saw the text on X
+  s10: Posted, because you said it is there
+  s11: Posted
+  s12: On X two times, because you said it was not there
   [*] --> s0
   s0 --> s1: you press Publish
   s1 --> s2: Chrome does not start
   s1 --> s3: the app crashes or quits
-  s1 --> s4: Chrome is ready
-  s2 --> s1: you press Try again or Post again
+  s1 --> s4: the result cannot be stored, or the job stops
+  s1 --> s5: Chrome is ready
+  s2 --> s1: you press Try again
   s3 --> s2: you start the app again
-  s4 --> s2: the app stops before it presses Post
+  s4 --> s2: the app reads the draft again
   s4 --> s3: the app crashes or quits
-  s4 --> s5: the app stores that it will press Post
+  s5 --> s2: the app stops before it presses Post
   s5 --> s3: the app crashes or quits
-  s5 --> s6: the app presses Post
-  s3 --> s7: you start the app again
+  s5 --> s4: the result cannot be stored, or the job stops
+  s5 --> s6: the app stores that it will press Post
   s6 --> s3: the app crashes or quits
-  s6 --> s7: no proof, an error, Pause everything, or Chrome closes
-  s6 --> s8: the app sees the post link, the post or the success message
-  s7 --> s0: you press Post again [own post]
-  s7 --> s1: you press Try again or Post again
-  s8 --> s9: the app stores the result
-  s8 --> s3: the app crashes or quits
-  s3 --> s9: you start the app again
-  s1 --> s10: Chrome is ready [earlier result unknown]
-  s1 --> s7: Chrome does not start [earlier result unknown]
-  s10 --> s4: the text is not there
-  s10 --> s3: the app crashes or quits
-  s10 --> s7: the app cannot look, it does not post
-  s10 --> s8: the app finds the text
+  s6 --> s4: the result cannot be stored, or the job stops
+  s6 --> s7: the app presses Post
+  s3 --> s8: you start the app again
+  s4 --> s8: the app reads the draft again
+  s7 --> s3: the app crashes or quits
+  s7 --> s4: the result cannot be stored, or the job stops
+  s7 --> s8: no proof, an error, Pause everything, or Chrome closes
+  s7 --> s9: the app sees the post link, the post or the success message
+  s8 --> s0: you say: it is not on X, post again
+  s8 --> s10: you say: it is on X, but it is not
+  s8 --> s11: you say: it is on X
+  s9 --> s11: the app stores the result
+  s9 --> s3: the app crashes or quits
+  s9 --> s4: the result cannot be stored, or the job stops
+  s3 --> s11: you start the app again
+  s4 --> s11: the app reads the draft again
+  s6 --> s12: the app presses Post
   class s0 blue
   class s1 yellow
   class s2 blue
@@ -55,7 +62,8 @@ stateDiagram-v2
   class s4 yellow
   class s5 yellow
   class s6 yellow
-  class s7 blue
-  class s8 yellow
-  class s9 teal
-  class s10 yellow
+  class s7 yellow
+  class s8 blue
+  class s9 yellow
+  class s10 teal
+  class s11 teal
