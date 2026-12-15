@@ -1,7 +1,7 @@
 id: no-sql-format.rust
 language: Rust
 severity: error
-message: Do not build SQL from text. Use a constant statement with bound parameters (?1, params!).
+message: Do not build SQL from text. Use a constant statement with bound parameters (?1, params!). In format! only an inline constant such as {COLUMNS} is permitted.
 ignores: ['**/tests/**', '**/{tests,test}.rs', '**/*_{test,tests}.rs', '**/benches/**', '**/examples/**']
 rule:
   all:
@@ -12,6 +12,6 @@ rule:
         has:
           nthChild: 1
           any:
-            - { kind: macro_invocation, regex: '^format!(.|\n)*\{([a-z:0-9][^{}]*)?\}' }
-            - has: { stopBy: { kind: arguments }, kind: macro_invocation, regex: '^format!(.|\n)*\{([a-z:0-9][^{}]*)?\}' }
+            - { kind: macro_invocation, has: { field: macro, regex: '^(std::|alloc::)?format$' }, not: { regex: '^(std::|alloc::)?format!\s*[(\[{]\s*("([^"\\{}]|\\(.|\n)|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\})*"|r"([^"{}]|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\})*"|r#+"([^"{}]|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\}|"+([^"#{}]|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\}))*"#+)\s*,?\s*[)\]}]$' } }
+            - has: { stopBy: { kind: arguments }, kind: macro_invocation, has: { field: macro, regex: '^(std::|alloc::)?format$' }, not: { regex: '^(std::|alloc::)?format!\s*[(\[{]\s*("([^"\\{}]|\\(.|\n)|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\})*"|r"([^"{}]|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\})*"|r#+"([^"{}]|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\}|"+([^"#{}]|\{\{|\}\}|\{[A-Z][A-Z0-9_]*\}))*"#+)\s*,?\s*[)\]}]$' } }
     - not: { matches: rust-test-code }

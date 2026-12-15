@@ -10,6 +10,8 @@ const CASES_FAILED = 4;
 
 export const TOOL_MESSAGES = parseJson(fs.readFileSync(path.join(GATE_DIR, "messages.json"), "utf8"), "messages.json");
 
+export const STRICT_RULES = new Set(["no-comment", "no-suppression", "no-skipped-test"]);
+
 export const OWN_RULES = {
   "file-size": "A file above maxLines of gate.json must not grow, and a new file must not be larger.",
   boundary: "The boundaries of gate.json forbid this import.",
@@ -21,7 +23,7 @@ function coverScriptLanguages(document) {
   const language = /^language:\s*['"]?(typescript|tsx|ts|javascript|jsx|js)['"]?\s*$/im;
   if (!language.test(document)) return [document];
   const tsx = document.replace(language, "language: Tsx");
-  if (/\bjsx/i.test(document)) return [tsx];
+  if (/\bjsx_/.test(document)) return [tsx];
   return [tsx, document.replace(language, "language: TypeScript").replace(/^id:\s*(\S+)/m, "id: $1.typescript")];
 }
 

@@ -1,4 +1,4 @@
-import { baseId, OWN_RULES, TOOL_MESSAGES } from "./rules.mjs";
+import { baseId, OWN_RULES, STRICT_RULES, TOOL_MESSAGES } from "./rules.mjs";
 
 export const USAGE = "Usage: node .gate/gate.mjs fast|full [--base <ref>] [--json], verify [args...] or help";
 
@@ -9,7 +9,7 @@ function describeStep({ name, run, cwd, paths }) {
 
 function describeRule(id, message, setting) {
   const state = setting === "off" ? " (off)" : setting ? ` (allowed in ${setting.allow.join(", ")})` : "";
-  return `  ${id}${state}: ${message.replace(" {detail}", "")}`;
+  return `  ${id}${STRICT_RULES.has(id) ? " (strict)" : ""}${state}: ${message.replace(" {detail}", "")}`;
 }
 
 function listOrNone(lines) {
@@ -40,7 +40,7 @@ export function formatHelp(config, rules) {
     ...listOrNone(verify ? [describeStep({ name: "verify", ...verify })] : []),
     "Boundaries:",
     ...listOrNone(config.boundaries.map(({ from, to, message }) => `  ${from} -> ${to}: ${message}`)),
-    "Rules (a branch must not add violations):",
+    "Rules (a branch must not increase the count; strict: no violation on an added or changed line):",
     ...[...messages].sort(([a], [b]) => a.localeCompare(b)).map(([id, message]) => describeRule(id, message, config.rules[id])),
     "",
     "gate.json holds the steps, settings and boundaries. gate-rules/ holds the rules of this repository.",
