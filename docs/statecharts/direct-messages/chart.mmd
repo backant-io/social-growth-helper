@@ -1,0 +1,50 @@
+---
+title: "Automatic direct messages"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: waits for you
+    lg1: in progress
+    lg2: finished
+    lg3: Breaks NeverStuckInSending
+    lg4: Path to the NeverStuckInSending bug
+  }
+  class lg0 blue
+  class lg1 yellow
+  class lg2 teal
+  class lg3 breaks
+  class lg4 bugPath
+  s0: Draft in the review list
+  s1: Discarded
+  s2: The app asks: Send this DM?
+  s3: The question shows an old text
+  s4: Sending
+  s5: Confirmed and off the list. The app has no code that sends it
+  s6: App closed, the message is stored as sending
+  s7: Stored as sending for ever, not in the list
+  [*] --> s0
+  s0 --> s1: you discard it
+  s0 --> s2: you press Send in the list
+  s2 --> s0: you go back or the app crashes or quits
+  s2 --> s3: the text changes
+  s2 --> s4: you press Send in the question
+  s3 --> s0: you go back or the app crashes or quits or you press Send, the app refuses the old text
+  s4 --> s5: the app stores your confirmation
+  s4 --> s6: the app crashes or quits
+  s6 --> s7: you start the app again
+  s7 --> s6: the app crashes or quits
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 teal
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s4 yellow
+  class s4 bugPath
+  class s5 teal
+  class s6 yellow
+  class s6 bugPath
+  class s7 yellow
+  class s7 breaks
+  class s7 bugPath

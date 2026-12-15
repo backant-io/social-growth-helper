@@ -1,0 +1,75 @@
+---
+title: "Publishing a reply, a quote or an own post"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: waits for you
+    lg1: in progress
+    lg2: finished
+    lg3: Breaks DidntPostIsTrue or NeverStuckInPublishing or NeverTwice or PostedIsTrue
+    lg4: Path to the DidntPostIsTrue or NeverStuckInPublishing or NeverTwice or PostedIsTrue bug
+  }
+  class lg0 blue
+  class lg1 yellow
+  class lg2 teal
+  class lg3 breaks
+  class lg4 bugPath
+  s0: Draft (an own post can also wait in the post queue)
+  s1: Waits for Chrome
+  s2: App closed in the middle
+  s3: Shows Checking, but nothing works on it
+  s4: Types the text in X
+  s5: Didn't post
+  s6: Shows Didn't post, but it is on X
+  s7: Not confirmed yet
+  s8: Pressed Post, looks for the result
+  s9: Shows Posted, but it is not on X
+  s10: Posted
+  s11: On X two times
+  [*] --> s0
+  s0 --> s1: you press Publish
+  s1 --> s2: the app crashes or quits
+  s1 --> s3: Chrome does not start
+  s1 --> s4: Chrome is ready
+  s2 --> s3: you start the app again [own post]
+  s2 --> s7: you start the app again [reply or quote]
+  s4 --> s2: the app crashes or quits
+  s4 --> s5: Chrome fails during the click or the app stops before it presses Post
+  s4 --> s6: Chrome fails during the click or the app stops before it presses Post
+  s4 --> s8: the app presses Post
+  s5 --> s1: you press Try again or Post again
+  s6 --> s1: you press Try again or Post again
+  s7 --> s1: you press Try again or Post again
+  s8 --> s2: the app crashes or quits
+  s8 --> s9: X closes the box but does not post [quote or own post]
+  s8 --> s7: the app sees no result, or Chrome closes
+  s8 --> s10: the app sees the result
+  s8 --> s5: you press Pause everything [reply or quote]
+  s8 --> s6: you press Pause everything [reply or quote]
+  s7 --> s0: you see on X that it is not there, you press Post again [own post]
+  s4 --> s11: the app presses Post again [quote or own post]
+  s4 --> s10: the app finds your earlier reply [reply]
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 yellow
+  class s1 bugPath
+  class s2 yellow
+  class s3 yellow
+  class s3 breaks
+  class s3 bugPath
+  class s4 yellow
+  class s4 bugPath
+  class s5 blue
+  class s6 blue
+  class s6 breaks
+  class s6 bugPath
+  class s7 blue
+  class s8 yellow
+  class s8 bugPath
+  class s9 teal
+  class s9 breaks
+  class s9 bugPath
+  class s10 teal
+  class s11 breaks
+  class s11 bugPath
