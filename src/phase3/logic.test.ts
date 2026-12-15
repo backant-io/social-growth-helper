@@ -126,9 +126,9 @@ describe("publishLine", () => {
     expect(publishLine("published")).toEqual({ text: "Posted", action: null });
     expect(publishLine("publishing")).toEqual({ text: "Checking…", action: null });
     expect(publishLine("queued_for_publish")).toEqual({ text: "Checking…", action: null });
-    expect(publishLine("unconfirmed")).toEqual({ text: "Not confirmed yet", action: "Post again" });
-    expect(publishLine("failed", "Not confirmed yet")).toEqual({ text: "Not confirmed yet", action: "Post again" });
-    expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again" });
+    expect(publishLine("unconfirmed")).toEqual({ text: "Not confirmed yet", action: null });
+    expect(publishLine("published", "Not done: like.")).toEqual({ text: "Posted", action: null, reason: "Not done: like." });
+    expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again", reason: "the composer did not open" });
     expect(publishLine("draft")).toBeNull();
   });
 

@@ -1,3 +1,5 @@
+import type { UnknownResult } from "../lib/types";
+
 export type ActionName = "like" | "reply" | "repost" | "quote" | "bookmark" | "follow";
 
 export interface Metrics {
@@ -146,12 +148,13 @@ export interface DraftView {
   tone_tag: string | null;
   model_used: string;
   actions: ActionName[];
-  status: "draft" | "queued_for_publish" | "publishing" | "published" | "failed" | "discarded";
+  status: "draft" | "queued_for_publish" | "publishing" | "published" | "failed" | "unconfirmed" | "discarded";
   error_message: string | null;
   published_url: string | null;
   variants: VariantView[];
   steps: StepView[];
   created_at: string;
+  unknown_result?: UnknownResult | null;
 }
 
 export interface ActionState {

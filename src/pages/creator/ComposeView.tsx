@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { btn, btnGhost, btnPrimary, EmptyBlock, field, LoadingBlock, muted, Segmented } from "../../components/ui";
 import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
-import { canQueue, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
+import { canQueue, canSave, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { BestTimePanel } from "./BestTimePanel";
 import { DraftRow } from "./DraftRow";
+import { TemplateMenu } from "./TemplateMenu";
 import { FormatEditor } from "./FormatEditor";
 import { QueuePanel } from "./QueuePanel";
 import { SavedDraftsPanel } from "./SavedDraftsPanel";
@@ -45,24 +46,6 @@ export function templateStat(f: Pick<FormatRecord, "personal_win_rate" | "observ
   return `New · ${f.observation_count}x`;
 }
 
-function RowMenu({ format, onEdit, onArchive }: { format: FormatRecord; onEdit: () => void; onArchive: () => void }) {
-  return (
-    <details className="relative" onClick={(e) => e.stopPropagation()}>
-      <summary aria-label={`More for ${format.name}`} className={`cursor-pointer list-none rounded-full px-2 py-0.5 ${muted} hover:bg-zinc-100 dark:hover:bg-zinc-800`}>
-        ⋯
-      </summary>
-      <div className="absolute right-0 z-10 mt-1 w-32 rounded-lg border border-zinc-200 bg-[var(--bg)] py-1 text-sm shadow-md dark:border-zinc-800">
-        <button type="button" className="block w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900" onClick={onEdit}>
-          Edit
-        </button>
-        <button type="button" className="block w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900" onClick={onArchive}>
-          {format.status === "archived" ? "Restore" : "Archive"}
-        </button>
-      </div>
-    </details>
-  );
-}
-
 interface Props {
   locked: boolean;
   pendingPosts: number;
@@ -80,6 +63,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const [archived, setArchived] = useState(false);
   const [formats, setFormats] = useState<FormatRecord[] | null>(null);
   const [drafts, setDrafts] = useState<OgcDraft[]>([]);
+  const [decided, setDecided] = useState<string[]>([]);
   const [queue, setQueue] = useState<PostQueueItem[]>([]);
   const [saves, setSaves] = useState<SavedComposeDraft[]>([]);
   const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 });
@@ -169,6 +153,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   }, [capi]);
 
   const batch = saved.batchIds.map((id) => drafts.find((d) => d.id === id)).filter((d): d is OgcDraft => !!d && d.status !== "discarded");
+  const undecided = drafts.filter((d) => !batch.includes(d) && (d.status === "unconfirmed" || decided.includes(d.id)));
   const selected = formats?.find((f) => f.id === saved.formatId) ?? null;
   const batchEdited = batch.some((d) => !untouched(d) && d.status !== "published");
   const savedIds = new Set(saves.map((s) => s.draft_id));
@@ -181,7 +166,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   /** Edited drafts leave the active batch and land in Saved drafts (local DB). */
   const parkEdited = async (list: OgcDraft[]) => {
-    const keep = list.filter((d) => !untouched(d) && d.edited_text.trim() && d.status !== "published");
+    const keep = list.filter((d) => !untouched(d) && d.edited_text.trim() && canSave(d.status));
     await Promise.all(keep.map((d) => capi.draftSave(d.id, saved.formatId ?? d.viral_format_id, saved.topic)));
     if (keep.length) refreshSaves();
   };
@@ -277,7 +262,10 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     }
   };
 
-  const changed = (u: OgcDraft) => setDrafts((cur) => cur.map((x) => (x.id === u.id ? u : x)));
+  const changed = (u: OgcDraft) => {
+    if (drafts.some((x) => x.id === u.id && x.status === "unconfirmed")) setDecided((cur) => [...cur, u.id]);
+    setDrafts((cur) => (cur.some((x) => x.id === u.id) ? cur.map((x) => (x.id === u.id ? u : x)) : [u, ...cur]));
+  };
   const removed = (id: string) => {
     setDrafts((cur) => cur.filter((x) => x.id !== id));
     setQueue((cur) => cur.filter((q) => q.draft_id !== id));
@@ -368,8 +356,14 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       )}
     </div>
   );
+  const undecidedBlock = undecided.length > 0 && (
+    <div className="divide-y divide-zinc-200 border-b border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800" aria-label="Not confirmed yet">
+      {undecided.map(row)}
+    </div>
+  );
   const queueBlock = (
     <div className="space-y-3">
+      {undecidedBlock}
       {threadControls}
       <QueuePanel items={queue} locked={locked} onChanged={setQueue} onDraftChanged={changed} />
     </div>
@@ -442,6 +436,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       </EmptyBlock>
     ) : (
       <>
+        {undecidedBlock}
         <EmptyBlock
           title="No templates yet"
           action={
@@ -527,7 +522,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
                 </button>
                 <span className="flex shrink-0 items-center gap-2">
                   <span className={`font-mono text-[11px] ${muted}`}>{templateStat(f)}</span>
-                  <RowMenu
+                  <TemplateMenu
                     format={f}
                     onEdit={() => setEditing(f)}
                     onArchive={() => void capi.setFormatStatus(f.id, f.status === "archived" ? "active" : "archived").then(loadFormats).catch((e) => setError(message(e)))}

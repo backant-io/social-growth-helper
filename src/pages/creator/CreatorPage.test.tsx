@@ -84,10 +84,25 @@ describe("Compose", () => {
 
 describe("Draft row", () => {
   it("uses calm publish outcomes with at most one action", () => {
-    expect(outcomeLine(draft({ status: "unconfirmed" }))).toEqual({ text: "Not confirmed yet", detail: "Check your X profile to see if it went out.", action: "again" });
-    expect(outcomeLine(draft({ status: "failed", error_message: "The Post button was clicked but X did not confirm." }))).toEqual({ text: "Didn't post", action: "retry" });
+    expect(outcomeLine(draft({ status: "unconfirmed" }))).toEqual({ text: "Not confirmed yet" });
+    expect(outcomeLine(draft({ status: "failed", error_message: "The compose box did not appear." }))).toEqual({ text: "Didn't post", action: "retry", reason: "The compose box did not appear." });
     expect(outcomeLine(draft({ status: "publishing" }))).toEqual({ text: "Checking…" });
     expect(outcomeLine(draft())).toBeNull();
+  });
+
+  const row = (over: Partial<OgcDraft>) => renderToStaticMarkup(<DraftRow draft={draft(over)} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} />);
+
+  it("asks the owner to decide an unknown result, and shows no Post button until then", () => {
+    const html = row({ status: "unconfirmed", unknown_result: { draft_id: "d1", what: "your own post of 2026-12-14 21:05 UTC", look_url: "https://x.com/me" } });
+    for (const part of ["Not confirmed yet. Is it on X?", 'href="https://x.com/me"', ">Look on X<", ">It is on X<", ">It is not on X, post again<"]) expect(html).toContain(part);
+    expect(html).not.toContain(">Post<");
+  });
+
+  it("names the other draft with the same text and shows why a post did not go out", () => {
+    const blocked = row({ status: "draft", unknown_result: { draft_id: "d2", what: "your reply to @naval of 2026-12-14 21:05 UTC", look_url: "https://x.com/naval/status/1" } });
+    expect(blocked).toContain("The same text in your reply to @naval of 2026-12-14 21:05 UTC is not confirmed yet.");
+    expect(blocked).toContain(">It is not on X<");
+    expect(row({ status: "failed", error_message: "The compose box did not appear." })).toContain("Didn&#x27;t post: The compose box did not appear.");
   });
 
   it("no longer needs the visible X window to post", () => {

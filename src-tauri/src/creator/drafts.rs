@@ -108,7 +108,7 @@ pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<Og
 
 pub fn list_recent(conn: &Connection, profile_id: &str, limit: usize) -> AppResult<Vec<OgcDraft>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLS} FROM ogc_drafts WHERE profile_id=?1 AND status != 'discarded' ORDER BY created_at DESC, rowid DESC LIMIT ?2"
+        "SELECT {COLS} FROM ogc_drafts WHERE profile_id=?1 AND status != 'discarded' ORDER BY status = 'unconfirmed' DESC, created_at DESC, rowid DESC LIMIT ?2"
     ))?;
     let rows = stmt.query_map(params![profile_id, limit as i64], row)?;
     rows.map(|d| with_unknown_result(conn, profile_id, d?)).collect()

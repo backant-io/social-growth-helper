@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { UnknownResultPanel } from "../components/UnknownResultPanel";
 import { listen } from "../lib/api";
 import { p3 } from "./api";
 import { enqueueGeneration } from "./genQueue";
@@ -114,7 +115,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
 
   const modeApplied = useRef<ComposeMode>("reply");
   useEffect(() => {
-    if (!draft || draft.status === "published" || draft.status === "queued_for_publish" || draft.status === "publishing") return;
+    if (!draft || draft.status === "published" || draft.status === "unconfirmed" || draft.status === "queued_for_publish" || draft.status === "publishing") return;
     const current = modeOfBundle(draft.actions);
     if (current === mode) {
       modeApplied.current = mode;
@@ -164,7 +165,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
       await p3.publishDraft(d.id, body);
       const after = await p3.draftGet(d.id);
       setDraft(after);
-      if (after.status === "published" || after.status === "failed") setSending(false);
+      if (after.status !== "queued_for_publish" && after.status !== "publishing") setSending(false);
       onChanged();
     } catch (e) {
       setError(message(e));
@@ -172,12 +173,20 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     }
   };
 
+  const decided = async (draftId: string, answer: "on_x" | "not_on_x") => {
+    const after = await p3.draftGet(draftId);
+    setDraft(after);
+    onChanged();
+    if (answer === "not_on_x" && undecided) await send();
+  };
+
   const status = draft?.status ?? item.draft_status;
   const sent = status === "published";
   const busy = sending || status === "queued_for_publish" || status === "publishing";
   const info = charInfo(text);
-  const failedMessage = status === "failed" ? (draft?.error_message ?? item.draft_error) : null;
-  const line = publishLine(failedMessage ? "failed" : status, failedMessage);
+  const undecided = status === "unconfirmed";
+  const unknown = draft?.unknown_result ?? null;
+  const line = publishLine(status, draft ? draft.error_message : item.draft_error);
   const url = draft?.published_url ?? item.draft_published_url;
 
   const quoting = mode === "quote";
@@ -195,7 +204,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           id={`reply-${evalId}`}
           rows={2}
           value={text}
-          disabled={busy || sent}
+          disabled={busy || sent || undecided}
           placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Post your ${noun}, or assign a reply model in Settings to draft one.`}
           onChange={(e) => {
             dirty.current = true;
@@ -211,7 +220,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
               <button
                 type="button"
                 onClick={() => void regenerate()}
-                disabled={generating || busy || !canDraft}
+                disabled={generating || busy || undecided || !canDraft}
                 aria-label={`Write a new ${noun}`}
                 title={canDraft ? `Write a new ${noun}` : "Assign a reply model in Settings"}
                 className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
@@ -223,7 +232,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
               </button>
             )}
             {!sent && quoting && onModeChange && (
-              <button type="button" data-testid="quote-cancel" onClick={() => onModeChange("reply")} disabled={busy} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
+              <button type="button" data-testid="quote-cancel" onClick={() => onModeChange("reply")} disabled={busy || undecided} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
                 Reply instead
               </button>
             )}
@@ -243,7 +252,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           </div>
           <div className="flex items-center gap-3">
             {near280 && <span className={`text-xs tabular-nums ${info.over ? "text-rose-600 dark:text-rose-400" : muted}`}>{280 - info.count}</span>}
-            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={busy || sent || generating || !text.trim() || info.over} onClick={() => void send()}>
+            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={busy || sent || undecided || generating || !text.trim() || info.over} onClick={() => void send()}>
               {sent ? "Sent" : busy ? "Sending" : quoting ? "Quote" : "Reply"}
             </button>
           </div>
@@ -253,21 +262,22 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
       {warnings.length > 0 && <Notice tone="warn">{warnings.join(" ")}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {line && line.action && (
-        <div className="flex items-center gap-3 text-sm" title={failedMessage ?? undefined}>
-          <span className={muted}>{line.text}</span>
+        <div className="flex items-center gap-3 text-sm">
+          <span className={muted}>{line.reason ? `${line.text}: ${line.reason}` : line.text}</span>
           <button type="button" data-testid="publish-retry" className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-bold hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800" disabled={busy || generating || !text.trim() || info.over} onClick={() => void send()}>
             {line.action}
           </button>
         </div>
       )}
-      {line && !line.action && !sent && (
+      {unknown && draft && <UnknownResultPanel result={unknown} draftId={draft.id} onDecided={(answer) => decided(draft.id, answer)} />}
+      {line && !line.action && !sent && !unknown && (
         <p aria-live="polite" className={`text-sm ${muted}`}>
           {line.text}
         </p>
       )}
       {sent && (
         <p className={`text-sm ${muted}`}>
-          Posted{" "}
+          Posted{line?.reason ? `. ${line.reason}` : ""}{" "}
           {url && (
             <a href={url} target="_blank" rel="noreferrer" className="underline">
               View on X
