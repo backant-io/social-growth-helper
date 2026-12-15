@@ -85,7 +85,8 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
+      # CI packages skip updater artifacts (no signing key). Signed updates ship from release.yml on v* tags.
+      - run: pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
@@ -117,7 +118,7 @@ jobs:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
       - name: Build AppImage, deb and rpm
-        run: pnpm tauri build --bundles appimage,deb,rpm
+        run: pnpm tauri build --bundles appimage,deb,rpm --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:

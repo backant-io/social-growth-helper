@@ -53,7 +53,10 @@ pub fn run() {
         eprintln!("file logging unavailable: {e}");
     }
     log::info!("starting Social Growth Helper {}", env!("CARGO_PKG_VERSION"));
-    let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
     // The in-window File/Edit/View/Window/Help bar only exists on Linux and Windows, where it is
     // clutter. macOS keeps its system menu bar, which lives outside the window.
     #[cfg(target_os = "macos")]

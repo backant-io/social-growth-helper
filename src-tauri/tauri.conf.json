@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "Productivity",
     "shortDescription": "Local-first X growth copilot",
     "icon": [
@@ -52,6 +53,14 @@
       "appimage": {
         "bundleMediaFramework": false
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgxRUE1QTk0OUY0Nzk3MzIKUldReWwwZWZsRnJxZ2JHMENTYUNMOTZTU05FMjBGNDlVUUZ4NklSK25BcGp6V3RJS01SV2R2Q0IK",
+      "endpoints": [
+        "https://github.com/backant-io/social-growth-helper/releases/latest/download/latest.json"
+      ]
     }
   }
 }

@@ -32,10 +32,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --test live_chrome -- --ignored 
 ## Package (macOS arm64)
 
 ```bash
-pnpm tauri build --target aarch64-apple-darwin
+pnpm tauri build --target aarch64-apple-darwin --config '{"bundle":{"createUpdaterArtifacts":false}}'
 ```
 
-Produces an ad-hoc signed `.app` and `.dmg` under `src-tauri/target/aarch64-apple-darwin/release/bundle/`. It is not notarized; on first launch use right-click, Open. Linux AppImage, deb and rpm builds are configured in `.github/workflows/ci.yml` as stubs and have not been run yet.
+Produces an ad-hoc signed `.app` and `.dmg` under `src-tauri/target/aarch64-apple-darwin/release/bundle/`. It is not notarized; on first launch use right-click, Open. Linux AppImage, deb and rpm builds run in CI.
+
+## Auto-update
+
+Signed releases (Mac + Linux) publish from `v*` tags via `.github/workflows/release.yml`. The app checks GitHub Releases and installs updates from Settings → General → Updates. See [docs/auto-update.md](docs/auto-update.md).
 
 ## Verification status
 

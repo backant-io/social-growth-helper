@@ -34,6 +34,7 @@ import { PreferencesPanel } from "../onboarding/PreferencesStep";
 import { Checklist } from "../phase3/Checklist";
 import { PublishSettings } from "../phase3/PublishSettings";
 import { CreatorSettingsPanel, FirstHourNotifications } from "./creator/CreatorSettingsPanel";
+import { checkForAppUpdate, installAppUpdate, type UpdateStatus } from "../lib/updater";
 
 interface Props {
   rules: RulesStatus | null;
@@ -267,12 +268,19 @@ export function BrowserPanel({
               {message}
             </p>
           )}
+          {info.profile_dir && (
+            <p className="text-xs text-zinc-500">
+              Managed profile (separate from personal Chrome):{" "}
+              <code className="break-all">{info.profile_dir}</code>
+            </p>
+          )}
           <Disclosure summary="Use a different browser">
             <p className="mb-2 text-zinc-500">
-              By default the app uses your installed Google Chrome with an
-              app-managed profile (cookies stay in Social Growth Helper, not your
-              everyday Chrome). Install Chrome if the path above is missing.
-              Override only for debugging — avoid Chrome for Testing; X detects it.
+              By default the app uses your installed Google Chrome with a dedicated
+              app-owned profile directory (cookies and locks never share with your
+              everyday Chrome, even when that Chrome is open). Install Chrome if the
+              path above is missing. Override only for debugging — avoid Chrome for
+              Testing; X detects it.
             </p>
             <div className="flex gap-2">
               <input
@@ -296,6 +304,58 @@ export function BrowserPanel({
           </Disclosure>
         </div>
       )}
+    </section>
+  );
+}
+
+function UpdatesPanel() {
+  const [status, setStatus] = useState<UpdateStatus>({ kind: "idle" });
+  const [busy, setBusy] = useState(false);
+
+  const runCheck = async () => {
+    setBusy(true);
+    setStatus({ kind: "checking" });
+    setStatus(await checkForAppUpdate());
+    setBusy(false);
+  };
+
+  const runInstall = async () => {
+    setBusy(true);
+    setStatus((s) =>
+      s.kind === "available" ? { kind: "downloading", version: s.version } : { kind: "downloading", version: "" },
+    );
+    setStatus(await installAppUpdate());
+    setBusy(false);
+  };
+
+  return (
+    <section className={panel} aria-labelledby="upd-h">
+      <h2 id="upd-h" className="font-display text-lg font-semibold tracking-tight">
+        Updates
+      </h2>
+      <p className="mt-2 text-sm text-zinc-500">
+        Social Growth Helper checks GitHub Releases for signed builds. You should not need to
+        reinstall manually after the first install.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button type="button" className={btn} disabled={busy} onClick={() => void runCheck()}>
+          Check for updates
+        </button>
+        {status.kind === "available" && (
+          <button type="button" className={primaryBtn} disabled={busy} onClick={() => void runInstall()}>
+            Install {status.version} and restart
+          </button>
+        )}
+      </div>
+      <p className="mt-2 text-sm text-zinc-500" role="status">
+        {status.kind === "idle" && "Not checked yet."}
+        {status.kind === "checking" && "Checking…"}
+        {status.kind === "up-to-date" && "You are on the latest release."}
+        {status.kind === "available" && `Version ${status.version} is ready.`}
+        {status.kind === "downloading" && `Downloading ${status.version}…`}
+        {status.kind === "ready" && "Update installed. Restarting…"}
+        {status.kind === "error" && status.message}
+      </p>
     </section>
   );
 }
@@ -726,6 +786,7 @@ export function SettingsPage({
           <PreferencesPanel />
           <FirstHourNotifications />
           <BrowserPanel rulesAcknowledged={rules?.acknowledged ?? false} />
+          <UpdatesPanel />
         </div>
       )}
 
