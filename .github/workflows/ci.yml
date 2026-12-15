@@ -38,6 +38,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.2
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node .gate/gate.mjs full
@@ -69,6 +72,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.2
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node .gate/gate.mjs full

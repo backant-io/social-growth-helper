@@ -424,7 +424,7 @@ mod tests {
         assert!(!dest.with_extension("zip.part").exists());
 
         let mut zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().to_string()).collect();
+        let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned()).collect();
         assert_eq!(names, vec!["manifest.json", "README.txt", "style.json", "data.db"]);
         let db_bytes = read_entry(&mut zip, "data.db", MAX_DB_BYTES).unwrap();
         for needle in ["SECRET-REF-123", "chrome-secret-path", "rules_of_engagement"] {

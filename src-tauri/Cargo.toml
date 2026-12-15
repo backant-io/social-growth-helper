@@ -25,14 +25,14 @@ futures-util = "0.3"
 async-trait = "0.1"
 base64 = "0.22"
 thiserror = "2"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 log = { version = "0.4", features = ["std"] }
 regex = "1"
 rfd = "0.15"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tauri-plugin-updater = "2.12.0"
 tauri-plugin-process = "2.3.1"
 

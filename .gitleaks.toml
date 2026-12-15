@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Invented values in the tests of the log redaction (src-tauri/src/logging.rs and src-tauri/src/diagnostics.rs)"
+regexTarget = "line"
+regexes = ['\("jwt eyJhbGciOiJIUzI1NiJ9\.', 'WARN refresh failed access_token=abc123def456 for user']
