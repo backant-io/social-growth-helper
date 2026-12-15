@@ -1,4 +1,5 @@
 use super::actions::Timing;
+use super::compose;
 use super::executor::{self, JobResult, PublishEnv};
 use super::gate::{self, Approval};
 use super::pacing::{self, PacingConfig, PacingUsage};
@@ -43,7 +44,7 @@ impl JobRunner for AppRunner {
             vision: Some(&*completion),
         };
         if a.top_level().is_some() {
-            return executor::execute_top_level(&env, a, executor::ComposeTiming::default()).await;
+            return compose::execute_top_level(&env, a, compose::ComposeTiming::default()).await;
         }
         executor::execute(&env, a).await
     }

@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod checklist;
 pub mod commands;
+pub mod compose;
 pub mod executor;
 pub mod gate;
 pub mod pacing;
@@ -13,3 +14,6 @@ pub mod vision;
 
 #[cfg(test)]
 mod fake;
+
+#[cfg(test)]
+mod flow_tests;
