@@ -2,12 +2,12 @@ import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { btn, btnPrimary, EmptyBlock, field, LoadingBlock, Modal, muted, Notice } from "../../components/ui";
 import {
   AUTO_DM_CONSENT_LINE,
-  autoDmApi,
   dmStatusLine,
   type AutoDmDraft,
   type AutoDmQueueView,
   type AutoDmTriggerKind,
 } from "../../lib/autoDm";
+import { autoDmApi } from "../../lib/autoDmApi";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));

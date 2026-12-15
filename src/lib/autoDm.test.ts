@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, autoDmApi, dmStatusLine } from "./autoDm";
+import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, dmStatusLine } from "./autoDm";
+import { autoDmApi } from "./autoDmApi";
 import { resetMockAutoDm } from "./autoDmMock";
 
 describe("Auto DM defaults", () => {

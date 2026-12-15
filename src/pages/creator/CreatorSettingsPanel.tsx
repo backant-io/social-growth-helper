@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { btn, field, muted, Notice, sectionTitle } from "../../components/ui";
-import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, autoDmApi, type AutoDmSettings } from "../../lib/autoDm";
+import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, type AutoDmSettings } from "../../lib/autoDm";
+import { autoDmApi } from "../../lib/autoDmApi";
 import { creatorApi } from "../../lib/creatorApi";
 import { DEFAULT_GROWTH_SETTINGS, growthApi, type GrowthSettings } from "../../lib/growth";
 import type { CreatorSettings, ViralThresholds } from "../../lib/types";

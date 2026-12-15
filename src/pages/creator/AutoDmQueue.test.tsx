@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_AUTO_DM_SETTINGS, autoDmApi } from "../../lib/autoDm";
+import { DEFAULT_AUTO_DM_SETTINGS } from "../../lib/autoDm";
+import { autoDmApi } from "../../lib/autoDmApi";
 import { resetMockAutoDm } from "../../lib/autoDmMock";
 import { GROWTH_VIEWS } from "./CreatorPage";
 import { AutoDmQueue } from "./AutoDmQueue";
