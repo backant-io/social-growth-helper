@@ -1,0 +1,7 @@
+id: no-suppression.rust-attribute
+language: Rust
+severity: error
+message: Delete this lint suppression and correct the code that the lint reports.
+rule:
+  any: [{ kind: attribute_item }, { kind: inner_attribute_item }]
+  regex: '^#!?\[\s*(cfg_attr\(.*,\s*)?(allow|expect)\('

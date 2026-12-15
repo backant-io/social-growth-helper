@@ -13,7 +13,7 @@ pub async fn get_json(port: u16, path: &str, timeout: Duration) -> Result<serde_
         let mut chunk = [0u8; 4096];
         loop {
             let n = stream.read(&mut chunk).await?;
-            if n == 0 || response_complete(&buf_with(&mut buf, &chunk[..n])) {
+            if n == 0 || response_complete(buf_with(&mut buf, &chunk[..n])) {
                 break;
             }
         }

@@ -1,0 +1,23 @@
+id: no-skipped-test.tsx
+language: Tsx
+severity: error
+message: A focused or skipped test proves nothing. Run the test, repair it or delete it.
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(test|it|describe|suite|bench)(\.(describe|concurrent|sequential))*\.(only|skip|todo|fixme)$' }
+        - has: { field: arguments, has: { nthChild: 1, any: [{ kind: string }, { kind: template_string }] } }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(xit|xtest|xdescribe|fit|fdescribe)$' }
+        - has: { field: arguments, has: { nthChild: 1, any: [{ kind: string }, { kind: template_string }] } }
+    - kind: pair
+      regex: '^(only|skip|todo):\s*(true|[''"`])'
+      inside:
+        kind: object
+        inside:
+          kind: arguments
+          inside:
+            kind: call_expression
+            has: { field: function, regex: '^(test|it|describe|suite)$' }

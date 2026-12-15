@@ -108,7 +108,7 @@ pub fn successful_replies(raw: &[RawReply], source: &SourcePost) -> Vec<Sample> 
             ((12..=280).contains(&n) && likes >= MIN_LIKES).then(|| Sample { parent: source.text.clone(), text: text.to_string(), likes })
         })
         .collect();
-    out.sort_by(|a, b| b.likes.cmp(&a.likes));
+    out.sort_by_key(|s| std::cmp::Reverse(s.likes));
     out.truncate(REPLIES_PER_POST);
     out
 }
@@ -244,7 +244,7 @@ pub async fn fetch_formats(browser: &BrowserService, provider: &dyn CompletionPr
     if posts_read == 0 {
         return Err(first_error.map(Into::into).unwrap_or_else(|| AppError::Other("Could not read any post.".into())));
     }
-    samples.sort_by(|a, b| b.likes.cmp(&a.likes));
+    samples.sort_by_key(|s| std::cmp::Reverse(s.likes));
     samples.truncate(MAX_SAMPLES);
     let (added, duplicates) = analyze_and_store(provider, db, profile_id, &samples).await?;
     Ok(FetchSummary { posts_read, replies_used: samples.len(), added, duplicates })

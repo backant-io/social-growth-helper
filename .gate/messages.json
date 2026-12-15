@@ -1,0 +1,10 @@
+{
+  "no-explicit-any": "Do not use any. Use unknown and narrow it, or write the real type.",
+  "consistent-type-assertions": "A cast hides a type error. Parse outer data with a schema, narrow with a discriminant or a type guard, or use satisfies.",
+  "no-non-null-assertion": "Do not use the ! assertion. Handle the missing value, or change the type so that it cannot be missing.",
+  "no-floating-promises": "Nobody waits for this promise, so its error is lost. Use await, return it, or handle the error in catch.",
+  "switch-exhaustiveness-check": "Add the missing cases, so that a new variant cannot go through in silence. {detail}",
+  "no-cycle": "These modules import each other. Move the shared part into a third module that both import.",
+  "exhaustive-deps": "Correct the dependencies, or remove the effect and calculate the value during render. {detail}",
+  "no-danger": "Raw HTML opens the page to script injection. Render elements, or sanitize in one shared component that gate.json allows."
+}

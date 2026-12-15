@@ -1,0 +1,10 @@
+id: no-unparsed-json.tsx
+language: Tsx
+severity: error
+message: The type on JSON.parse is a promise that nobody checks. Keep the value unknown and parse it with a schema or a type guard.
+ignores: ['**/*.{test,spec,e2e}.*', '**/{test,tests,__tests__,e2e}/**']
+rule:
+  kind: variable_declarator
+  all:
+    - has: { field: type, not: { regex: '^:\s*unknown$' } }
+    - has: { field: value, pattern: JSON.parse($$$A) }

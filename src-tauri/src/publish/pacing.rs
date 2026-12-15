@@ -202,7 +202,7 @@ mod tests {
 
         let (conn, profile) = db();
         set(&conn, &PacingConfig { enabled: true, min_gap_sec: 120, ..Default::default() }).unwrap();
-        crate::creator::drafts::write_audit(&conn, &profile, "d1", "ref", true, None, None, None).unwrap();
+        crate::creator::drafts::write_audit(&conn, &profile, "d1", "ref", true, None, None).unwrap();
         assert!(check_original_post(&conn, &profile, now()).unwrap().is_err(), "an OGC post blocks the next one");
         assert!(check(&conn, &profile, ActionKind::Reply, now()).unwrap().is_err(), "and blocks a reply");
         assert_eq!(check(&conn, &profile, ActionKind::Like, now()).unwrap(), Ok(()));

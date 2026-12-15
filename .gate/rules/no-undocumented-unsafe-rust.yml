@@ -1,0 +1,16 @@
+id: no-undocumented-unsafe.rust
+language: Rust
+severity: error
+message: Use a safe API. If there is none, write "// SAFETY:" above the block and tell why each condition of the unsafe call is true.
+rule:
+  kind: unsafe_block
+  not:
+    any:
+      - has: { stopBy: end, any: [{ kind: line_comment }, { kind: block_comment }], regex: 'SAFETY:' }
+      - follows: &safety
+          any: [{ kind: line_comment }, { kind: block_comment }]
+          regex: 'SAFETY:'
+          stopBy: { not: { any: [{ kind: line_comment }, { kind: block_comment }, { kind: attribute_item }] } }
+      - inside:
+          stopBy: { any: [{ kind: block }, { kind: source_file }, { kind: declaration_list }] }
+          follows: *safety

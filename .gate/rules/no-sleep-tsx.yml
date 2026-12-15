@@ -1,0 +1,10 @@
+id: no-sleep.tsx
+language: Tsx
+severity: error
+message: A fixed sleep makes the test slow and flaky. Wait for the condition (expect.poll, waitFor, an event) or use fake timers.
+files: ['**/*.{test,spec,e2e}.*', '**/{test,tests,__tests__,e2e}/**']
+rule:
+  any:
+    - kind: new_expression
+      regex: '^new Promise(<[^>]*>)?\(\s*\(?\w+\)?\s*=>\s*\{?\s*setTimeout\(\s*\w+\s*,[^;]*\)(\.unref\(\))?;?\s*\}?,?\s*\)$'
+    - pattern: $P.waitForTimeout($MS)

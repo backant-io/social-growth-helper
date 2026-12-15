@@ -61,7 +61,7 @@ pub fn run() {
     // clutter. macOS keeps its system menu bar, which lives outside the window.
     #[cfg(target_os = "macos")]
     let builder = builder
-        .menu(|handle| menu::build(handle))
+        .menu(menu::build)
         .on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
     let app = builder
         .setup(|app| {

@@ -10,7 +10,7 @@ pub struct MockDriver {
     running: Arc<Mutex<bool>>,
     pub fail_launch: bool,
     eval_fn: Option<EvalFn>,
-    eval_fail: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    eval_fail: Option<EvalPredicate>,
     wheel_failures: Arc<Mutex<u32>>,
     wheel_timeout_failures: Arc<Mutex<u32>>,
     wheel_custom_failures: Arc<Mutex<(u32, String)>>,
@@ -21,6 +21,7 @@ pub struct MockDriver {
 }
 
 pub type EvalFn = Arc<dyn Fn(&str) -> Value + Send + Sync>;
+type EvalPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl MockDriver {
     pub fn new() -> Self {

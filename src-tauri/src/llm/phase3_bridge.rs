@@ -6,7 +6,7 @@ use super::prompts::{get_active_prompt, resolve_prompt};
 use super::repo::{get_task_route, list_provider_accounts};
 use super::router::{LlmRouter, RouteOverride};
 use super::{LlmContentPart, LlmErrorKind, LlmMessage, LlmRequest, LlmRole, TaskType};
-use crate::completion::{Completion, CompletionError, CompletionProvider, CompletionRequest, PromptSlots, TaskSlot};
+use crate::completion::{Completion, CompletionError, CompletionProvider, CompletionRequest, TaskSlot};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -141,6 +141,7 @@ impl CompletionProvider for RouterCompletion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::completion::PromptSlots;
     use crate::llm::providers::mock::MockLlmProvider;
     use crate::llm::repo::TaskModelRoutePatch;
 
@@ -183,7 +184,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let m = Arc::new(MockLlmProvider::new(id, pt, caps.clone()));
+            let m = Arc::new(MockLlmProvider::new(id, pt, caps));
             router.register_provider(m.clone());
             mocks.push(m);
         }

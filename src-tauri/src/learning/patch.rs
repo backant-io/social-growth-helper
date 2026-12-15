@@ -3,7 +3,6 @@
 
 use super::textdiff::{line_diff, DiffLine};
 use crate::error::{AppError, AppResult};
-use crate::storage::repo;
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -446,7 +445,7 @@ pub fn apply(conn: &Connection, profile_id: &str, patch: &Patch, insight_id: Opt
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::storage::open;
+    use crate::storage::{open, repo};
     use tempfile::{tempdir, TempDir};
 
     pub(crate) fn db() -> (TempDir, Connection, String) {

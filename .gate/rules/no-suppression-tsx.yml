@@ -1,0 +1,7 @@
+id: no-suppression.tsx
+language: Tsx
+severity: error
+message: Delete this suppression and correct the code that the tool reports.
+rule:
+  any: [{ kind: comment }]
+  regex: '(eslint|oxlint|tslint|biome|ast-grep)[-_](disable|ignore)|@ts-(ignore|expect-error|nocheck)'

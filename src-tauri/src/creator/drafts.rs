@@ -304,17 +304,16 @@ pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str,
     Ok(())
 }
 
-pub fn write_audit(conn: &Connection, profile_id: &str, draft_id: &str, approval_ref: &str, success: bool, before: Option<&str>, after: Option<&str>, error: Option<&str>) -> AppResult<()> {
+pub fn write_audit(conn: &Connection, profile_id: &str, draft_id: &str, approval_ref: &str, success: bool, after: Option<&str>, error: Option<&str>) -> AppResult<()> {
     conn.execute(
         "INSERT INTO publish_audit_log (id, profile_id, target_kind, target_draft_id, approval_ref, actions_executed_json, \
-         before_screenshot_path, after_screenshot_path, success, error_message, created_at) VALUES (?1,?2,'ogc',?3,?4,?5,?6,?7,?8,?9,?10)",
+         after_screenshot_path, success, error_message, created_at) VALUES (?1,?2,'ogc',?3,?4,?5,?6,?7,?8,?9)",
         params![
             new_id(),
             profile_id,
             draft_id,
             approval_ref,
             if success { "[\"post\"]" } else { "[]" },
-            before,
             after,
             success,
             error,
@@ -405,7 +404,7 @@ mod tests {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
         let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
-        write_audit(&conn, &pid, a.draft_id(), "ref-1", true, None, Some("/a.png"), None).unwrap();
+        write_audit(&conn, &pid, a.draft_id(), "ref-1", true, Some("/a.png"), None).unwrap();
         let (kind, appr, ok): (String, String, i64) = conn
             .query_row("SELECT target_kind, approval_ref, success FROM publish_audit_log", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap();
@@ -432,7 +431,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let img = file(dir.path(), "a.png", 10);
         let d = draft(&conn, &pid, "hello");
-        let d = set_media(&conn, &pid, &d.id, &[img.clone()]).unwrap();
+        let d = set_media(&conn, &pid, &d.id, std::slice::from_ref(&img)).unwrap();
         assert_eq!(d.media_paths, vec![img.display().to_string()]);
         std::fs::remove_file(&img).unwrap();
         assert!(claim(&conn, &pid, &d.id, "hello", 280).unwrap_err().to_string().contains("does not exist"));

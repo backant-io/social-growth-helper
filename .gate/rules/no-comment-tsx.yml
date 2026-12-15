@@ -1,0 +1,23 @@
+id: no-comment.tsx
+language: Tsx
+severity: error
+message: Delete this comment. Give the code a better name, extract a function or use a type. If an external constraint is the reason, write an issue and keep only its link.
+rule:
+  all:
+    - any: [{ kind: comment }]
+    - not: { regex: '(eslint|oxlint|tslint|biome|ast-grep)[-_](disable|ignore)|@ts-(ignore|expect-error|nocheck)' }
+    - not: { regex: '^(//|/\*+)\s*(/\s*<(reference|amd-)|prettier-ignore|@vite-ignore|(webpack|turbopack)[A-Z]\w*:|[#@]\s*sourceMappingURL=|@jsx|@ts-check|@vitest-environment|[@#]__[A-Z_]+__)' }
+    - not:
+        any:
+          - regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)'
+          - follows: { any: [{ kind: comment }], regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)', stopBy: { not: { any: [{ kind: comment }] } } }
+          - precedes: { any: [{ kind: comment }], regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)', stopBy: { not: { any: [{ kind: comment }] } } }
+    - not:
+        all:
+          - not:
+              follows:
+                stopBy: end
+                not: { any: [{ kind: comment }, { kind: hash_bang_line }] }
+          - any:
+              - regex: '(?i)\b(copyright|licen[sc]ed?|SPDX-License-Identifier)\b'
+              - follows: { any: [{ kind: comment }], regex: '(?i)\b(copyright|licen[sc]ed?|SPDX-License-Identifier)\b', stopBy: end }

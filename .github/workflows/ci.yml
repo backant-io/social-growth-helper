@@ -1,4 +1,4 @@
-# Required for merge: macos-arm64 and linux-stub (checkout, install, pnpm test/typecheck, cargo test).
+# Required for merge: macos-arm64 and linux-stub (checkout, install, node .gate/gate.mjs full).
 # Do not require the packaging jobs: macos-package and linux-package. They run on every
 # pull request and on main, independently of the test jobs, and are not merge gates.
 # linux-stub keeps its name so existing branch protection still matches the test check.
@@ -22,6 +22,8 @@ jobs:
       CI: "true"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.9
@@ -32,18 +34,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - if: github.event_name == 'pull_request'
+        run: node .gate/gate.mjs full
+      - if: github.event_name == 'push'
+        run: node .gate/gate.mjs full --base ${{ github.event.before }}
 
   linux-stub:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install system packages
         run: |
           sudo apt-get update
@@ -58,12 +64,16 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - if: github.event_name == 'pull_request'
+        run: node .gate/gate.mjs full
+      - if: github.event_name == 'push'
+        run: node .gate/gate.mjs full --base ${{ github.event.before }}
 
   macos-package:
     runs-on: macos-15

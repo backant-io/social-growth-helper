@@ -1,0 +1,7 @@
+id: no-skipped-test.rust
+language: Rust
+severity: error
+message: A skipped test proves nothing. Run it, repair it or delete it. If it needs a special machine, write the reason as `#[ignore = "reason"]`.
+rule:
+  kind: attribute_item
+  regex: '^#\[\s*ignore\s*\]$'

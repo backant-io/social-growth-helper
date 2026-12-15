@@ -5,6 +5,7 @@ pub mod bench;
 pub mod repo;
 
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,8 +23,12 @@ impl EmojiPolicy {
             Self::Allowed => "allowed",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl FromStr for EmojiPolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "none" => Ok(Self::None),
             "minimal" => Ok(Self::Minimal),
@@ -37,6 +42,7 @@ impl EmojiPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum HashtagPolicy {
     None,
+    #[serde(rename = "max_1")]
     Max1,
     Allowed,
 }
@@ -49,8 +55,12 @@ impl HashtagPolicy {
             Self::Allowed => "allowed",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl FromStr for HashtagPolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "none" => Ok(Self::None),
             "max_1" => Ok(Self::Max1),
@@ -74,8 +84,12 @@ impl ExampleKind {
             Self::Ogc => "ogc",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl FromStr for ExampleKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "reply" => Ok(Self::Reply),
             "ogc" => Ok(Self::Ogc),
@@ -172,4 +186,19 @@ pub struct ImportCandidate {
     pub source: String,
     pub author_handle: Option<String>,
     pub external_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policies_from_the_style_page_are_accepted_and_round_trip() {
+        for (emoji, hashtag) in [("none", "none"), ("minimal", "max_1"), ("allowed", "allowed")] {
+            let input: StyleGuideInput =
+                serde_json::from_value(serde_json::json!({ "free_text_guide": "g", "emoji_policy": emoji, "hashtag_policy": hashtag })).unwrap();
+            assert_eq!((input.emoji_policy.as_str(), input.hashtag_policy.as_str()), (emoji, hashtag));
+            assert_eq!(serde_json::to_value(input.hashtag_policy).unwrap(), hashtag);
+        }
+    }
 }

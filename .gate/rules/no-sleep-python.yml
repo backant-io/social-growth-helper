@@ -1,0 +1,8 @@
+id: no-sleep.python
+language: Python
+severity: error
+message: A fixed sleep makes the test slow and flaky. Wait for the condition with a time limit, or control the clock.
+files: ['**/test_*.py', '**/*_test.py', '**/tests/**', '**/conftest.py']
+rule:
+  kind: call
+  has: { field: function, regex: '^((time|asyncio)\.)?sleep$' }

@@ -1,0 +1,12 @@
+id: no-swallowed-error.python
+language: Python
+severity: error
+message: This code hides an error. Catch the exact exception and handle it, or let it go up.
+rule:
+  kind: except_clause
+  any:
+    - regex: '^except\s*:'
+      not: { has: { stopBy: end, kind: raise_statement } }
+    - has:
+        kind: block
+        has: { nthChild: { position: 1, ofRule: { not: { kind: comment } } }, any: [{ kind: pass_statement }, { regex: '^\.\.\.$' }] }

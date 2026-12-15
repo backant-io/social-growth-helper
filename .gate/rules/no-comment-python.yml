@@ -1,0 +1,23 @@
+id: no-comment.python
+language: Python
+severity: error
+message: Delete this comment. Give the code a better name, extract a function or use a type. If an external constraint is the reason, write an issue and keep only its link.
+rule:
+  all:
+    - any: [{ kind: comment }]
+    - not: { regex: '#\s*(noqa|type:\s*ignore|pyright:\s*ignore|pylint:\s*disable|ruff:\s*noqa|ast-grep[-_]ignore)' }
+    - not: { regex: '^#(!|.*coding[:=]\s*[-\w.]+|\s*fmt: (on|off|skip)|\s*/// )' }
+    - not:
+        any:
+          - regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)'
+          - follows: { any: [{ kind: comment }], regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)', stopBy: { not: { any: [{ kind: comment }] } } }
+          - precedes: { any: [{ kind: comment }], regex: 'https?://\S*(/issues?/|/pulls?/|/merge_requests/|/browse/[A-Z]|rfc|spec\b|specs?[./]|linear\.app|w3\.org|whatwg\.org|tc39|bugzilla|crbug|bugs\.|datatracker|iso\.org|unicode\.org)', stopBy: { not: { any: [{ kind: comment }] } } }
+    - not:
+        all:
+          - not:
+              follows:
+                stopBy: end
+                not: { any: [{ kind: comment }] }
+          - any:
+              - regex: '(?i)\b(copyright|licen[sc]ed?|SPDX-License-Identifier)\b'
+              - follows: { any: [{ kind: comment }], regex: '(?i)\b(copyright|licen[sc]ed?|SPDX-License-Identifier)\b', stopBy: end }

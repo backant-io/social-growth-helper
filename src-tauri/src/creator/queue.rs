@@ -32,7 +32,9 @@ pub struct QueueItem {
 
 const COLS: &str = "q.id, q.draft_id, q.scheduled_for, q.position, q.created_at, q.thread_id, q.thread_index";
 
-fn row(r: &Row) -> rusqlite::Result<(String, String, Option<String>, i64, String, Option<String>, Option<i64>)> {
+type QueueRow = (String, String, Option<String>, i64, String, Option<String>, Option<i64>);
+
+fn row(r: &Row) -> rusqlite::Result<QueueRow> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
 }
 

@@ -1,0 +1,24 @@
+id: no-sleep.rust
+language: Rust
+severity: error
+message: A sleep hides a race. Wait on the channel, condition variable, join handle or event that you need.
+rule:
+  kind: call_expression
+  has: { field: function, regex: '^(std::)?thread::sleep$' }
+---
+id: no-sleep.rust-test-module
+language: Rust
+severity: error
+message: A fixed sleep makes the test slow and flaky. Wait for the event with a time limit, or use tokio::time::pause.
+ignores: ['**/tests/**']
+rule:
+  all:
+    - &sleep { kind: call_expression, has: { field: function, regex: '^((tokio::)?time::)?sleep$' } }
+    - matches: rust-test-code
+---
+id: no-sleep.rust-test-file
+language: Rust
+severity: error
+message: A fixed sleep makes the test slow and flaky. Wait for the event with a time limit, or use tokio::time::pause.
+files: ['**/tests/**']
+rule: { kind: call_expression, has: { field: function, regex: '^((tokio::)?time::)?sleep$' } }

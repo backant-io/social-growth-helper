@@ -1,0 +1,19 @@
+id: no-swallowed-error.rust
+language: Rust
+severity: error
+message: This code hides an error. Use ? to return it, or handle the Err case and record it.
+ignores: ['**/tests/**', '**/{tests,test}.rs', '**/*_{test,tests}.rs', '**/benches/**', '**/examples/**']
+rule:
+  all:
+    - any:
+        - kind: let_declaration
+          all:
+            - has: { field: pattern, regex: '^_$' }
+            - has: { field: value, any: [{ kind: call_expression }, { kind: await_expression }] }
+            - not:
+                has:
+                  field: value
+                  regex: '(\.(send|try_send|flush|shutdown|close|kill|wait|join)|\bremove_(file|dir|dir_all))\([^()]*(\([^()]*\)[^()]*)*\)(\.await)?$'
+        - kind: expression_statement
+          has: { pattern: $X.ok() }
+    - not: { matches: rust-test-code }

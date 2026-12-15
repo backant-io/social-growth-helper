@@ -394,11 +394,9 @@ fn sync_profile_state_if_newer(src_profile: &Path, dst_profile: &Path) -> bool {
     let cookies_rel = cookie_db_rel(src_profile);
     let dst_cookies = dst_profile.join(&cookies_rel);
     let _ = std::fs::create_dir_all(dst_profile.join("Default"));
-    for root_file in ["Local State"] {
-        let s = src_profile.join(root_file);
-        if s.is_file() {
-            let _ = std::fs::copy(&s, dst_profile.join(root_file));
-        }
+    let local_state = src_profile.join("Local State");
+    if local_state.is_file() {
+        let _ = std::fs::copy(&local_state, dst_profile.join("Local State"));
     }
     if let Some(dir) = dst_cookies.parent() {
         let _ = std::fs::create_dir_all(dir);

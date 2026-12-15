@@ -191,7 +191,7 @@ pub fn check_text_constraints(
     ConstraintCheck {
         passed: violations.is_empty(),
         char_count,
-        max_reply_chars: max_reply_chars,
+        max_reply_chars,
         banned_hits,
         emoji_count,
         hashtag_count,

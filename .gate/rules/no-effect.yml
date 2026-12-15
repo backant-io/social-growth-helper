@@ -1,0 +1,9 @@
+id: no-effect.tsx
+language: Tsx
+severity: error
+message: Do not use an effect. Calculate the value during render, do the work in the event handler, reset state with key, or use useSyncExternalStore or a data hook.
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: '^(React\.)?use(Layout|Insertion)?Effect$'

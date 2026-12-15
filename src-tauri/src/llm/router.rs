@@ -342,7 +342,7 @@ impl LlmRouter {
             return Ok((first, None));
         };
 
-        if let Some(val) = Self::validate_raw_against_schema(&first, spec).ok() {
+        if let Ok(val) = Self::validate_raw_against_schema(&first, spec) {
             return Ok((first, Some(val)));
         }
 

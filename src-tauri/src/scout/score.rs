@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn rubric_gets_current_preferences_appended() {
-        let prefs = Preferences { niche_topics: vec!["local-first".into()], prefer_accounts: vec!["a".into()], avoid_accounts: vec!["spam".into()], languages: vec!["en".into(), "de".into()], ..Default::default() };
+        let prefs = Preferences { niche_topics: vec!["local-first".into()], prefer_accounts: vec!["a".into()], avoid_accounts: vec!["spam".into()], languages: vec!["en".into(), "de".into()] };
         let r = rubric_with_preferences(DEFAULT_RUBRIC, &prefs);
         assert!(r.starts_with("Score each post") && r.contains("local-first") && r.contains("@a") && r.contains("@spam") && r.contains("en, de"));
     }

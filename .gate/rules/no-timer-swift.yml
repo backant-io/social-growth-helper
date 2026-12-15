@@ -1,0 +1,7 @@
+id: no-timer.swift
+language: Swift
+severity: error
+message: A delay hides a race. Wait for the completion handler, the notification or the async result that you need.
+rule:
+  kind: call_expression
+  regex: '^DispatchQueue\b[^({]*\.asyncAfter\b'
