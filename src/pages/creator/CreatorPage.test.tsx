@@ -93,13 +93,19 @@ describe("Draft row", () => {
   const row = (over: Partial<OgcDraft>) => renderToStaticMarkup(<DraftRow draft={draft(over)} threshold={0.5} maxChars={280} locked={false} onChanged={() => undefined} onRemoved={() => undefined} />);
 
   it("asks the owner to decide an unknown result, and shows no Post button until then", () => {
-    const html = row({ status: "unconfirmed", unknown_result: { draft_id: "d1", what: "your own post of 2026-12-14 21:05 UTC", look_url: "https://x.com/me" } });
+    const html = row({ status: "unconfirmed", unknown_result: { draft_id: "d1", what: "your own post of 2026-12-14 21:05 UTC", look_url: "https://x.com/me", text_known: true, can_deny: true } });
     for (const part of ["Not confirmed yet. Is it on X?", 'href="https://x.com/me"', ">Look on X<", ">It is on X<", ">It is not on X, post again<"]) expect(html).toContain(part);
     expect(html).not.toContain(">Post<");
   });
 
+  it("offers no way to post an old text again, because it can differ from the text on X", () => {
+    const html = row({ status: "unconfirmed", unknown_result: { draft_id: "d1", what: "your own post", look_url: "https://x.com/me", text_known: false, can_deny: false } });
+    for (const part of ["The text can be different from the text on X.", ">Look on X<", ">It is on X<", ">Discard<"]) expect(html).toContain(part);
+    expect(html).not.toContain("post again");
+  });
+
   it("names the other draft with the same text and shows why a post did not go out", () => {
-    const blocked = row({ status: "draft", unknown_result: { draft_id: "d2", what: "your reply to @naval of 2026-12-14 21:05 UTC", look_url: "https://x.com/naval/status/1" } });
+    const blocked = row({ status: "draft", unknown_result: { draft_id: "d2", what: "your reply to @naval of 2026-12-14 21:05 UTC", look_url: "https://x.com/naval/status/1", text_known: true, can_deny: true } });
     expect(blocked).toContain("The same text in your reply to @naval of 2026-12-14 21:05 UTC is not confirmed yet.");
     expect(blocked).toContain(">It is not on X<");
     expect(row({ status: "failed", error_message: "The compose box did not appear." })).toContain("Didn&#x27;t post: The compose box did not appear.");

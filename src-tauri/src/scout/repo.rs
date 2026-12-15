@@ -359,7 +359,7 @@ pub fn queue(conn: &Connection, profile_id: &str, threshold: f64, now_unix: i64,
              WHERE d2.evaluation_id = e.id AND d2.status <> 'discarded'
              ORDER BY d2.created_at DESC LIMIT 1
          )
-         WHERE o.profile_id = ?1 AND e.status IN ('queued', 'drafted') AND (d.status = 'unconfirmed' OR (e.potential_score >= ?2 AND e.created_at >= ?3))
+         WHERE o.profile_id = ?1 AND e.status IN ('queued', 'drafted') AND e.potential_score >= ?2 AND e.created_at >= ?3
            AND NOT {ENGAGED_PREDICATE}
          ORDER BY e.potential_score DESC, e.created_at DESC LIMIT ?4"
     );
@@ -414,7 +414,7 @@ pub fn dismiss(conn: &Connection, evaluation_id: &str, reason: &str) -> AppResul
     if n == 0 {
         return Err(AppError::Validation("that queue entry is already handled".into()));
     }
-    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status IN ('draft', 'failed')", [evaluation_id])?;
+    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status = 'draft'", [evaluation_id])?;
     Ok(())
 }
 

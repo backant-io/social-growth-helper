@@ -8,6 +8,7 @@ pub mod compose;
 pub mod evidence;
 pub mod executor;
 pub mod gate;
+pub mod needs_answer;
 pub mod outcome;
 pub mod pacing;
 pub mod posting;

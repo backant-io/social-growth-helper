@@ -1,4 +1,5 @@
 import { inTauri } from "./api";
+import { refreshNeedsAnswer } from "./needsAnswer";
 import type { UnknownResult } from "./types";
 
 export interface PublishResultApi {
@@ -13,6 +14,8 @@ async function tell(command: string, args: Record<string, unknown>): Promise<voi
     await invoke<void>(command, args);
   } catch (e) {
     throw new Error(e instanceof Error ? e.message : String(e));
+  } finally {
+    await refreshNeedsAnswer();
   }
 }
 
@@ -21,8 +24,11 @@ export const publishResultApi: PublishResultApi = {
   isNotOnX: (draftId) => tell("publish_is_not_on_x", { draftId }),
 };
 
-export function unknownResultWords(result: UnknownResult, draftId: string): { question: string; notOnX: string } {
-  return result.draft_id === draftId
-    ? { question: "Not confirmed yet. Is it on X?", notOnX: "It is not on X, post again" }
-    : { question: `The same text in ${result.what} is not confirmed yet. Is it on X?`, notOnX: "It is not on X" };
+export function unknownResultWords(result: UnknownResult, draftId: string): { question: string; notOnX: string | null } {
+  const own = result.draft_id === draftId;
+  const deny = own ? "It is not on X, post again" : "It is not on X";
+  const question = own
+    ? `Not confirmed yet. ${result.text_known ? "" : "The text can be different from the text on X. "}Is it on X?`
+    : `The same text in ${result.what} is not confirmed yet. ${result.can_deny ? "Is it on X?" : "Answer it there first."}`;
+  return { question, notOnX: result.can_deny ? deny : null };
 }

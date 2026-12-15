@@ -249,6 +249,13 @@ pub fn set_actions(conn: &Connection, draft_id: &str, actions: &[String]) -> App
     Ok(normalized)
 }
 
+pub fn set_mode(conn: &Connection, draft_id: &str, mode: bundle::TextMode) -> AppResult<()> {
+    if bundle::draft_kind(&bundle_of(conn, draft_id)?) != mode.as_str() {
+        set_actions(conn, draft_id, &mode.actions().iter().map(|a| a.to_string()).collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
 pub fn set_status(conn: &Connection, draft_id: &str, status: &str, error: Option<&str>) -> AppResult<()> {
     conn.execute("UPDATE reply_drafts SET status = ?2, error_message = ?3 WHERE id = ?1", params![draft_id, status, error])?;
     Ok(())
@@ -279,7 +286,7 @@ pub fn bundle_of(conn: &Connection, draft_id: &str) -> AppResult<Vec<ActionKind>
 
 pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
     let mut st = conn.prepare(
-        "SELECT edited_text FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> ''
+        "SELECT edited_text FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0)
          ORDER BY published_at DESC LIMIT ?2",
     )?;
     let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;

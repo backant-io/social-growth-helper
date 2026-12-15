@@ -63,7 +63,6 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const [archived, setArchived] = useState(false);
   const [formats, setFormats] = useState<FormatRecord[] | null>(null);
   const [drafts, setDrafts] = useState<OgcDraft[]>([]);
-  const [decided, setDecided] = useState<string[]>([]);
   const [queue, setQueue] = useState<PostQueueItem[]>([]);
   const [saves, setSaves] = useState<SavedComposeDraft[]>([]);
   const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 });
@@ -153,7 +152,6 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   }, [capi]);
 
   const batch = saved.batchIds.map((id) => drafts.find((d) => d.id === id)).filter((d): d is OgcDraft => !!d && d.status !== "discarded");
-  const undecided = drafts.filter((d) => !batch.includes(d) && (d.status === "unconfirmed" || decided.includes(d.id)));
   const selected = formats?.find((f) => f.id === saved.formatId) ?? null;
   const batchEdited = batch.some((d) => !untouched(d) && d.status !== "published");
   const savedIds = new Set(saves.map((s) => s.draft_id));
@@ -262,10 +260,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     }
   };
 
-  const changed = (u: OgcDraft) => {
-    if (drafts.some((x) => x.id === u.id && x.status === "unconfirmed")) setDecided((cur) => [...cur, u.id]);
-    setDrafts((cur) => (cur.some((x) => x.id === u.id) ? cur.map((x) => (x.id === u.id ? u : x)) : [u, ...cur]));
-  };
+  const changed = (u: OgcDraft) => setDrafts((cur) => cur.map((x) => (x.id === u.id ? u : x)));
   const removed = (id: string) => {
     setDrafts((cur) => cur.filter((x) => x.id !== id));
     setQueue((cur) => cur.filter((q) => q.draft_id !== id));
@@ -275,7 +270,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     const next = Math.max(0, Math.min(MAX_THREAD_DELAY_SEC, Math.floor(sec)));
     setSettings((s) => ({ ...s, thread_delay_sec: next }));
     try {
-      setSettings(await capi.saveSettings({ ...settings, thread_delay_sec: next }));
+      setSettings(await capi.saveSettings({ ...(await capi.settings()), thread_delay_sec: next }));
     } catch (e) {
       setError(message(e));
     }
@@ -356,14 +351,8 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       )}
     </div>
   );
-  const undecidedBlock = undecided.length > 0 && (
-    <div className="divide-y divide-zinc-200 border-b border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800" aria-label="Not confirmed yet">
-      {undecided.map(row)}
-    </div>
-  );
   const queueBlock = (
     <div className="space-y-3">
-      {undecidedBlock}
       {threadControls}
       <QueuePanel items={queue} locked={locked} onChanged={setQueue} onDraftChanged={changed} />
     </div>
@@ -436,8 +425,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       </EmptyBlock>
     ) : (
       <>
-        {undecidedBlock}
-        <EmptyBlock
+          <EmptyBlock
           title="No templates yet"
           action={
             <>

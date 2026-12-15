@@ -2,6 +2,7 @@ import { useState } from "react";
 import { btn, btnPrimary, muted, Modal } from "../../components/ui";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { postConfirmMediaLine, queueWhenLabel, scheduleFromLocalInput, scheduleToLocalInput } from "../../lib/creator";
+import { outcomeLine } from "./DraftRow";
 import { UnknownResultPanel } from "../../components/UnknownResultPanel";
 import { creatorApi } from "../../lib/creatorApi";
 import { publishOwnPost } from "../../lib/publishOwnPost";
@@ -73,7 +74,8 @@ export function QueuePanel({ items, locked, onChanged, onDraftChanged }: Props) 
           return (
             <li key={item.id} className="py-3">
               <p className="text-sm leading-snug whitespace-pre-wrap">{preview(item.draft.edited_text)}</p>
-              {item.draft.unknown_result && <UnknownResultPanel result={item.draft.unknown_result} draftId={item.draft_id} onDecided={refresh} />}
+              {item.draft.unknown_result && <UnknownResultPanel result={item.draft.unknown_result} draftId={item.draft_id} onDecided={refresh} onDiscard={refresh} />}
+              {outcomeLine(item.draft)?.reason && <p className={`mt-1 text-sm ${muted}`}>{`Didn't post: ${outcomeLine(item.draft)?.reason}`}</p>}
               {postConfirmMediaLine(item.draft.media_paths) && (
                 <p className={`mt-1 text-xs ${muted}`}>{postConfirmMediaLine(item.draft.media_paths)}</p>
               )}

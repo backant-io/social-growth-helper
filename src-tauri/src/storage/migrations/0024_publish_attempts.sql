@@ -6,17 +6,18 @@ CREATE TABLE publish_attempts (
     target_handle TEXT NOT NULL DEFAULT '',
     target_post_id TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL,
+    text_known INTEGER NOT NULL DEFAULT 1,
     account TEXT,
     clicked_at TEXT NOT NULL,
-    outcome TEXT NOT NULL DEFAULT 'unknown' CHECK (outcome IN ('unknown', 'on_x', 'not_on_x')),
+    outcome TEXT NOT NULL DEFAULT 'unknown' CHECK (outcome IN ('unknown', 'on_x', 'not_on_x', 'no_click')),
     url TEXT
 );
 
 CREATE INDEX idx_publish_attempts_draft ON publish_attempts(draft_id, outcome);
 CREATE INDEX idx_publish_attempts_open ON publish_attempts(profile_id, outcome, clicked_at);
 
-INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_handle, target_post_id, body, clicked_at, outcome)
-SELECT lower(hex(randomblob(16))), d.profile_id, d.id, d.draft_kind, o.author_handle, o.platform_post_id, d.edited_text,
+INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_handle, target_post_id, body, text_known, clicked_at, outcome)
+SELECT lower(hex(randomblob(16))), d.profile_id, d.id, d.draft_kind, o.author_handle, o.platform_post_id, d.edited_text, 0,
        COALESCE((SELECT MIN(l.created_at) FROM publish_audit_log l WHERE l.target_draft_id = d.id), d.user_approved_at, d.created_at),
        CASE WHEN s.status = 'done' THEN 'on_x' ELSE 'unknown' END
 FROM reply_drafts d
@@ -56,8 +57,8 @@ WHERE d.draft_kind IN ('reply', 'quote')
 UPDATE reply_drafts SET status = 'publishing'
 WHERE status = 'failed' AND id IN (SELECT draft_id FROM publish_attempts);
 
-INSERT INTO publish_attempts (id, profile_id, draft_id, kind, body, clicked_at)
-SELECT lower(hex(randomblob(16))), d.profile_id, d.id, 'post', d.edited_text,
+INSERT INTO publish_attempts (id, profile_id, draft_id, kind, body, text_known, clicked_at)
+SELECT lower(hex(randomblob(16))), d.profile_id, d.id, 'post', d.edited_text, 0,
        COALESCE((SELECT MIN(l.created_at) FROM publish_audit_log l WHERE l.target_draft_id = d.id), d.user_approved_at, d.created_at)
 FROM ogc_drafts d
 WHERE d.status IN ('publishing', 'unconfirmed')

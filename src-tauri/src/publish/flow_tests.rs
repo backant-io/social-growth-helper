@@ -308,6 +308,7 @@ fn only_the_command_layer_can_approve_and_scout_or_drafts_cannot_publish() {
         let text = std::fs::read_to_string(&f).unwrap();
         let prod: String = text.split("#[cfg(test)]").next().unwrap_or("").lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
         let approves = prod.contains("approve_bundle(")
+            || prod.contains("approve_confirmed(")
             || prod.contains("approve_action(")
             || prod.contains("approve_top_level(")
             || prod.contains("approve_dm(");

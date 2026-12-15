@@ -49,6 +49,7 @@ pub struct Attempt {
     pub id: String,
     pub submission: Submission,
     pub account: Option<String>,
+    pub text_known: bool,
     pub clicked_at: i64,
     pub url: Option<String>,
 }
@@ -65,6 +66,8 @@ pub struct UnknownResult {
     pub draft_id: String,
     pub what: String,
     pub look_url: String,
+    pub text_known: bool,
+    pub can_deny: bool,
 }
 
 impl Attempt {
@@ -106,7 +109,7 @@ pub fn record_click(conn: &Connection, profile_id: &str, submission: &Submission
     if let Some(why) = refusal(conn, profile_id, &submission.draft_id, &submission.text)? {
         return Err(AppError::Validation(why));
     }
-    let attempt = Attempt { id: new_id(), submission: submission.clone(), account: account.map(str::to_string), clicked_at: now_epoch_secs(), url: None };
+    let attempt = Attempt { id: new_id(), submission: submission.clone(), account: account.map(str::to_string), text_known: true, clicked_at: now_epoch_secs(), url: None };
     conn.pragma_update(None, "synchronous", "FULL")?;
     let s = submission;
     let written = conn.execute(
@@ -128,20 +131,31 @@ pub fn refusal(conn: &Connection, profile_id: &str, draft_id: &str, text: &str) 
         return Ok(Some(format!("The same text in {} is not confirmed yet. Say first if it is on X.", open.what())));
     }
     let recent = now_epoch_secs() - REPEAT_WINDOW_SECS;
-    let posted = with_outcome(conn, profile_id, "on_x")?.into_iter().find(|a| a.clicked_at >= recent && same_text(&a.submission.text, text));
+    let posted = with_outcome(conn, profile_id, "on_x")?.into_iter().find(|a| a.text_known && a.clicked_at >= recent && same_text(&a.submission.text, text));
     Ok(posted.map(|a| format!("You already posted exactly this text less than 24 hours ago: {}.", a.what())))
 }
 
 pub fn unknown_result(conn: &Connection, profile_id: &str, draft_id: &str, status: &str, text: &str) -> AppResult<Option<UnknownResult>> {
+    let own = status == "unconfirmed";
     let open = match status {
         "unconfirmed" => of_draft(conn, draft_id)?.into_iter().find(|(outcome, _)| outcome == "unknown").map(|(_, a)| a),
         "variant" | "draft" | "failed" => with_outcome(conn, profile_id, "unknown")?.into_iter().find(|a| same_text(&a.submission.text, text)),
         _ => None,
     };
-    Ok(open.map(|a| UnknownResult { what: a.what(), look_url: a.look_url(), draft_id: a.submission.draft_id }))
+    let Some(a) = open else { return Ok(None) };
+    let can_deny = a.text_known || (!own && !is_unconfirmed(conn, &a.submission.draft_id)?);
+    Ok(Some(UnknownResult { what: a.what(), look_url: a.look_url(), text_known: a.text_known, can_deny, draft_id: a.submission.draft_id }))
 }
 
-const COLS: &str = "outcome, id, draft_id, kind, target_handle, target_post_id, body, account, clicked_at, url";
+fn is_unconfirmed(conn: &Connection, draft_id: &str) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM reply_drafts WHERE id = ?1 AND status = 'unconfirmed') OR EXISTS (SELECT 1 FROM ogc_drafts WHERE id = ?1 AND status = 'unconfirmed')",
+        [draft_id],
+        |r| r.get(0),
+    )?)
+}
+
+const COLS: &str = "outcome, id, draft_id, kind, target_handle, target_post_id, body, account, clicked_at, url, text_known";
 
 fn with_outcome(conn: &Connection, profile_id: &str, outcome: &str) -> AppResult<Vec<Attempt>> {
     let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM publish_attempts WHERE profile_id = ?1 AND outcome = ?2 ORDER BY clicked_at"))?;
@@ -161,7 +175,7 @@ fn read(mut rows: rusqlite::Rows<'_>) -> AppResult<Vec<(String, Attempt)>> {
         let (id, kind, clicked_at): (String, String, String) = (r.get(1)?, r.get(3)?, r.get(8)?);
         let clicked_at = parse_ts(&clicked_at).ok_or_else(|| AppError::Other(format!("publish attempt {id} has no valid time: {clicked_at}")))?;
         let submission = Submission { draft_id: r.get(2)?, kind: TextKind::parse(&kind)?, target_handle: r.get(4)?, target_post_id: r.get(5)?, text: r.get(6)? };
-        found.push((r.get(0)?, Attempt { id, submission, account: r.get(7)?, clicked_at, url: r.get(9)? }));
+        found.push((r.get(0)?, Attempt { id, submission, account: r.get(7)?, text_known: r.get(10)?, clicked_at, url: r.get(9)? }));
     }
     Ok(found)
 }
@@ -179,6 +193,11 @@ pub fn mark_on_x(conn: &Connection, attempt_id: &str, url: Option<&str>) -> AppR
     Ok(())
 }
 
+pub fn mark_no_click(conn: &Connection, attempt_id: &str) -> AppResult<()> {
+    conn.execute("UPDATE publish_attempts SET outcome = 'no_click' WHERE id = ?1 AND outcome = 'unknown'", [attempt_id])?;
+    Ok(())
+}
+
 pub fn owner_says_on_x(conn: &Connection, draft_id: &str, url: Option<&str>) -> AppResult<()> {
     let open = of_draft(conn, draft_id)?.into_iter().find(|(outcome, _)| outcome == "unknown");
     let (_, attempt) = open.ok_or_else(already_known)?;
@@ -189,6 +208,10 @@ pub fn owner_says_on_x(conn: &Connection, draft_id: &str, url: Option<&str>) -> 
 }
 
 pub fn owner_says_not_on_x(conn: &Connection, draft_id: &str) -> AppResult<()> {
+    let old = of_draft(conn, draft_id)?.iter().any(|(outcome, a)| outcome == "unknown" && !a.text_known);
+    if old && is_unconfirmed(conn, draft_id)? {
+        return Err(AppError::Validation("The text on X can be different from this text. Discard this draft and write a new one.".into()));
+    }
     let changed = conn.execute("UPDATE publish_attempts SET outcome = 'not_on_x' WHERE draft_id = ?1 AND outcome = 'unknown'", [draft_id])?;
     if changed == 0 {
         return Err(already_known());

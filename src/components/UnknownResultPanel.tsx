@@ -7,9 +7,10 @@ interface Props {
   result: UnknownResult;
   draftId: string;
   onDecided: (answer: "on_x" | "not_on_x") => Promise<void>;
+  onDiscard: () => Promise<void>;
 }
 
-export function UnknownResultPanel({ result, draftId, onDecided }: Props) {
+export function UnknownResultPanel({ result, draftId, onDecided, onDiscard }: Props) {
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,9 +42,16 @@ export function UnknownResultPanel({ result, draftId, onDecided }: Props) {
         <button type="button" className={btn} disabled={busy} onClick={() => void decide("on_x")}>
           It is on X
         </button>
-        <button type="button" className={btn} disabled={busy} onClick={() => void decide("not_on_x")}>
-          {words.notOnX}
-        </button>
+        {words.notOnX && (
+          <button type="button" className={btn} disabled={busy} onClick={() => void decide("not_on_x")}>
+            {words.notOnX}
+          </button>
+        )}
+        {!words.notOnX && result.draft_id === draftId && (
+          <button type="button" className={btn} disabled={busy} onClick={() => void onDiscard()}>
+            Discard
+          </button>
+        )}
       </div>
       {error && <p className="text-rose-600 dark:text-rose-400">{error}</p>}
     </div>

@@ -3,7 +3,7 @@ import { UnknownResultPanel } from "../components/UnknownResultPanel";
 import { listen } from "../lib/api";
 import { p3 } from "./api";
 import { enqueueGeneration } from "./genQueue";
-import { bundleForMode, charInfo, modeOfBundle, publishLine, type ComposeMode } from "./logic";
+import { charInfo, publishLine } from "./logic";
 import type { DraftView, QueueItem } from "./types";
 import { muted, Notice } from "./ui";
 
@@ -13,9 +13,6 @@ interface Props {
   canDraft: boolean;
   onDismiss: (reason: string) => void;
   onChanged: () => void;
-  /** "quote" publishes the text as a quote post of the original; "reply" (default) posts it under the post. */
-  mode?: ComposeMode;
-  onModeChange?: (mode: ComposeMode) => void;
   /** Opens the draft for posts outside the Scout queue (First hour). Defaults to the Scout evaluation's draft. */
   openDraft?: () => Promise<DraftView>;
   /** False leaves the box empty until the user asks for a draft. */
@@ -25,7 +22,7 @@ interface Props {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The reply that sits under a post card: pre-filled, editable in place, one control for a fresh version. */
-export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply", onModeChange, openDraft, autoDraft = true }: Props) {
+export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true }: Props) {
   const evalId = item.evaluation_id;
   const openRef = useRef(openDraft);
   openRef.current = openDraft;
@@ -113,27 +110,15 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     return () => void off.then((f) => f());
   }, [draft, onChanged]);
 
-  const modeApplied = useRef<ComposeMode>("reply");
-  useEffect(() => {
-    if (!draft || draft.status === "published" || draft.status === "unconfirmed" || draft.status === "queued_for_publish" || draft.status === "publishing") return;
-    const current = modeOfBundle(draft.actions);
-    if (current === mode) {
-      modeApplied.current = mode;
-      return;
+  const replyInstead = async () => {
+    if (!draft) return;
+    setError(null);
+    try {
+      setDraft(await p3.draftSetMode(draft.id, "reply"));
+    } catch (e) {
+      setError(message(e));
     }
-    if (modeApplied.current === mode) return;
-    modeApplied.current = mode;
-    void (async () => {
-      try {
-        const switched = await p3.draftSetActions(draft.id, bundleForMode(mode));
-        setDraft(switched);
-      } catch (e) {
-        setError(message(e));
-        modeApplied.current = current;
-        onModeChange?.(current);
-      }
-    })();
-  }, [mode, draft, onModeChange]);
+  };
 
   const regenerate = async () => {
     const d = draft ?? (await open().catch(() => null));
@@ -150,10 +135,13 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
     const body = text.trim();
     if (!body) return;
     setError(null);
+    if (!draft) {
+      setDraft(await open().catch((e: unknown) => (setError(message(e)), null)));
+      return;
+    }
+    const d = draft;
     setSending(true);
     try {
-      const d = draft ?? (await open());
-      if (modeOfBundle(d.actions) !== mode) await p3.draftSetActions(d.id, bundleForMode(mode));
       const saved = await p3.draftSaveEdit(d.id, body);
       setDraft(saved);
       const found = await p3.draftCheck(d.id);
@@ -162,7 +150,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
         setSending(false);
         return;
       }
-      await p3.publishDraft(d.id, body);
+      await p3.publishDraft(d.id, body, d.kind);
       const after = await p3.draftGet(d.id);
       setDraft(after);
       if (after.status !== "queued_for_publish" && after.status !== "publishing") setSending(false);
@@ -189,7 +177,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
   const line = publishLine(status, draft ? draft.error_message : item.draft_error);
   const url = draft?.published_url ?? item.draft_published_url;
 
-  const quoting = mode === "quote";
+  const quoting = draft?.kind === "quote";
   const noun = quoting ? "quote" : "reply";
 
   const near280 = info.count > 240;
@@ -231,8 +219,8 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
                 </svg>
               </button>
             )}
-            {!sent && quoting && onModeChange && (
-              <button type="button" data-testid="quote-cancel" onClick={() => onModeChange("reply")} disabled={busy || undecided} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
+            {!sent && quoting && (
+              <button type="button" data-testid="quote-cancel" onClick={() => void replyInstead()} disabled={busy || undecided} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
                 Reply instead
               </button>
             )}
@@ -269,7 +257,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, mode = "reply",
           </button>
         </div>
       )}
-      {unknown && draft && <UnknownResultPanel result={unknown} draftId={draft.id} onDecided={(answer) => decided(draft.id, answer)} />}
+      {unknown && draft && <UnknownResultPanel result={unknown} draftId={draft.id} onDecided={(answer) => decided(draft.id, answer)} onDiscard={() => p3.draftDiscard(draft.id, null).then(onChanged).catch((e) => setError(message(e)))} />}
       {line && !line.action && !sent && !unknown && (
         <p aria-live="polite" className={`text-sm ${muted}`}>
           {line.text}

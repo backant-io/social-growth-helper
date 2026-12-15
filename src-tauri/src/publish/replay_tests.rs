@@ -403,10 +403,10 @@ async fn a_reply_is_not_stuck_when_chrome_does_not_start() {
         repo::save_edit(&conn, &d, "my words").unwrap();
         d
     };
-    let first = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into()).await.map_err(|e| e.to_string());
+    let first = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply).await.map_err(|e| e.to_string());
     assert!(first.is_err());
     let jobs = app.state::<crate::phase3::Phase3>().publish.pending();
-    let again = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into()).await.map_err(|e| e.to_string());
+    let again = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply).await.map_err(|e| e.to_string());
     let status = repo::get_view(&st.db.lock().unwrap(), &d).unwrap().status;
     assert_ne!(status, "queued_for_publish", "jobs={jobs} first={first:?} again={again:?}");
 }

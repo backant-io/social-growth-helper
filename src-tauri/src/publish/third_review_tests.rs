@@ -1,13 +1,17 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::{JobResult, PublishEnv};
-use super::gate::Approval;
+use super::gate::{approve_confirmed, Approval, Confirmed};
+use super::needs_answer;
+use super::outcome::{owner_says_not_on_x, owner_says_on_x};
 use super::queue::JobRunner;
 use super::replay_tests::{compose, own_post, Compose, Fault, Rig};
 use crate::browser::mock::MockDriver;
 use crate::browser::service::BrowserService;
 use crate::control::{KillSwitch, NullSink};
 use crate::creator::{drafts as ogc, queue, saves};
+use crate::drafts::attempts::{self, Submission, TextKind};
+use crate::drafts::bundle::TextMode;
 use crate::drafts::repo::testutil::*;
 use crate::growth::first_hour;
 use crate::phase3::Phase3;
@@ -24,6 +28,11 @@ async fn pause_before_the_click_stops_the_reply() {
     let res = r.click_publish().await;
     assert!(r.page.kill.is_engaged());
     assert_eq!(r.on_x(), 0, "paused before the click, but the reply went out: {res:?} {:?}", r.shown());
+    assert_eq!(r.shown().0, "failed", "the app knows that it did not click");
+    r.page.kill.release();
+    r.page.x.0.lock().unwrap().engage_on_look = None;
+    assert!(r.click_publish().await.ok);
+    assert_eq!(r.on_x(), 1);
 }
 
 struct Runner<'a> { st: &'a AppState, page: Compose, pause: bool }
@@ -92,10 +101,8 @@ async fn an_unknown_first_hour_reply_stays_visible_after_a_day() {
     r.click_publish().await;
     assert_eq!(r.shown().0, "unconfirmed");
     let c = r.db.lock().unwrap();
-    let seen = |at: i64| first_hour::list(&c, &r.pid, at).unwrap().iter().flat_map(|p| p.replies.iter()).filter(|x| x.draft_status.as_deref() == Some("unconfirmed")).count();
-    assert_eq!(seen(now), 1);
-    let scout = crate::scout::repo::queue(&c, &r.pid, 0.0, now + 24 * 3600, 100).unwrap().len();
-    assert_eq!(seen(now + 24 * 3600) + scout, 1, "the reply is not confirmed, and no list shows it");
+    first_hour::unwatch(&c, &r.pid, &c.query_row("SELECT id FROM own_watched_posts", [], |x| x.get::<_, String>(0)).unwrap()).unwrap();
+    assert_eq!(listed(&c, &r.pid), [(r.draft.clone(), "unconfirmed".to_string())], "the reply is not confirmed, and no list shows it");
 }
 
 #[tokio::test]
@@ -105,14 +112,37 @@ async fn an_unknown_scout_reply_stays_visible_after_skip() {
     let e = evaluation(&conn, &o, 90.0);
     let d = crate::drafts::repo::create_for_evaluation(&conn, &pid, &e).unwrap();
     conn.execute("UPDATE reply_drafts SET status='unconfirmed' WHERE id=?1", [&d]).unwrap();
-    let n = || crate::scout::repo::queue(&conn, &pid, 0.0, now_epoch_secs(), 100).unwrap().len();
-    assert_eq!(n(), 1);
     crate::scout::repo::dismiss(&conn, &e, "other").unwrap();
-    assert_eq!(n(), 1, "the unknown reply is in no list after Skip");
+    assert_eq!(listed(&conn, &pid), [(d.clone(), "unconfirmed".to_string())], "Skip hides the post in Scout, not the open question");
+    owner_says_not_on_x_for(&conn, &pid, &d);
+}
+
+fn listed(conn: &rusqlite::Connection, pid: &str) -> Vec<(String, String)> {
+    needs_answer::list(conn, pid).unwrap().into_iter().map(|n| (n.draft_id, n.status)).collect()
+}
+
+fn owner_says_not_on_x_for(conn: &rusqlite::Connection, pid: &str, draft_id: &str) {
+    let submission = Submission { draft_id: draft_id.into(), kind: TextKind::Reply, target_handle: "a".into(), target_post_id: "9".into(), text: "words".into() };
+    attempts::record_click(conn, pid, &submission, None).unwrap();
+    owner_says_not_on_x(conn, draft_id).unwrap();
+    assert_eq!(listed(conn, pid), [(draft_id.to_string(), "failed".to_string())], "it stays until it is posted or discarded");
+    crate::drafts::repo::discard(conn, draft_id, None).unwrap();
+    assert!(listed(conn, pid).is_empty());
 }
 
 #[test]
-fn upgrade_keeps_the_text_that_was_sent_not_the_text_edited_later() {
+fn a_draft_goes_out_only_in_the_mode_that_the_owner_saw() {
+    let r = Rig::new("quote", Fault::None);
+    let c = r.db.lock().unwrap();
+    let seen = |mode| Confirmed { text: "my words".into(), mode };
+    let why = approve_confirmed(&c, &r.pid, &r.draft, &seen(TextMode::Reply), false).unwrap_err().to_string();
+    assert!(why.contains("now a quote"), "{why}");
+    let a = approve_confirmed(&c, &r.pid, &r.draft, &seen(TextMode::Quote), false).unwrap();
+    assert_eq!(a.kind(), "quote");
+}
+
+#[test]
+fn after_the_update_an_old_unknown_text_is_no_proof_and_cannot_go_out_again() {
     let mut c = rusqlite::Connection::open_in_memory().unwrap();
     let v23: Vec<_> = crate::storage::MIGRATIONS.iter().filter(|m| m.version <= 23).map(|m| crate::storage::Migration { version: m.version, name: m.name, sql: m.sql }).collect();
     crate::storage::migrate(&mut c, &v23, None).unwrap();
@@ -124,5 +154,31 @@ fn upgrade_keeps_the_text_that_was_sent_not_the_text_edited_later() {
     c.execute("UPDATE reply_drafts SET edited_text = 'edited later' WHERE id = ?1", [&d]).unwrap();
     crate::storage::migrate(&mut c, crate::storage::MIGRATIONS, None).unwrap();
     super::outcome::recover_interrupted(&c).unwrap();
-    assert!(crate::drafts::attempts::refusal(&c, &pid, "another draft", "sent text").unwrap().is_some(), "the text that is on X is not protected; stored body = {:?}", c.query_row("SELECT body FROM publish_attempts", [], |r| r.get::<_, String>(0)));
+    let view = crate::drafts::repo::get_view(&c, &d).unwrap();
+    let unknown = view.unknown_result.unwrap();
+    assert_eq!((view.status.as_str(), unknown.text_known, unknown.can_deny), ("unconfirmed", false, false));
+    assert!(owner_says_not_on_x(&c, &d).is_err(), "the owner can look only for the edited text");
+    assert_eq!(listed(&c, &pid), [(d.clone(), "unconfirmed".to_string())]);
+
+    owner_says_on_x(&c, &pid, &d, None).unwrap();
+    let view = crate::drafts::repo::get_view(&c, &d).unwrap();
+    assert_eq!((view.status.as_str(), view.error_message.as_deref()), ("published", Some("The text can be different from the text on X.")));
+    assert_eq!(attempts::refusal(&c, &pid, "another draft", "edited later").unwrap(), None, "the old text does not say what is on X");
+    assert!(crate::drafts::repo::recent_published_texts(&c, &pid, 50).unwrap().is_empty());
+}
+
+#[test]
+fn a_new_draft_with_an_old_unknown_text_is_free_after_discard_and_an_answer() {
+    let (c, pid) = db();
+    let (old, new) = (own_post(&c, &pid, "words"), own_post(&c, &pid, "words"));
+    let submission = Submission { draft_id: old.clone(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "words".into() };
+    attempts::record_click(&c, &pid, &submission, None).unwrap();
+    c.execute("UPDATE publish_attempts SET text_known = 0", []).unwrap();
+    ogc::mark_failed(&c, &pid, &old, "Not confirmed yet", true).unwrap();
+    let can_deny = || ogc::get(&c, &pid, &new).unwrap().unwrap().unknown_result.unwrap().can_deny;
+    assert!(!can_deny(), "the owner answers in the old draft first");
+    ogc::discard(&c, &pid, &old).unwrap();
+    assert!(can_deny());
+    owner_says_not_on_x(&c, &old).unwrap();
+    assert_eq!(attempts::refusal(&c, &pid, &new, "words").unwrap(), None);
 }

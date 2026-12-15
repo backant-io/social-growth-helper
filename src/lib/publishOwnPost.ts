@@ -1,4 +1,5 @@
 import type { CreatorApi } from "./creatorApi";
+import { refreshNeedsAnswer } from "./needsAnswer";
 import type { OgcDraft } from "./types";
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -9,5 +10,7 @@ export async function publishOwnPost(api: Pick<CreatorApi, "publish" | "drafts">
   } catch (e) {
     const stored = await api.drafts().catch((): OgcDraft[] => []);
     return { draft: stored.find((d) => d.id === draft.id) ?? draft, error: reason(e) };
+  } finally {
+    await refreshNeedsAnswer();
   }
 }

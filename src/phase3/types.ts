@@ -131,6 +131,8 @@ export interface StepView {
   detail: string | null;
 }
 
+export type ComposeMode = "reply" | "quote";
+
 export interface DraftView {
   id: string;
   evaluation_id: string | null;
@@ -141,7 +143,7 @@ export interface DraftView {
   outlier_score: number | null;
   breakout_flags: string[];
   author_followers: number | null;
-  kind: string;
+  kind: ComposeMode;
   initial_text: string;
   edited_text: string;
   edit_distance: number;

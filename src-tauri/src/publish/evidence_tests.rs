@@ -5,7 +5,7 @@ const CLICK: i64 = 1_700_000_000;
 
 fn attempt(kind: TextKind, text: &str) -> Attempt {
     let submission = Submission { draft_id: "d".into(), kind, target_handle: "naval".into(), target_post_id: "111".into(), text: text.into() };
-    Attempt { id: "a".into(), submission, account: Some("me".into()), clicked_at: CLICK, url: None }
+    Attempt { id: "a".into(), submission, account: Some("me".into()), text_known: true, clicked_at: CLICK, url: None }
 }
 
 fn card(id: &str, handle: &str, text: &str, at: i64) -> Card {

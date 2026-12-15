@@ -230,6 +230,9 @@ pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, 
 }
 
 pub fn after_own_post(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
+    if drafts::get(conn, profile_id, draft_id)?.is_none_or(|d| d.status != "published") {
+        return Ok(());
+    }
     queue::remove_for_draft(conn, profile_id, draft_id)?;
     saves::remove_for_draft(conn, profile_id, draft_id)?;
     crate::growth::first_hour::register_from_ogc(conn, profile_id, draft_id)?;

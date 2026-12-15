@@ -4,6 +4,8 @@ export interface UnknownResult {
   draft_id: string;
   what: string;
   look_url: string;
+  text_known: boolean;
+  can_deny: boolean;
 }
 
 export interface OgcDraft {

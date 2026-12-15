@@ -11,7 +11,7 @@
 use crate::auto_dm::drafts as auto_dm;
 use crate::creator::drafts as ogc;
 use crate::drafts::attempts;
-use crate::drafts::bundle::{text_action, ActionKind};
+use crate::drafts::bundle::{text_action, ActionKind, TextMode};
 use crate::drafts::edit::{pre_publish_problems, text_problems, DEFAULT_MAX_CHARS};
 use crate::drafts::repo;
 use crate::error::{AppError, AppResult};
@@ -123,8 +123,22 @@ fn refuse_a_repeat(conn: &Connection, profile_id: &str, draft_id: &str, text: &s
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Confirmed {
+    pub text: String,
+    pub mode: TextMode,
+}
+
+pub fn approve_confirmed(conn: &Connection, profile_id: &str, draft_id: &str, seen: &Confirmed, kill_engaged: bool) -> AppResult<Approval> {
+    let stored = crate::drafts::bundle::draft_kind(&repo::bundle_of(conn, draft_id)?);
+    if stored != seen.mode.as_str() {
+        return Err(AppError::Validation(format!("This draft is now a {stored}, not a {}. Look at it and confirm again.", seen.mode.as_str())));
+    }
+    approve_bundle(conn, profile_id, draft_id, &seen.text, kill_engaged)
+}
+
 /// The user clicked Publish and confirmed `confirmed_text` for `draft_id`.
-pub fn approve_bundle(conn: &Connection, profile_id: &str, draft_id: &str, confirmed_text: &str, kill_engaged: bool) -> AppResult<Approval> {
+pub(in crate::publish) fn approve_bundle(conn: &Connection, profile_id: &str, draft_id: &str, confirmed_text: &str, kill_engaged: bool) -> AppResult<Approval> {
     require_open(kill_engaged)?;
     require_acknowledged(conn)?;
     let view = repo::get_view(conn, draft_id)?;

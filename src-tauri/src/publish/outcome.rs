@@ -9,6 +9,8 @@ use crate::util::format_unix;
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub const NOT_CONFIRMED: &str = "Not confirmed yet";
+const OWNER_SAID_NO: &str = "You said that it is not on X.";
+const TEXT_NOT_KNOWN: &str = "The text can be different from the text on X.";
 const STOPPED_BEFORE_POST: &str = "The app stopped before anything was posted.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +41,7 @@ pub fn close_engagement(conn: &Connection, draft_id: &str, problem: Option<&str>
             prepo::mark_published(conn, draft_id, post_id.as_deref(), seen.url.as_deref())?;
             conn.execute(
                 "UPDATE reply_drafts SET published_at = ?2, error_message = ?3 WHERE id = ?1",
-                params![draft_id, format_unix(seen.clicked_at), steps_not_done(conn, draft_id)?],
+                params![draft_id, format_unix(seen.clicked_at), note_beside_posted(conn, seen)?],
             )?;
         }
         (Shown::Posted { .. }, _) => prepo::mark_published(conn, draft_id, None, None)?,
@@ -47,6 +49,12 @@ pub fn close_engagement(conn: &Connection, draft_id: &str, problem: Option<&str>
         (Shown::DidntPost(why), _) => drepo::set_status(conn, draft_id, "failed", Some(why))?,
     }
     Ok(shown)
+}
+
+fn note_beside_posted(conn: &Connection, seen: &Attempt) -> AppResult<Option<String>> {
+    let missing = steps_not_done(conn, &seen.submission.draft_id)?;
+    let notes: Vec<String> = missing.into_iter().chain((!seen.text_known).then(|| TEXT_NOT_KNOWN.to_string())).collect();
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 fn steps_not_done(conn: &Connection, draft_id: &str) -> AppResult<Option<String>> {
@@ -65,7 +73,7 @@ pub fn close_own_post(conn: &Connection, profile_id: &str, draft_id: &str, probl
     match (&shown, &standing) {
         (Shown::Posted { .. }, Standing::OnX(seen)) => {
             ogc::mark_published(conn, profile_id, draft_id, seen.url.as_deref())?;
-            conn.execute("UPDATE ogc_drafts SET published_at = ?2 WHERE id = ?1", params![draft_id, format_unix(seen.clicked_at)])?;
+            conn.execute("UPDATE ogc_drafts SET published_at = ?2, error_message = ?3 WHERE id = ?1", params![draft_id, format_unix(seen.clicked_at), (!seen.text_known).then_some(TEXT_NOT_KNOWN)])?;
         }
         (Shown::Posted { .. }, _) => ogc::mark_published(conn, profile_id, draft_id, None)?,
         (Shown::NotConfirmed, _) => ogc::mark_failed(conn, profile_id, draft_id, NOT_CONFIRMED, true)?,
@@ -120,8 +128,8 @@ pub fn owner_says_on_x(conn: &Connection, profile_id: &str, draft_id: &str, url:
 pub fn owner_says_not_on_x(conn: &Connection, draft_id: &str) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
     attempts::owner_says_not_on_x(&tx, draft_id)?;
-    tx.execute("UPDATE ogc_drafts SET status = 'draft', error_message = NULL WHERE id = ?1 AND status = 'unconfirmed'", [draft_id])?;
-    tx.execute("UPDATE reply_drafts SET status = 'draft', error_message = NULL WHERE id = ?1 AND status = 'unconfirmed'", [draft_id])?;
+    tx.execute("UPDATE ogc_drafts SET status = 'failed', error_message = ?2 WHERE id = ?1 AND status = 'unconfirmed'", [draft_id, OWNER_SAID_NO])?;
+    tx.execute("UPDATE reply_drafts SET status = 'failed', error_message = ?2 WHERE id = ?1 AND status = 'unconfirmed'", [draft_id, OWNER_SAID_NO])?;
     tx.commit()?;
     Ok(())
 }

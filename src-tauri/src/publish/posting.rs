@@ -61,6 +61,10 @@ impl Ledger<'_> {
     pub async fn press(&self, d: &dyn BrowserDriver, button: PostButton, eyes: &Lookout<'_>) -> Result<Pressed, NotPosted> {
         let account = eyes.account().await;
         let attempt = attempts::record_click(&self.db.lock().unwrap(), self.profile_id, &self.submission, account.as_deref())?;
+        if eyes.kill.is_engaged() {
+            attempts::mark_no_click(&self.db.lock().unwrap(), &attempt.id)?;
+            return Err(NotPosted::because("Stopped by the kill switch before posting."));
+        }
         if let Err(e) = d.click_point(button.x, button.y).await {
             log::warn!("the answer to the click on Post is lost for draft {}: {e}", self.submission.draft_id);
         }

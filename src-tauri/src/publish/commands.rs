@@ -2,12 +2,13 @@ use super::actions::Timing;
 use super::compose;
 use super::executor::{self, JobResult, PublishEnv};
 use super::gate::{self, Approval};
+use super::needs_answer::{self, NeedsAnswer};
 use super::outcome;
 use super::pacing::{self, PacingConfig, PacingUsage};
 use super::queue::JobRunner;
 use super::repo::{self as prepo, ActionState};
 use crate::control::EventSink;
-use crate::drafts::bundle::ActionKind;
+use crate::drafts::bundle::{ActionKind, TextMode};
 use crate::drafts::repo as drepo;
 use crate::error::{AppError, AppResult};
 use crate::phase3::{Phase3, TauriSink};
@@ -50,7 +51,7 @@ impl JobRunner for AppRunner {
     }
 
     fn finished(&self, a: &Approval) {
-        if let Some(draft_id) = a.draft_id() {
+        if let Some(draft_id) = a.draft_id().or(a.top_level().map(|(id, _, _)| id)) {
             TauriSink(self.handle.clone()).emit("publish:update", serde_json::json!({ "draft_id": draft_id }));
         }
     }
@@ -71,11 +72,11 @@ pub fn spawn_worker(app: &AppHandle) {
 /// The user pressed Publish and confirmed the exact text. Queues the whole approved bundle
 /// on the separate invisible publish browser (sharing cookies/profile state with the Scout browser).
 #[tauri::command]
-pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String) -> AppResult<()> {
+pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode) -> AppResult<()> {
     let alive = p3.publish.keep_alive(&draft_id);
     let approval = {
         let db = state.db.lock().unwrap();
-        gate::approve_bundle(&db, &state.profile_id, &draft_id, &confirmed_text, p3.kill.is_engaged())?
+        gate::approve_confirmed(&db, &state.profile_id, &draft_id, &gate::Confirmed { text: confirmed_text, mode: confirmed_mode }, p3.kill.is_engaged())?
     };
     if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
         outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;
@@ -86,6 +87,13 @@ pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, dr
         return Err(AppError::Other(WORKER_STOPPED.into()));
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn needs_answer(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<Vec<NeedsAnswer>> {
+    let db = state.db.lock().unwrap();
+    p3.publish.close_dead_jobs(&db);
+    needs_answer::list(&db, &state.profile_id)
 }
 
 #[tauri::command]

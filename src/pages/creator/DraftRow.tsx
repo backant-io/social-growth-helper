@@ -193,6 +193,10 @@ export function DraftRow({
     setError(result.error);
   }
 
+  async function discard() {
+    if (await run(async () => (await api.discard(draft.id), true))) onRemoved(draft.id);
+  }
+
   async function decided(answer: "on_x" | "not_on_x") {
     const stored = await api.drafts();
     stored.forEach(onChanged);
@@ -340,9 +344,7 @@ export function DraftRow({
               title="Discard draft"
               className={iconBtn}
               disabled={busy}
-              onClick={async () => {
-                if (await run(async () => (await api.discard(draft.id), true))) onRemoved(draft.id);
-              }}
+              onClick={() => void discard()}
             >
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" />
@@ -389,7 +391,7 @@ export function DraftRow({
 
       {draft.status === "published" && (
         <p className={`mt-2 text-sm ${muted}`}>
-          Posted
+          Posted{draft.error_message ? `. ${draft.error_message}` : ""}
           {draft.published_url && (
             <>
               {" · "}
@@ -413,7 +415,7 @@ export function DraftRow({
           {outcome.reason ? `${outcome.text}: ${outcome.reason}` : outcome.text}
         </p>
       )}
-      {draft.unknown_result && <UnknownResultPanel result={draft.unknown_result} draftId={draft.id} onDecided={decided} />}
+      {draft.unknown_result && <UnknownResultPanel result={draft.unknown_result} draftId={draft.id} onDecided={decided} onDiscard={discard} />}
       {error && <p className="mt-2 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
 
       {confirming && (
