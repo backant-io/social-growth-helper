@@ -97,7 +97,8 @@ pub fn register(conn: &Connection, profile_id: &str, post_id: &str, handle: &str
 
 /// After a Creator post publishes: watch it if X gave us its id. Our handle comes from the permalink.
 pub fn register_from_ogc(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<Option<WatchedPost>> {
-    let row: Option<(String, Option<String>, Option<String>, Option<String>, String)> = conn
+    type DraftRow = (String, Option<String>, Option<String>, Option<String>, String);
+    let row: Option<DraftRow> = conn
         .query_row(
             "SELECT status, published_post_id, published_url, published_at, edited_text FROM ogc_drafts WHERE id = ?1 AND profile_id = ?2",
             params![draft_id, profile_id],

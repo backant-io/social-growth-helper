@@ -945,14 +945,10 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                 break "browser_error".into();
             }
         };
-        match read.state.as_str() {
-            other => {
-                if let Some(halt) = BrowserState::from_page_state(other) {
-                    record_activity(env, "challenge", &format!("Scout stopped: {}", halt.message()), Some("Fix it in the X window, then press Resume."), Some(false));
-                    report_halt(env.sink, halt, "scout");
-                    break halt.as_str().into();
-                }
-            }
+        if let Some(halt) = BrowserState::from_page_state(read.state.as_str()) {
+            record_activity(env, "challenge", &format!("Scout stopped: {}", halt.message()), Some("Fix it in the X window, then press Resume."), Some(false));
+            report_halt(env.sink, halt, "scout");
+            break halt.as_str().into();
         }
 
         let cfg = FilterConfig {
@@ -1956,7 +1952,7 @@ mod tests {
         let (spread, _, m1) = stored_outlier(thread_mock(1, SPREAD), 6).await;
         let (pod, _, m2) = stored_outlier(thread_mock(1, POD), 6).await;
         let (unread, _, m3) = stored_outlier(thread_mock(1, POD), 0).await;
-        assert!(spread >= super::super::replies::REPLY_READ_MIN_OUTLIER && spread < 100.0, "candidate is strong but unclamped: {spread}");
+        assert!((super::super::replies::REPLY_READ_MIN_OUTLIER..100.0).contains(&spread), "candidate is strong but unclamped: {spread}");
         assert_eq!(((spread - pod) * 10.0).round() / 10.0, super::super::outlier::REPLY_CONCENTRATION_PENALTY);
         assert_eq!(unread, spread, "without a read there is no evidence and no delta");
         assert_eq!(status_reads(&m1), vec!["https://x.com/user0/status/1000".to_string()]);

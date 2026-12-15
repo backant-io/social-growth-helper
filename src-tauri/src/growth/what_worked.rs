@@ -372,11 +372,7 @@ mod tests {
         profile: &str,
         post: &str,
         draft: Option<&str>,
-        impressions: i64,
-        likes: i64,
-        replies: i64,
-        reposts: i64,
-        bookmarks: i64,
+        [impressions, likes, replies, reposts, bookmarks]: [i64; 5],
         text: &str,
     ) {
         conn.execute(
@@ -425,12 +421,12 @@ mod tests {
         let (conn, profile) = db();
         conn.execute("UPDATE profiles SET handle = 'pavel' WHERE id = ?1", [&profile]).unwrap();
         // Same depth/1k on the first two → baseline; post 3 deep replies; post 4 flat.
-        snap(&conn, &profile, "1", None, 1000, 1, 2, 0, 0, "first post");
-        snap(&conn, &profile, "2", None, 1000, 1, 2, 0, 0, "second post");
+        snap(&conn, &profile, "1", None, [1000, 1, 2, 0, 0], "first post");
+        snap(&conn, &profile, "2", None, [1000, 1, 2, 0, 0], "second post");
         let v = view(&conn, &profile).unwrap();
         assert_eq!((v.mature_posts, v.worked.len(), v.didnt.len()), (2, 0, 0), "no baseline below 3 posts");
-        snap(&conn, &profile, "3", None, 1000, 1, 9, 0, 0, "third post went well");
-        snap(&conn, &profile, "4", None, 1000, 1, 0, 0, 0, "fourth flopped");
+        snap(&conn, &profile, "3", None, [1000, 1, 9, 0, 0], "third post went well");
+        snap(&conn, &profile, "4", None, [1000, 1, 0, 0, 0], "fourth flopped");
         let v = view(&conn, &profile).unwrap();
         assert!(v.early);
         assert_eq!(v.worked[0].platform_post_id, "3");
@@ -446,12 +442,12 @@ mod tests {
         let (conn, profile) = db();
         conn.execute("UPDATE profiles SET handle = 'pavel' WHERE id = ?1", [&profile]).unwrap();
         // Viral reach but almost no replies/saves/reposts.
-        snap(&conn, &profile, "reach", None, 50_000, 200, 1, 0, 0, "huge impressions thin depth");
+        snap(&conn, &profile, "reach", None, [50_000, 200, 1, 0, 0], "huge impressions thin depth");
         // Modest reach, strong reply + bookmark depth.
-        snap(&conn, &profile, "depth", None, 2_000, 10, 20, 5, 15, "lower reach deeper engagement");
+        snap(&conn, &profile, "depth", None, [2_000, 10, 20, 5, 15], "lower reach deeper engagement");
         // Two more mature posts so baseline exists; mid depth.
-        snap(&conn, &profile, "mid_a", None, 5_000, 20, 4, 1, 2, "mid a");
-        snap(&conn, &profile, "mid_b", None, 5_000, 20, 4, 1, 2, "mid b");
+        snap(&conn, &profile, "mid_a", None, [5_000, 20, 4, 1, 2], "mid a");
+        snap(&conn, &profile, "mid_b", None, [5_000, 20, 4, 1, 2], "mid b");
         let v = view(&conn, &profile).unwrap();
         assert_eq!(v.worked[0].platform_post_id, "depth", "depth per 1k must beat raw impressions");
         let depth_score = v.worked[0].score.unwrap();

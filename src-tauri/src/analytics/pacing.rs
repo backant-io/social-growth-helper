@@ -213,7 +213,7 @@ pub fn note_tick_result(conn: &Connection, ok: bool, now: i64) -> AppResult<bool
     Ok(false)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostState {
     pub next_due_at: i64,
     pub fail_count: i64,
@@ -248,7 +248,7 @@ pub fn is_due(state: Option<&PostState>, now: i64) -> bool {
     }
 }
 
-fn upsert(conn: &Connection, profile_id: &str, post_id: &str, now: i64, next_due: i64, fail: i64, missing: i64, retired: bool, synced: bool) -> AppResult<()> {
+fn upsert(conn: &Connection, profile_id: &str, post_id: &str, now: i64, synced: bool, state: &PostState) -> AppResult<()> {
     conn.execute(
         "INSERT INTO analytics_sync_state (profile_id, platform_post_id, next_due_at, last_synced_at, last_attempt_at, fail_count, missing_count, retired)
          VALUES (?1, ?2, ?3, CASE WHEN ?8 THEN ?4 END, ?4, ?5, ?6, ?7)
@@ -259,7 +259,7 @@ fn upsert(conn: &Connection, profile_id: &str, post_id: &str, now: i64, next_due
            fail_count = excluded.fail_count,
            missing_count = excluded.missing_count,
            retired = excluded.retired",
-        params![profile_id, post_id, next_due, now, fail, missing, retired as i64, synced],
+        params![profile_id, post_id, state.next_due_at, now, state.fail_count, state.missing_count, state.retired as i64, synced],
     )?;
     Ok(())
 }
@@ -267,29 +267,28 @@ fn upsert(conn: &Connection, profile_id: &str, post_id: &str, now: i64, next_due
 /// A snapshot was stored: schedule the next checkpoint, or retire the post when none are left.
 pub fn mark_synced(conn: &Connection, profile_id: &str, post_id: &str, age_hours: f64, now: i64) -> AppResult<()> {
     let next = next_checkpoint_due(age_hours, now);
-    upsert(conn, profile_id, post_id, now, next.unwrap_or(i64::MAX), 0, 0, next.is_none(), true)
+    upsert(conn, profile_id, post_id, now, true, &PostState { next_due_at: next.unwrap_or(i64::MAX), retired: next.is_none(), ..Default::default() })
 }
 
 /// A load or extraction failed: retry later with backoff.
 pub fn mark_failed(conn: &Connection, profile_id: &str, post_id: &str, now: i64) -> AppResult<()> {
-    let prev = load_state(conn, profile_id, post_id)?;
-    let fails = prev.as_ref().map_or(0, |s| s.fail_count) + 1;
-    let missing = prev.as_ref().map_or(0, |s| s.missing_count);
-    upsert(conn, profile_id, post_id, now, now + backoff_secs(fails), fails, missing, false, false)
+    let prev = load_state(conn, profile_id, post_id)?.unwrap_or_default();
+    let fail_count = prev.fail_count + 1;
+    upsert(conn, profile_id, post_id, now, false, &PostState { next_due_at: now + backoff_secs(fail_count), fail_count, retired: false, ..prev })
 }
 
 /// The post page said the post no longer exists. Three of these retire it.
 pub fn mark_missing(conn: &Connection, profile_id: &str, post_id: &str, now: i64) -> AppResult<()> {
-    let prev = load_state(conn, profile_id, post_id)?;
-    let missing = prev.as_ref().map_or(0, |s| s.missing_count) + 1;
-    let fails = prev.as_ref().map_or(0, |s| s.fail_count);
-    let retired = missing >= MISSING_BEFORE_RETIRE;
-    upsert(conn, profile_id, post_id, now, if retired { i64::MAX } else { now + backoff_secs(missing) }, fails, missing, retired, false)
+    let prev = load_state(conn, profile_id, post_id)?.unwrap_or_default();
+    let missing_count = prev.missing_count + 1;
+    let retired = missing_count >= MISSING_BEFORE_RETIRE;
+    let next_due_at = if retired { i64::MAX } else { now + backoff_secs(missing_count) };
+    upsert(conn, profile_id, post_id, now, false, &PostState { next_due_at, missing_count, retired, ..prev })
 }
 
 pub fn retire(conn: &Connection, profile_id: &str, post_id: &str, now: i64) -> AppResult<()> {
-    let prev = load_state(conn, profile_id, post_id)?;
-    upsert(conn, profile_id, post_id, now, i64::MAX, prev.as_ref().map_or(0, |s| s.fail_count), prev.as_ref().map_or(0, |s| s.missing_count), true, false)
+    let prev = load_state(conn, profile_id, post_id)?.unwrap_or_default();
+    upsert(conn, profile_id, post_id, now, false, &PostState { next_due_at: i64::MAX, retired: true, ..prev })
 }
 
 pub fn mark_healed(conn: &Connection, profile_id: &str, post_id: &str, now: i64) -> AppResult<()> {

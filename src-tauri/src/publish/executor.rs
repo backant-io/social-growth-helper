@@ -327,19 +327,19 @@ fn record_top_level(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, ou
     let result = match outcome {
         ComposeOutcome::Published { url } => {
             let _ = drafts::mark_published(&db, env.profile_id, draft_id, url.as_deref());
-            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, true, None, None, None);
+            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, true, None, None);
             let published_post_id = url.as_deref().and_then(drafts::extract_status_id_from_url);
             let _ = prepo::record_event(&db, env.profile_id, published_post_id.as_deref().unwrap_or(draft_id), "ogc", "publish", true);
             JobResult { ok: true, message: None, published_post_id }
         }
         ComposeOutcome::Failed { message } => {
             let _ = drafts::mark_failed(&db, env.profile_id, draft_id, message, false);
-            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, false, None, None, Some(message));
+            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, false, None, Some(message));
             JobResult { ok: false, message: Some(message.clone()), published_post_id: None }
         }
         ComposeOutcome::Unconfirmed { message } => {
             let _ = drafts::mark_failed(&db, env.profile_id, draft_id, message, true);
-            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, false, None, None, Some(message));
+            let _ = drafts::write_audit(&db, env.profile_id, draft_id, approval_ref, false, None, Some(message));
             JobResult { ok: false, message: Some(message.clone()), published_post_id: None }
         }
     };

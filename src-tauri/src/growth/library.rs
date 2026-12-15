@@ -360,7 +360,7 @@ pub fn to_hits(conn: &Connection, profile_id: &str, posts: Vec<ScannedPost>, exc
             posted_at: p.posted_at,
         })
         .collect();
-    hits.sort_by(|a, b| rank_key(&b.metrics).cmp(&rank_key(&a.metrics)));
+    hits.sort_by_key(|h| std::cmp::Reverse(rank_key(&h.metrics)));
     hits.truncate(MAX_RESULTS);
     Ok(hits)
 }
@@ -444,7 +444,7 @@ pub fn shortlist_picks(conn: &Connection, profile_id: &str) -> AppResult<(Vec<Li
     let patterns: Vec<String> = ww.patterns.into_iter().map(|p| p.text).collect();
     let needles = pattern_needles(&patterns);
     let mut items = list(conn, profile_id, None)?;
-    items.sort_by(|a, b| pick_score(b, &niches, &needles).cmp(&pick_score(a, &niches, &needles)));
+    items.sort_by_key(|i| std::cmp::Reverse(pick_score(i, &niches, &needles)));
     items.truncate(PICK_SHORTLIST);
     Ok((items, niches, patterns))
 }

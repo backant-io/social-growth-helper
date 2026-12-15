@@ -270,7 +270,7 @@ pub fn score(c: &Candidate, niches: &[String], our_followers: Option<u64>, worke
     if ppw.is_some_and(|w| w / 7.0 > FLOOD_PER_DAY) {
         return None;
     }
-    hits.sort_by(|a, b| b.1.cmp(&a.1));
+    hits.sort_by_key(|h| std::cmp::Reverse(h.1));
     let eng = engagement(c);
     let eng_score = eng.map(|e| (e / 0.03).min(1.0)).unwrap_or(0.3);
     let cadence_score = match ppw {

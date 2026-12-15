@@ -5,6 +5,7 @@ pub mod bench;
 pub mod repo;
 
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,8 +23,12 @@ impl EmojiPolicy {
             Self::Allowed => "allowed",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl FromStr for EmojiPolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "none" => Ok(Self::None),
             "minimal" => Ok(Self::Minimal),
@@ -49,8 +54,12 @@ impl HashtagPolicy {
             Self::Allowed => "allowed",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl FromStr for HashtagPolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "none" => Ok(Self::None),
             "max_1" => Ok(Self::Max1),
@@ -74,8 +83,12 @@ impl ExampleKind {
             Self::Ogc => "ogc",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl FromStr for ExampleKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "reply" => Ok(Self::Reply),
             "ogc" => Ok(Self::Ogc),
