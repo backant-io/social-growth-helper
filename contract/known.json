@@ -1,6 +1,4 @@
 {
   "llm_list_providers -> result[].models[].provider_type": "src/lib/modelCatalog.ts fills this field from the account",
-  "llm_detect_claude_cli -> result.detection.found": "https://github.com/backant-io/social-growth-helper/issues/115",
-  "llm_detect_claude_cli -> result.detection.error": "https://github.com/backant-io/social-growth-helper/issues/115",
   "llm_xai_oauth_poll -> result.outcome": "https://github.com/backant-io/social-growth-helper/issues/115"
 }

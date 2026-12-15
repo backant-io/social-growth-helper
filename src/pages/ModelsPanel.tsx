@@ -50,7 +50,7 @@ function Dot({ status }: { status: ProviderHealth | "none" }) {
 export function ClaudeCliStatus({ detection }: { detection: ClaudeCliDetection }) {
   return (
     <p className={`text-xs ${muted}`}>
-      {detection.found ? `Found ${detection.binary_path} (${detection.version ?? "unknown version"})` : (detection.error ?? "claude not found. Install Claude Code and run claude login.")}
+      {detection.state === "missing" ? detection.auth_detail : `Found ${detection.binary_path} (${detection.version ?? "unknown version"}). ${detection.auth_detail}`}
     </p>
   );
 }

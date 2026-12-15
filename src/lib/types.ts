@@ -210,10 +210,12 @@ export interface ProviderAccountView {
 }
 
 export interface ClaudeCliDetection {
-  found: boolean;
+  state: "missing" | "installed_logged_out" | "installed_ready" | "installed_unknown_auth";
   binary_path: string | null;
   version: string | null;
-  error: string | null;
+  supports_safe_mode: boolean;
+  auth_detail: string;
+  personal_use_notice: string;
 }
 
 export interface ClaudeCliDetectionResponse {

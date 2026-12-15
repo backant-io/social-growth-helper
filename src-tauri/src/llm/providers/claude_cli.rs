@@ -139,13 +139,13 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
             } else {
                 (
                     ClaudeCliInstallState::InstalledUnknownAuth,
-                    "Claude CLI installed. Click Test to verify your `claude login` session.".into(),
+                    "Claude CLI installed. Click Connect to verify your `claude login` session.".into(),
                 )
             }
         }
         _ => (
             ClaudeCliInstallState::InstalledUnknownAuth,
-            "Claude CLI installed. Click Test to verify your `claude login` session.".into(),
+            "Claude CLI installed. Click Connect to verify your `claude login` session.".into(),
         ),
     };
 
