@@ -42,6 +42,15 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+pub fn fold_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+pub fn contains_phrase(text: &str, phrase: &str) -> bool {
+    let phrase = fold_text(phrase);
+    !phrase.is_empty() && fold_text(text).contains(&phrase)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

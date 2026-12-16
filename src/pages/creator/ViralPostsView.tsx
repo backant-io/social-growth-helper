@@ -3,7 +3,7 @@ import { btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted, Segmented } from
 import { XPostCard } from "../../components/XPostCard";
 import { candidateInsights, xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
-import { growthApi } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import type { FormatCandidate, FormatRecord, Generated } from "../../lib/types";
 
 const VISIBLE = 6;

@@ -4,7 +4,8 @@ import { btn, btnGhost, EmptyBlock, field, LoadingBlock, muted } from "../../com
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
-import { growthApi, type LibraryCandidateInput, type LibraryItem, type PickedItem, type SearchHit } from "../../lib/growth";
+import type { LibraryCandidateInput, LibraryItem, PickedItem, SearchHit } from "../../lib/growth";
+import { growthApi } from "../../lib/growthApi";
 import type { Generated } from "../../lib/types";
 import { addKeywords } from "../../phase3/logic";
 

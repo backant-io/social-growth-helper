@@ -1,7 +1,6 @@
 import type {
   AppInfo,
   BrowserInfo,
-  ClaudeCliDetectionResponse,
   ExampleKind,
   ImportCandidate,
   ModelInfo,
@@ -26,10 +25,9 @@ import type {
   TaskType,
   UsageDashboard,
   VisibleTweet,
-  XaiDeviceChallenge,
-  XaiOAuthPollResult,
 } from "./types";
 import type { BrowserStatus } from "./browserState";
+import type { ClaudeCliDetectionResponse, XaiDeviceChallenge, XaiOAuthPollResult } from "./providerSignIn";
 import { TASK_METAS } from "./types";
 import { normalizeAccount, normalizeModels } from "./modelCatalog";
 import rulesText from "../../src-tauri/src/onboarding/rules_of_engagement.md?raw";
@@ -389,10 +387,11 @@ export const api = {
   },
   async llmDetectClaudeCli(overridePath: string | null): Promise<ClaudeCliDetectionResponse> {
     if (inTauri()) return call("llm_detect_claude_cli", { overridePath });
+    const personal_use_notice =
+      "Personal single-user use only. Uses your local unmodified `claude` CLI login (`--safe-mode`). Any external distribution requires each user's own Anthropic API key or Linked Billing.";
     return {
-      detection: { found: true, binary_path: overridePath || "/usr/local/bin/claude", version: "1.0.0-preview", error: null },
-      personal_use_notice:
-        "Personal single-user use only. Uses your local unmodified `claude` CLI login (`--safe-mode`). Any external distribution requires each user's own Anthropic API key or Linked Billing.",
+      detection: { state: "installed_ready", binary_path: overridePath || "/usr/local/bin/claude", version: "1.0.0-preview", supports_safe_mode: true, auth_detail: "Signed in via `claude login`.", personal_use_notice },
+      personal_use_notice,
     };
   },
   async llmConnectClaudeCli(label: string | null, binaryPath: string | null): Promise<ProviderAccountView> {

@@ -212,39 +212,6 @@ export interface ProviderAccountView {
   personal_use_notice: string | null;
 }
 
-export interface ClaudeCliDetection {
-  found: boolean;
-  binary_path: string | null;
-  version: string | null;
-  error: string | null;
-}
-
-export interface ClaudeCliDetectionResponse {
-  detection: ClaudeCliDetection;
-  personal_use_notice: string;
-}
-
-export interface XaiDeviceChallenge {
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  verification_uri_complete: string | null;
-  expires_in: number;
-  interval: number;
-  token_endpoint: string;
-}
-
-export type DevicePollOutcome =
-  | { state: "pending"; slow_down: boolean }
-  | { state: "authorized" }
-  | { state: "expired" }
-  | { state: "denied" };
-
-export interface XaiOAuthPollResult {
-  outcome: DevicePollOutcome;
-  account: ProviderAccountView | null;
-}
-
 export interface TaskModelRoute {
   task_type: TaskType;
   provider_account_id: string | null;

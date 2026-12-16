@@ -1,6 +1,7 @@
 //! Edit distance (DRF-07) and pre-publish checks (DRF-10).
 
 use super::bundle::{text_action, ActionKind};
+use crate::util::{contains_phrase, fold_text};
 
 /// Character-level Levenshtein distance.
 pub fn edit_distance(a: &str, b: &str) -> usize {
@@ -20,10 +21,6 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 
 pub const DEFAULT_MAX_CHARS: usize = 280;
 
-fn norm(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
 /// Text-only checks shared by replies, quotes and original posts: empty, too long, banned phrase, exact repeat.
 pub fn text_problems(text: &str, max_chars: usize, banned: &[String], recent_published: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
@@ -37,11 +34,11 @@ pub fn text_problems(text: &str, max_chars: usize, banned: &[String], recent_pub
         problems.push(format!("The text is {len} characters; the limit is {max_chars}."));
     }
     for b in banned {
-        if !b.trim().is_empty() && norm(t).contains(&norm(b)) {
+        if contains_phrase(t, b) {
             problems.push(format!("Contains a banned phrase: \"{b}\"."));
         }
     }
-    if recent_published.iter().any(|r| norm(r) == norm(t)) {
+    if recent_published.iter().any(|r| fold_text(r) == fold_text(t)) {
         problems.push("You already posted exactly this text recently.".into());
     }
     problems

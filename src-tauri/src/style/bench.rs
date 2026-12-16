@@ -12,6 +12,7 @@ use crate::llm::{
     BillingLane, JsonSchemaSpec, LlmContentPart, LlmMessage, LlmRequest, LlmRole, LlmUsage,
     ProviderType, TaskType,
 };
+use crate::util::contains_phrase;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -145,12 +146,10 @@ pub fn check_text_constraints(
     hashtag_policy: HashtagPolicy,
 ) -> ConstraintCheck {
     let char_count = text.chars().count();
-    let lower = text.to_lowercase();
     let mut banned_hits = Vec::new();
     for pat in banned_patterns {
-        let p = pat.trim();
-        if !p.is_empty() && lower.contains(&p.to_lowercase()) {
-            banned_hits.push(p.to_string());
+        if contains_phrase(text, pat) {
+            banned_hits.push(pat.trim().to_string());
         }
     }
 

@@ -12,6 +12,8 @@ use crate::scout::model::{Metrics, ScrapedPost};
 use crate::scout::outlier::{evaluate_outlier, OutlierSignals};
 use crate::scout::score::{apply_outlier_and_preferences, heuristic_score, Candidate};
 use crate::storage::repo::Preferences;
+use crate::style::bench::check_text_constraints;
+use crate::style::{EmojiPolicy, HashtagPolicy};
 use crate::util::{format_unix, new_id};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -47,8 +49,17 @@ fn is_formula(cell: &str) -> bool {
     cell.starts_with(['=', '+', '@', '\t', '\r']) || (cell.starts_with('-') && cell.len() > 1 && !is_number)
 }
 
-fn cell() -> impl Strategy<Value = String> {
-    prop_oneof!["[-=+@\t\r][A-Z0-9(),\"]{0,8}", "[a-z0-9 ,\"\r\n-]{0,12}", any::<String>()]
+fn cell() -> impl Strategy<Value = serde_json::Value> {
+    let text = prop_oneof!["[-=+@\t\r][A-Z0-9(),\"]{0,8}", "[a-z0-9 ,\"\r\n-]{0,12}", any::<String>()];
+    prop_oneof![
+        text.prop_map(Into::into),
+        any::<i64>().prop_map(Into::into),
+        (-1.0f64..1.0, -300i32..300).prop_map(|(digits, exponent)| (digits * 10f64.powi(exponent)).into()),
+    ]
+}
+
+fn post_text() -> impl Strategy<Value = String> {
+    vec((phrase(), prop_oneof![Just(" "), Just("\n"), Just("  ")]), 1..8).prop_map(|parts| parts.into_iter().flat_map(|(phrase, gap)| [phrase, gap.to_string()]).collect())
 }
 
 fn words() -> impl Strategy<Value = String> {
@@ -88,7 +99,7 @@ proptest! {
     fn an_exported_table_opens_with_the_same_cells_and_no_formula(rows in vec(vec(cell(), 3), 1..4)) {
         let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let result = WidgetQueryResult {
-            rows: rows.iter().map(|row| columns.iter().cloned().zip(row.iter().map(|cell| cell.as_str().into())).collect()).collect(),
+            rows: rows.iter().map(|row| columns.iter().cloned().zip(row.iter().cloned()).collect()).collect(),
             row_count: rows.len(),
             columns,
             truncated: false,
@@ -98,8 +109,12 @@ proptest! {
         let opened = read_csv(&to_csv(&result));
         prop_assert_eq!(opened.len(), rows.len() + 1);
         for (shown, original) in opened[1..].iter().flatten().zip(rows.iter().flatten()) {
-            prop_assert!(!is_formula(shown), "{:?} runs as a formula", shown);
-            prop_assert!(shown == original || shown.strip_prefix('\'') == Some(original), "{:?} became {:?}", original, shown);
+            if let Some(original) = original.as_str() {
+                prop_assert!(!is_formula(shown), "{:?} runs as a formula", shown);
+                prop_assert!(shown == original || shown.strip_prefix('\'') == Some(original), "{:?} became {:?}", original, shown);
+            } else {
+                prop_assert_eq!(shown.parse::<f64>().ok(), original.as_f64());
+            }
         }
     }
 
@@ -117,7 +132,7 @@ proptest! {
 
     #[test]
     fn a_suggested_post_always_passes_the_check_before_publishing(
-        texts in vec(vec(phrase(), 1..8).prop_map(|parts| parts.join(" ")), 1..6),
+        texts in vec(post_text(), 1..6),
         banned in vec(phrase(), 0..3),
         max_chars in 1usize..60,
     ) {
@@ -126,6 +141,12 @@ proptest! {
         for post in parse_variants(&reply, max_chars, &banned).unwrap_or_default() {
             prop_assert_eq!(text_problems(&post, max_chars, &banned, &[]), Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn a_suggested_reply_has_no_phrase_that_the_check_before_publishing_refuses(text in post_text(), banned in vec(phrase(), 0..3)) {
+        let check = check_text_constraints(&text, &banned, 280, EmojiPolicy::Minimal, HashtagPolicy::None);
+        prop_assert_eq!(check.passed, text_problems(&text, 280, &banned, &[]).is_empty());
     }
 
     #[test]
