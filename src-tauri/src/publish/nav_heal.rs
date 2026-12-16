@@ -206,6 +206,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn poisoned_session_recovers_only_after_relaunch_not_after_retries_alone() {
+        let fails = Arc::new(Mutex::new(100u32));
+        let running = Arc::new(Mutex::new(true));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let browser = BrowserService::new(Box::new(SharedFlaky {
+            fails_left: fails.clone(),
+            calls: calls.clone(),
+            running: running.clone(),
+        }));
+        let kill = KillSwitch::new(false);
+        let err = open_url(&browser, "https://x.com/naval/status/1", &kill, None).await.unwrap_err();
+        assert!(err.contains("after 8 retries"), "without relauncher, poison must exhaust retries: {err}");
+
+        *fails.lock().unwrap() = 100;
+        *running.lock().unwrap() = true;
+        calls.lock().unwrap().clear();
+        let relaunch = ClearFailsOnRelaunch {
+            fails: fails.clone(),
+            times: AtomicU32::new(0),
+            running: running.clone(),
+        };
+        open_url(&browser, "https://x.com/naval/status/1", &kill, Some(&relaunch)).await.unwrap();
+        assert!(relaunch.times.load(Ordering::SeqCst) >= 1);
+        assert!(calls.lock().unwrap().iter().any(|c| c == "close"));
+    }
+
+    #[tokio::test]
     async fn hard_error_fails_immediately() {
         struct HardNav;
         #[async_trait]
