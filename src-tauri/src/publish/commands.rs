@@ -22,6 +22,18 @@ pub struct AppRunner {
     pub handle: AppHandle,
 }
 
+struct PublishRelauncher {
+    handle: AppHandle,
+}
+
+#[async_trait::async_trait]
+impl crate::scout::session::BrowserRelauncher for PublishRelauncher {
+    async fn relaunch(&self) -> Result<(), String> {
+        let state = self.handle.state::<AppState>();
+        crate::commands::ensure_publish_browser_ready(&state).await.map_err(|e| e.to_string())
+    }
+}
+
 #[async_trait::async_trait]
 impl JobRunner for AppRunner {
     async fn run(&self, a: &Approval) -> JobResult {
@@ -30,6 +42,7 @@ impl JobRunner for AppRunner {
         let sink = TauriSink(self.handle.clone());
         let completion = p3.completion();
         let _job = state.jobs.register("Publishing");
+        let relauncher = PublishRelauncher { handle: self.handle.clone() };
         let env = PublishEnv {
             db: &state.db,
             browser: &state.publish_browser,
@@ -40,6 +53,7 @@ impl JobRunner for AppRunner {
             step_gap_ms: (1500, 4000),
             shots_dir: Some(state.paths.data_dir.join("audit-shots")),
             vision: Some(&*completion),
+            relaunch: Some(&relauncher),
         };
         if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
             return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}"));
@@ -147,7 +161,7 @@ pub struct PostActionState {
 }
 
 #[tauri::command]
-pub async fn get_action_state(state: State<'_, AppState>, p3: State<'_, Phase3>, observed_post_id: String, refresh: bool) -> AppResult<PostActionState> {
+pub async fn get_action_state(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, observed_post_id: String, refresh: bool) -> AppResult<PostActionState> {
     let (post, known) = {
         let db = state.db.lock().unwrap();
         let post = drepo::post_by_observed(&db, &observed_post_id)?;
@@ -156,7 +170,8 @@ pub async fn get_action_state(state: State<'_, AppState>, p3: State<'_, Phase3>,
     };
     let live = if refresh {
         crate::commands::ensure_publish_browser_ready(&state).await?;
-        executor::probe_state(&state.publish_browser, &post.handle, &post.platform_post_id, &p3.kill)
+        let relauncher = PublishRelauncher { handle: app };
+        executor::probe_state(&state.publish_browser, &post.handle, &post.platform_post_id, &p3.kill, Some(&relauncher))
             .await?
             .map(|p| LiveState { like: p.like, bookmark: p.bookmark, repost: p.repost, follow: p.follow })
     } else {
@@ -182,6 +197,7 @@ pub fn pacing_usage(state: State<'_, AppState>) -> AppResult<Vec<PacingUsage>> {
 }
 
 struct LiveToggler<'a> {
+    app: AppHandle,
     state: &'a AppState,
     p3: &'a Phase3,
     observed_id: String,
@@ -192,7 +208,10 @@ struct LiveToggler<'a> {
 #[async_trait::async_trait]
 impl super::checklist::Toggler for LiveToggler<'_> {
     async fn probe(&self) -> Result<Option<super::actions::Probe>, String> {
-        executor::probe_state(&self.state.publish_browser, &self.handle, &self.post_id, &self.p3.kill).await.map_err(|e| e.to_string())
+        let relauncher = PublishRelauncher { handle: self.app.clone() };
+        executor::probe_state(&self.state.publish_browser, &self.handle, &self.post_id, &self.p3.kill, Some(&relauncher))
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn toggle(&self, kind: ActionKind, undo: bool) -> JobResult {
@@ -212,14 +231,14 @@ impl super::checklist::Toggler for LiveToggler<'_> {
 
 /// Runs the repeatable live check on a post the user names and stores the report with the selector version.
 #[tauri::command]
-pub async fn checklist_run(state: State<'_, AppState>, p3: State<'_, Phase3>, post_url: String) -> AppResult<super::checklist::ChecklistReport> {
+pub async fn checklist_run(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, post_url: String) -> AppResult<super::checklist::ChecklistReport> {
     let (handle, post_id) = super::checklist::parse_post_url(&post_url)?;
     crate::commands::ensure_publish_browser_ready(&state).await?;
     let observed_id = {
         let db = state.db.lock().unwrap();
         prepo::ensure_observed(&db, &state.profile_id, &handle, &post_id)?
     };
-    let toggler = LiveToggler { state: &state, p3: &p3, observed_id, handle, post_id };
+    let toggler = LiveToggler { app, state: &state, p3: &p3, observed_id, handle, post_id };
     let items = super::checklist::run(&toggler).await;
     super::checklist::save(&state.db.lock().unwrap(), &state.profile_id, &post_url, &items)
 }

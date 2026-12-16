@@ -49,7 +49,7 @@ async fn two_own_posts_with_the_same_text_in_the_queue_go_out_once() {
     let page = compose(Fault::None);
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     for a in &approvals {
         execute_top_level(&env, a, ComposeTiming::default()).await;
     }

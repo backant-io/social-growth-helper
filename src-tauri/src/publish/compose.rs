@@ -51,13 +51,16 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
     if env.kill.is_engaged() {
         return Err(NotPosted::because("Stopped by the kill switch before anything ran."));
     }
+    ledger.refuse_a_repeat()?;
+    pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
+    super::nav_heal::open_url(env.browser, COMPOSE_URL, env.kill, env.relaunch)
+        .await
+        .map_err(NotPosted::because)?;
     let d = env.browser.lock().await;
     if !d.is_running() {
         return Err(NotPosted::because("The X window is not open. Open it from the sidebar and try again."));
     }
     let eyes = Lookout { d: &*d, kill: env.kill, t: env.timing };
-    ledger.refuse_a_repeat()?;
-    pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
     let button = write_post(&*d, env.kill, text, media, t).await?;
     let pressed = ledger.press(&*d, button, &eyes).await?;
     Ok(ledger.result(pressed, &eyes).await)
@@ -130,7 +133,6 @@ fn squash(s: &str) -> String {
 }
 
 async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<PostButton, NotPosted> {
-    d.navigate(COMPOSE_URL).await?;
     let present = format!("!!document.querySelector({})", q(COMPOSER));
     if !wait_for(d, &present, t.composer_wait, t.poll).await? {
         return Err(NotPosted::because("The compose box did not appear. Check that you are logged in to X in the X window."));
