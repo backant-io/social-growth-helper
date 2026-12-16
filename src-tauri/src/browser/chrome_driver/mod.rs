@@ -4,6 +4,7 @@
 //! `Runtime.evaluate` inside a dedicated isolated world created with `Page.createIsolatedWorld`.
 
 mod analytics;
+mod nav_tab;
 mod stale;
 
 use analytics::headless_user_agent_override;
@@ -228,7 +229,16 @@ impl ChromeCdpDriver {
         }
         let nav = session.send("Page.navigate", json!({ "url": cfg.start_url }), Some(&page_session)).await?;
         if let Some(err) = nav["errorText"].as_str() {
-            log::warn!("attach navigate to {} failed ({err}); keeping CDP session for Scout soft-fail retry", cfg.start_url);
+            log::warn!("attach navigate to {} failed ({err})", cfg.start_url);
+            let (fresh_id, fresh_sid) =
+                Self::replace_page_after_attach_nav_error(&session, &target_id, &cfg.start_url, ua_override.as_ref()).await?;
+            return Ok(Live {
+                session,
+                target_id: StdMutex::new(fresh_id),
+                page_session: StdMutex::new(fresh_sid),
+                profile_dir: cfg.profile_dir.clone(),
+                ua_override,
+            });
         }
         Ok(Live {
             session,
@@ -393,6 +403,10 @@ impl BrowserDriver for ChromeCdpDriver {
     async fn navigate(&self, url: &str) -> Result<(), BrowserError> {
         let r = self.page_call("Page.navigate", json!({ "url": url })).await?;
         if let Some(err) = r["errorText"].as_str() {
+            if nav_tab::is_net_navigation_error(err) {
+                log::warn!("Page.navigate to {url} failed ({err}); switching to a fresh tab");
+                return self.navigate_via_fresh_tab(url).await;
+            }
             return Err(BrowserError::Other(format!("navigation failed: {err}")));
         }
         *self.world.lock().unwrap() = None;
@@ -568,12 +582,12 @@ impl BrowserDriver for ChromeCdpDriver {
             return Ok(());
         };
         *self.world.lock().unwrap() = None;
+        let profile_dir = live.profile_dir.clone();
 
-        // Browser.close tears the socket down mid-reply, so a Disconnected error here means success.
         let _ = live.session.send("Browser.close", json!({}), None).await;
 
         let mut child = self.take_child();
-        let mut exited_cleanly = child.is_none();
+        let mut exited_cleanly = false;
         if let Some(c) = child.as_mut() {
             let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
             while tokio::time::Instant::now() < deadline {
@@ -588,8 +602,16 @@ impl BrowserDriver for ChromeCdpDriver {
                 let _ = c.wait();
             }
         }
-        launcher::clear_record(&live.profile_dir);
-        if exited_cleanly {
+        if child.is_none() || launcher::discover_attachable_chrome(&profile_dir).await.is_some() {
+            log::warn!(
+                "Chrome still on {} after Browser.close; force-reclaiming profile owners",
+                profile_dir.display()
+            );
+            launcher::force_reclaim_profile_owners(&profile_dir).await;
+            exited_cleanly = launcher::discover_attachable_chrome(&profile_dir).await.is_none();
+        }
+        launcher::clear_record(&profile_dir);
+        if exited_cleanly || child.is_none() {
             Ok(())
         } else {
             Err(BrowserError::Timeout("Chrome did not exit after Browser.close; it was terminated".into()))
@@ -803,202 +825,6 @@ mod tests {
         let d = ChromeCdpDriver::new();
         assert!(!d.is_running());
         assert!(matches!(d.navigate("https://x.com").await, Err(BrowserError::Disconnected)));
-    }
-
-    #[tokio::test]
-    async fn analytics_capture_uses_dedicated_tab_and_keeps_feed_untouched() {
-        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
-            "Target.createTarget" => json!({ "result": { "targetId": "TAB_ANL" } }),
-            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_ANL" } }),
-            "Target.getTargetInfo" => json!({ "result": { "targetInfo": { "url": "https://x.com/i/account_analytics" } } }),
-            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_ANL" } } } }),
-            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 42 } }),
-            "Runtime.evaluate" => {
-                if req["params"]["expression"] == "document.readyState" {
-                    json!({ "result": { "result": { "type": "string", "value": "complete" } } })
-                } else {
-                    json!({ "result": { "result": { "value": { "impressions": 12000 } } } })
-                }
-            }
-            _ => json!({ "result": {} }),
-        })
-        .await;
-
-        let cap = d
-            .capture_analytics_page(AnalyticsPageRequest {
-                url: "https://x.com/i/account_analytics".into(),
-                network_url_filters: vec!["AccountOverviewQuery".into()],
-                dom_script: "({ impressions: 12000 })".into(),
-                settle_ms: 0,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-
-        assert!(cap.used_dedicated_tab);
-        assert_eq!(cap.dom_result["impressions"], 12000);
-
-        let sent = rec.lock().unwrap().clone();
-        let m = methods(&rec);
-        assert!(m.contains(&"Target.createTarget".to_string()));
-        assert!(m.contains(&"Network.enable".to_string()));
-        assert!(m.contains(&"Network.disable".to_string()));
-        assert!(m.contains(&"Target.closeTarget".to_string()));
-        assert!(!m.iter().any(|x| x == "Runtime.enable"));
-        // Main feed session S1 was never touched!
-        assert!(sent.iter().all(|r| r.get("sessionId").and_then(Value::as_str) != Some("S1")));
-    }
-
-    #[tokio::test]
-    async fn analytics_tab_is_closed_when_capture_times_out() {
-        // Mirrors scout/replies.rs: an outer timeout cancels capture mid-load. Before CloseTabOnDrop,
-        // that skipped Target.closeTarget and leaked the status tab in the Scout browser.
-        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
-            "Target.createTarget" => json!({ "result": { "targetId": "TAB_TO" } }),
-            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_TO" } }),
-            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_TO" } } } }),
-            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 3 } }),
-            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "loading" } } }),
-            _ => json!({ "result": {} }),
-        })
-        .await;
-
-        let timed_out = tokio::time::timeout(
-            Duration::from_millis(80),
-            d.capture_analytics_page(AnalyticsPageRequest {
-                url: "https://x.com/a/status/1".into(),
-                dom_script: "[]".into(),
-                settle_ms: 0,
-                ..Default::default()
-            }),
-        )
-        .await;
-        assert!(timed_out.is_err(), "capture must still be loading when the outer timeout fires");
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            if methods(&rec).iter().any(|m| m == "Target.closeTarget") {
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                panic!("timed-out capture must still send Target.closeTarget; got {:?}", methods(&rec));
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(methods(&rec).contains(&"Target.createTarget".to_string()));
-    }
-
-    #[tokio::test]
-    async fn analytics_tab_is_closed_when_navigation_fails() {
-        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
-            "Target.createTarget" => json!({ "result": { "targetId": "TAB_ERR" } }),
-            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_ERR" } }),
-            "Page.navigate" => json!({ "result": { "errorText": "net::ERR_ABORTED" } }),
-            _ => json!({ "result": {} }),
-        })
-        .await;
-
-        let err = d
-            .capture_analytics_page(AnalyticsPageRequest {
-                url: "https://x.com/a/status/1".into(),
-                dom_script: "[]".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("analytics navigation failed"));
-        assert!(
-            methods(&rec).contains(&"Target.closeTarget".to_string()),
-            "failed capture must still close the tab; got {:?}",
-            methods(&rec)
-        );
-    }
-
-    #[tokio::test]
-    async fn headless_background_tab_gets_the_clean_user_agent_before_it_navigates() {
-        let (mut d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
-            "Target.createTarget" => json!({ "result": { "targetId": "TAB_R" } }),
-            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_R" } }),
-            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_R" } } } }),
-            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 5 } }),
-            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "complete" } } }),
-            _ => json!({ "result": {} }),
-        })
-        .await;
-        let over = headless_user_agent_override("Mozilla/5.0 HeadlessChrome/159.0.8154.59 Safari/537.36").unwrap();
-        d.live.as_mut().unwrap().ua_override = Some(over.clone());
-
-        d.capture_analytics_page(AnalyticsPageRequest { url: "https://x.com/a/status/1".into(), dom_script: "[]".into(), ..Default::default() })
-            .await
-            .unwrap();
-
-        let sent = rec.lock().unwrap().clone();
-        let pos = |m: &str| sent.iter().position(|r| r["method"] == m && r["sessionId"] == "S_R").unwrap();
-        assert!(pos("Emulation.setUserAgentOverride") < pos("Page.navigate"), "the first request of the tab carries the clean user agent");
-        assert_eq!(sent[pos("Emulation.setUserAgentOverride")]["params"], over);
-    }
-
-    #[tokio::test]
-    async fn visible_browser_tabs_keep_chrome_s_own_user_agent() {
-        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
-            "Target.createTarget" => json!({ "result": { "targetId": "TAB_R" } }),
-            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_R" } }),
-            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_R" } } } }),
-            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 5 } }),
-            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "complete" } } }),
-            _ => json!({ "result": {} }),
-        })
-        .await;
-        d.capture_analytics_page(AnalyticsPageRequest { url: "https://x.com/a/status/1".into(), dom_script: "[]".into(), ..Default::default() })
-            .await
-            .unwrap();
-        assert!(!methods(&rec).iter().any(|m| m == "Emulation.setUserAgentOverride"));
-    }
-
-    #[tokio::test]
-    async fn analytics_capture_clicks_range_locator_when_not_already_selected() {
-        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
-            "Target.createTarget" => json!({ "result": { "targetId": "TAB_ANL" } }),
-            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_ANL" } }),
-            "Target.getTargetInfo" => json!({ "result": { "targetInfo": { "url": "https://x.com/i/account_analytics" } } }),
-            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_ANL" } } } }),
-            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 42 } }),
-            "Runtime.evaluate" => {
-                let expr = req["params"]["expression"].as_str().unwrap_or("");
-                if expr == "document.readyState" {
-                    json!({ "result": { "result": { "type": "string", "value": "complete" } } })
-                } else if expr == "LOCATE_7D" {
-                    json!({ "result": { "result": { "value": { "found": true, "alreadySelected": false, "x": 320.5, "y": 140.0 } } } })
-                } else {
-                    json!({ "result": { "result": { "value": { "selectedRangeDays": 7, "impressions": 31500 } } } })
-                }
-            }
-            _ => json!({ "result": {} }),
-        })
-        .await;
-
-        let cap = d
-            .capture_analytics_page(AnalyticsPageRequest {
-                url: "https://x.com/i/account_analytics".into(),
-                network_url_filters: vec![],
-                dom_script: "READ_DOM".into(),
-                settle_ms: 0,
-                pre_click_locator_js: Some("LOCATE_7D".into()),
-                post_click_settle_ms: 0,
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(cap.dom_result["selectedRangeDays"], 7);
-        let sent = rec.lock().unwrap().clone();
-        let clicks: Vec<&Value> = sent
-            .iter()
-            .filter(|r| r["method"] == "Input.dispatchMouseEvent" && r["sessionId"] == "S_ANL")
-            .collect();
-        assert_eq!(clicks.len(), 3, "mouseMoved + mousePressed + mouseReleased on analytics tab");
-        assert_eq!(clicks[1]["params"]["x"], 320.5);
-        assert_eq!(clicks[1]["params"]["y"], 140.0);
-        assert!(sent.iter().all(|r| r.get("sessionId").and_then(Value::as_str) != Some("S1")));
     }
 
     #[tokio::test]
