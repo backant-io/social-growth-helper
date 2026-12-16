@@ -35,6 +35,7 @@ pub struct PublishEnv<'a> {
     pub shots_dir: Option<PathBuf>,
     /// Routed model for the vision fallback; `None` keeps the selector-only behaviour.
     pub vision: Option<&'a dyn crate::completion::CompletionProvider>,
+    pub relaunch: Option<&'a dyn crate::scout::session::BrowserRelauncher>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -130,21 +131,22 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
         emit_update(env, did, "publishing");
     }
 
+    let ledger = Submission::of(a).map(|submission| Ledger { db: env.db, profile_id: env.profile_id, submission });
+    if let Some(Err(e)) = ledger.as_ref().map(Ledger::refuse_a_repeat) {
+        return fail(env, a, e.reason());
+    }
+    let url = drepo::post_url(a.handle(), a.platform_post_id());
+    if let Err(e) = super::nav_heal::open_url(env.browser, &url, env.kill, env.relaunch).await {
+        if e.contains("X window is not open") {
+            report_halt(env.sink, BrowserState::Crashed, "publish");
+        }
+        return fail(env, a, &e);
+    }
     let d = env.browser.lock().await;
     if !d.is_running() {
         drop(d);
         report_halt(env.sink, BrowserState::Crashed, "publish");
         return fail(env, a, "The X window is not open. Open it from the sidebar and try again.");
-    }
-    let ledger = Submission::of(a).map(|submission| Ledger { db: env.db, profile_id: env.profile_id, submission });
-    if let Some(Err(e)) = ledger.as_ref().map(Ledger::refuse_a_repeat) {
-        drop(d);
-        return fail(env, a, e.reason());
-    }
-    let url = drepo::post_url(a.handle(), a.platform_post_id());
-    if let Err(e) = d.navigate(&url).await {
-        drop(d);
-        return fail(env, a, &format!("Could not open the post: {e}"));
     }
     if env.timing.settle_ms > 0 {
         env.kill.sleep(Duration::from_millis(env.timing.settle_ms * 3), &std::sync::atomic::AtomicBool::new(false)).await;
@@ -270,14 +272,27 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
 
 /// Refreshes a post's live state (like, bookmark, repost, follow) from the page. Opens the post first when
 /// the window is elsewhere. Read-only. `None` when the window is closed or the post is not found.
-pub async fn probe_state(browser: &BrowserService, handle: &str, post_id: &str, kill: &KillSwitch) -> AppResult<Option<super::actions::Probe>> {
+pub async fn probe_state(
+    browser: &BrowserService,
+    handle: &str,
+    post_id: &str,
+    kill: &KillSwitch,
+    relaunch: Option<&dyn crate::scout::session::BrowserRelauncher>,
+) -> AppResult<Option<super::actions::Probe>> {
+    if !browser.is_running().await {
+        return Ok(None);
+    }
+    let url = drepo::post_url(handle, post_id);
+    let on_post = browser.lock().await.current_url().await.unwrap_or_default().contains(post_id);
+    if !on_post {
+        if super::nav_heal::open_url(browser, &url, kill, relaunch).await.is_err() {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+    }
     let d = browser.lock().await;
     if !d.is_running() {
         return Ok(None);
-    }
-    if !d.current_url().await.unwrap_or_default().contains(post_id) {
-        let _ = d.navigate(&drepo::post_url(handle, post_id)).await;
-        tokio::time::sleep(Duration::from_millis(2500)).await;
     }
     let page = Page { d: &*d, post_id, handle, t: Timing::LIVE, kill, vision: None, vision_hits: Default::default() };
     Ok(page.probe().await.ok().filter(|p| p.found))

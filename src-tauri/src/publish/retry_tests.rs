@@ -135,7 +135,7 @@ fn chrome_that_does_not_start_in_the_queue_worker_leaves_a_draft_that_can_be_tri
         let db = r.db.lock().unwrap();
         (approve_bundle(&db, &r.pid, &r.draft, "my words", false).unwrap(), approve_top_level(&db, &r.pid, &own, "my own post", 280, false).unwrap())
     };
-    let env = PublishEnv { db: &r.db, browser: &r.browser, kill: &r.page.kill, sink: &NullSink, profile_id: &r.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db: &r.db, browser: &r.browser, kill: &r.page.kill, sink: &NullSink, profile_id: &r.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     for approval in [&a, &b] {
         assert!(!not_started(&env, approval, "no Chrome").ok);
     }

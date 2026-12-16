@@ -128,7 +128,7 @@ impl Rig {
         }
     }
     pub async fn run(&self, a: &super::gate::Approval) -> JobResult {
-        let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+        let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
         execute(&env, a).await
     }
     pub fn all_good_again(&self) {
@@ -319,7 +319,7 @@ pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, pag
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let ms = Duration::from_millis(5);
-    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     Ok(execute_top_level(&env, &a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await)
 }
 

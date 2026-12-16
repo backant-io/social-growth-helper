@@ -43,7 +43,7 @@ impl JobRunner for Runner<'_> {
         let browser = BrowserService::new(Box::new(self.page.clone()));
         let kill = KillSwitch::new(self.pause);
         let ms = Duration::from_millis(2);
-        let env = PublishEnv { db: &st.db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &st.profile_id, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+        let env = PublishEnv { db: &st.db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &st.profile_id, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
         execute_top_level(&env, a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await
     }
 }

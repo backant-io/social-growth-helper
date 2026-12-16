@@ -44,6 +44,7 @@ impl Rig {
             step_gap_ms: (0, 0),
             shots_dir: None,
             vision: None,
+            relaunch: None,
         }
     }
 

@@ -22,7 +22,7 @@ async fn run(db: &Mutex<Connection>, pid: &str, a: &super::gate::Approval, page:
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let ms = Duration::from_millis(2);
-    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: LIVE_STEPS, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: LIVE_STEPS, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     execute_top_level(&env, a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await
 }
 async fn click(db: &Mutex<Connection>, pid: &str, id: &str, text: &str, page: &Compose) -> Result<JobResult, String> {
@@ -208,7 +208,7 @@ async fn f3_hold_two_at_the_same_time() {
     let page = compose(Fault::None);
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: LIVE_STEPS, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: LIVE_STEPS, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     tokio::join!(execute_top_level(&env, &a, ComposeTiming::default()), execute_top_level(&env, &b, ComposeTiming::default()));
     assert_eq!(page.posts.load(SeqCst), 1);
 }

@@ -121,6 +121,7 @@ async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> Jo
         step_gap_ms: (0, 0),
         shots_dir: None,
         vision: None,
+        relaunch: None,
     };
     execute_top_level(&env, a, fast()).await
 }
@@ -179,7 +180,7 @@ async fn a_published_post_lands_in_the_ledger_and_tells_analytics_without_any_fe
     let browser = BrowserService::new(Box::new(d.clone()));
     let sink = crate::control::CollectSink::default();
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None };
+    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     let out = execute_top_level(&env, &a, fast()).await;
     assert!(out.ok, "{out:?}");
 
@@ -335,6 +336,7 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
         step_gap_ms: (0, 0),
         shots_dir: None,
         vision: None,
+        relaunch: None,
     };
     let click = |id: &str| {
         let submission = Submission { draft_id: id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: format!("post {id}") };
