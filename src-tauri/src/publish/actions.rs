@@ -271,6 +271,9 @@ impl Page<'_> {
         }
         let composer = selectors::composer_text_js();
         if !self.wait_eval_bool(&composer, true).await? {
+            if kind == ActionKind::Reply {
+                return super::reply_agent::prepare_reply(self.vision, self.d, self.kill, self.handle, self.post_id, text).await;
+            }
             return Err(NotPosted::because("the composer did not open"));
         }
         self.d.insert_text(text).await?;

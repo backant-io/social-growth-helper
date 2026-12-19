@@ -23,6 +23,7 @@ pub struct FakeState {
     pub menu_open: bool,
     pub repost_menu: bool,
     pub composer_open: bool,
+    pub hide_composer_probe: bool,
     pub composer_text: String,
     pub published: Vec<(String, String)>,
     pub calls: Vec<String>,
@@ -293,7 +294,7 @@ impl BrowserDriver for FakeX {
                 None => Value::Null,
             });
         } else if js.contains("return c ? c.innerText : null") {
-            if s.composer_open {
+            if s.composer_open && !s.hide_composer_probe {
                 json!(s.composer_text)
             } else {
                 Value::Null
@@ -358,5 +359,29 @@ impl BrowserDriver for FakeX {
     }
     async fn close_gracefully(&mut self) -> Result<(), BrowserError> {
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct FakeReplyAgent(pub FakeX);
+
+#[async_trait::async_trait]
+impl crate::completion::CompletionProvider for FakeReplyAgent {
+    fn is_configured(&self, _task: crate::completion::TaskSlot) -> bool {
+        true
+    }
+
+    async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
+        let s = self.0.0.lock().unwrap();
+        let text = if req.system.contains("Confirm that exact text") {
+            r#"{"action":"text_ok"}"#
+        } else if req.system.contains("Point at the Reply") {
+            r#"{"action":"submit","x":17,"y":5}"#
+        } else if !s.composer_open {
+            r#"{"action":"click","x":13,"y":5}"#
+        } else {
+            r#"{"action":"composer_ready"}"#
+        };
+        Ok(crate::completion::Completion { text: text.into(), model: "fake-reply-agent".into() })
     }
 }
