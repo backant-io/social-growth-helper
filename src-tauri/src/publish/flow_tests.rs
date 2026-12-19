@@ -188,8 +188,8 @@ async fn reply_heals_through_the_agent_when_the_composer_detector_misses() {
 }
 
 #[tokio::test]
-async fn a_missed_composer_stays_a_failure_when_no_browser_agent_is_routed() {
-    let r = rig(&["reply"], |s| s.hide_composer_probe = true);
+async fn a_reply_without_a_browser_model_asks_for_the_model() {
+    let r = rig(&["reply"], |_| {});
     let approval = {
         let db = r.db.lock().unwrap();
         approve_bundle(&db, &r.profile, &r.draft, "my considered reply", false).unwrap()
@@ -197,9 +197,10 @@ async fn a_missed_composer_stays_a_failure_when_no_browser_agent_is_routed() {
     let env = PublishEnv { vision: None, ..r.env() };
     let res = execute(&env, &approval).await;
     assert!(!res.ok);
-    assert!(res.message.unwrap().contains("the composer did not open"));
+    assert!(res.message.unwrap().contains(crate::publish::reply_agent::MODEL_NEEDED));
     assert!(r.fake.0.lock().unwrap().published.is_empty());
     assert_eq!(r.fake.inserts(), 0);
+    assert!(!r.fake.clicks().contains(&"reply".to_string()));
 }
 
 #[tokio::test]

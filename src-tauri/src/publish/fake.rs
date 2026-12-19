@@ -373,8 +373,21 @@ impl crate::completion::CompletionProvider for FakeReplyAgent {
 
     async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
         let s = self.0.0.lock().unwrap();
-        let text = if req.system.contains("Confirm that exact text") {
-            r#"{"action":"text_ok"}"#
+        let approved = req.system.split("never invent text): ").nth(1).and_then(|rest| rest.split('\n').next()).unwrap_or("");
+        let text = if req.system.contains("Confirm the approved reply is now visible") {
+            if s.published.iter().any(|(_, t)| t == approved) {
+                r#"{"action":"posted"}"#
+            } else {
+                r#"{"action":"give_up","reason":"the reply is not visible yet"}"#
+            }
+        } else if req.system.contains("Confirm that exact text") {
+            if s.composer_text == approved {
+                r#"{"action":"text_ok"}"#
+            } else {
+                r#"{"action":"give_up","reason":"the composer text did not match the approved text; nothing was posted"}"#
+            }
+        } else if req.system.contains("enter the approved text") {
+            r#"{"action":"type"}"#
         } else if req.system.contains("Point at the Reply") {
             r#"{"action":"submit","x":17,"y":5}"#
         } else if !s.composer_open {

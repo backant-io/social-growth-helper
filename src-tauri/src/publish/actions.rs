@@ -253,27 +253,28 @@ impl Page<'_> {
         let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
         let button = self.write_text(kind, text).await?;
         let pressed = ledger.press(self.d, button, &eyes).await?;
+        if kind == ActionKind::Reply {
+            match super::reply_agent::confirm_posted(self.vision, self.d, self.kill, self.handle, self.post_id, text).await {
+                Ok(true) => {}
+                Ok(false) => log::warn!("reply agent did not yet see the posted reply; Lookout still confirms"),
+                Err(e) => log::warn!("reply agent could not confirm the posted reply ({})", e.reason()),
+            }
+        }
         Ok(ledger.result(pressed, &eyes).await)
     }
 
     async fn write_text(&self, kind: ActionKind, text: &str) -> Result<PostButton, NotPosted> {
         if kind == ActionKind::Reply {
-            if !self.click(Some(self.post_id), &sel::REPLY, None).await? {
-                return Err(NotPosted::because("the reply button was not found"));
-            }
-        } else {
-            if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
-                return Err(NotPosted::because("the repost menu was not found"));
-            }
-            if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
-                return Err(NotPosted::because("the Quote option was not found in the menu"));
-            }
+            return super::reply_agent::prepare_reply(self.vision, self.d, self.kill, self.handle, self.post_id, text).await;
+        }
+        if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
+            return Err(NotPosted::because("the repost menu was not found"));
+        }
+        if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
+            return Err(NotPosted::because("the Quote option was not found in the menu"));
         }
         let composer = selectors::composer_text_js();
         if !self.wait_eval_bool(&composer, true).await? {
-            if kind == ActionKind::Reply {
-                return super::reply_agent::prepare_reply(self.vision, self.d, self.kill, self.handle, self.post_id, text).await;
-            }
             return Err(NotPosted::because("the composer did not open"));
         }
         self.d.insert_text(text).await?;
