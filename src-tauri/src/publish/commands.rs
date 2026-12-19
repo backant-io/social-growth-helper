@@ -32,6 +32,7 @@ impl crate::scout::session::BrowserRelauncher for PublishRelauncher {
         let state = self.handle.state::<AppState>();
         let _ = state.publish_browser.close().await;
         crate::browser::launcher::force_reclaim_profile_owners(&state.paths.publish_browser_profile_dir).await;
+        crate::browser::profile_net::clear_http_cache(&state.paths.publish_browser_profile_dir);
         crate::commands::ensure_publish_browser_ready(&state).await.map_err(|e| e.to_string())
     }
 }
@@ -57,9 +58,15 @@ impl JobRunner for AppRunner {
             vision: Some(&*completion),
             relaunch: Some(&relauncher),
         };
-        if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
-            return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}"));
-        }
+        let surface = match super::ready::choose_surface(&self.handle, &state).await {
+            Ok(s) => s,
+            Err(e) => return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}")),
+        };
+        let env = PublishEnv {
+            browser: super::ready::browser_for(&state, surface),
+            relaunch: if surface == super::ready::PublishSurface::Publish { Some(&relauncher) } else { None },
+            ..env
+        };
         if a.top_level().is_some() {
             return compose::execute_top_level(&env, a, compose::ComposeTiming::default()).await;
         }

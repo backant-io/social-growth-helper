@@ -454,7 +454,7 @@ pub async fn ensure_publish_browser_ready(state: &AppState) -> AppResult<()> {
             let cfg = ChromeLaunchConfig {
                 binary_path: install.path,
                 profile_dir: state.paths.publish_browser_profile_dir.clone(),
-                start_url: X_HOME_URL.to_string(),
+                start_url: "about:blank".to_string(),
                 width: 1280,
                 height: 900,
                 invisible: true,

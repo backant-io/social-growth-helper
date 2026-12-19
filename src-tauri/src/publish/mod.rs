@@ -14,6 +14,7 @@ pub mod outcome;
 pub mod pacing;
 pub mod posting;
 pub mod queue;
+pub mod ready;
 pub mod repo;
 pub mod vision;
 

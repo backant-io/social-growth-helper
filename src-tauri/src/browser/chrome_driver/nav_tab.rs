@@ -1,10 +1,21 @@
 use super::super::cdp::CleanCdpSession;
-use super::super::BrowserError;
+use super::super::{BrowserDriver, BrowserError};
 use super::ChromeCdpDriver;
 use serde_json::{json, Value};
 
 pub(super) fn is_net_navigation_error(err: &str) -> bool {
     err.to_ascii_lowercase().contains("net::err_")
+}
+
+pub(super) fn url_landed(requested: &str, landed: &str) -> bool {
+    if landed.is_empty() || landed.starts_with("chrome-error:") {
+        return false;
+    }
+    if requested == "about:blank" {
+        return landed == "about:blank" || landed.starts_with("about:");
+    }
+    let host = requested.split("//").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or("");
+    !host.is_empty() && landed.contains(host)
 }
 
 impl ChromeCdpDriver {
@@ -43,13 +54,54 @@ impl ChromeCdpDriver {
     pub(super) async fn navigate_via_fresh_tab(&self, url: &str) -> Result<(), BrowserError> {
         let l = self.live()?;
         let old_target = l.target_id.lock().unwrap().clone();
-        let (target_id, page_session) =
-            Self::create_and_attach_page(&l.session, url, l.ua_override.as_ref()).await?;
-        *l.target_id.lock().unwrap() = target_id;
-        *l.page_session.lock().unwrap() = page_session;
+        match Self::create_and_attach_page(&l.session, url, l.ua_override.as_ref()).await {
+            Ok((target_id, page_session)) => {
+                *l.target_id.lock().unwrap() = target_id;
+                *l.page_session.lock().unwrap() = page_session;
+                *self.world.lock().unwrap() = None;
+                let _ = l.session.send("Target.closeTarget", json!({ "targetId": old_target }), None).await;
+                self.wait_until_loaded().await
+            }
+            Err(fresh_err) => {
+                log::warn!("fresh tab navigate to {url} failed ({fresh_err}); trying location.assign");
+                self.navigate_via_location_assign(url).await.map_err(|_| fresh_err)
+            }
+        }
+    }
+
+    async fn navigate_via_location_assign(&self, url: &str) -> Result<(), BrowserError> {
+        let encoded = serde_json::to_string(url).unwrap_or_else(|_| "\"about:blank\"".into());
+        self.eval_json(&format!("location.assign({encoded}); true")).await?;
         *self.world.lock().unwrap() = None;
-        let _ = l.session.send("Target.closeTarget", json!({ "targetId": old_target }), None).await;
-        self.wait_until_loaded().await
+        self.wait_until_landed(url).await
+    }
+
+    async fn wait_until_landed(&self, url: &str) -> Result<(), BrowserError> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
+        loop {
+            let href = match self.eval_json("location.href").await {
+                Ok(v) => v,
+                Err(e) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    continue;
+                }
+            };
+            let landed = href.as_str().unwrap_or("");
+            if landed.starts_with("chrome-error:") {
+                return Err(BrowserError::Other(format!("navigation failed: location.assign stayed on {landed}")));
+            }
+            if url_landed(url, landed) {
+                self.wait_until_loaded().await?;
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BrowserError::Other(format!("navigation failed: location.assign stayed on {landed}")));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
     }
 
     pub(super) async fn replace_page_after_attach_nav_error(
@@ -77,6 +129,7 @@ mod tests {
     use super::super::super::cdp::test_server;
     use super::super::super::{BrowserDriver, BrowserError};
     use super::super::{ChromeCdpDriver, Live};
+    use super::url_landed;
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex as StdMutex};
 
@@ -153,5 +206,45 @@ mod tests {
             methods(&rec)
         );
         assert!(matches!(err, BrowserError::Other(_)));
+    }
+
+    #[tokio::test]
+    async fn navigate_falls_back_to_location_assign_when_fresh_tab_also_fails() {
+        let assigned = Arc::new(StdMutex::new(false));
+        let a2 = assigned.clone();
+        let (d, rec) = attached_driver(move |req| match req["method"].as_str().unwrap() {
+            "Page.navigate" => json!({ "result": { "errorText": "net::ERR_INVALID_RESPONSE" } }),
+            "Target.createTarget" => json!({ "result": { "targetId": "T_BAD" } }),
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_BAD" } }),
+            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F1" } } } }),
+            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 7 } }),
+            "Runtime.evaluate" => {
+                let expr = req["params"]["expression"].as_str().unwrap_or("");
+                if expr.contains("location.assign") {
+                    *a2.lock().unwrap() = true;
+                    json!({ "result": { "result": { "type": "boolean", "value": true } } })
+                } else if expr == "document.readyState" {
+                    json!({ "result": { "result": { "type": "string", "value": "complete" } } })
+                } else if expr == "location.href" {
+                    json!({ "result": { "result": { "type": "string", "value": "https://x.com/home" } } })
+                } else {
+                    json!({ "result": { "result": { "value": true } } })
+                }
+            }
+            _ => json!({ "result": {} }),
+        })
+        .await;
+
+        d.navigate("https://x.com/home").await.unwrap();
+        assert!(*assigned.lock().unwrap());
+        assert!(methods(&rec).iter().any(|m| m == "Runtime.evaluate"));
+    }
+
+    #[test]
+    fn url_landed_requires_the_requested_host() {
+        assert!(url_landed("https://x.com/home", "https://x.com/home"));
+        assert!(!url_landed("https://x.com/home", "about:blank"));
+        assert!(!url_landed("https://x.com/home", "chrome-error://chromewebdata/"));
+        assert!(!url_landed("https://x.com/home", ""));
     }
 }

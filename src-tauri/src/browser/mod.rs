@@ -4,6 +4,7 @@
 //! driver can replace [`chrome_driver::ChromeCdpDriver`] without touching Scout, Publish or Analytics.
 
 pub mod cdp;
+pub mod chrome_args;
 pub mod chrome_driver;
 pub mod compat;
 pub mod discovery;
@@ -12,6 +13,7 @@ pub mod health;
 pub mod http;
 pub mod launcher;
 pub mod managed;
+pub mod profile_net;
 pub mod mock;
 pub mod service;
 pub mod x_login;
