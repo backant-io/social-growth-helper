@@ -67,7 +67,7 @@ pub mod sel {
     sel!(UNFOLLOW_CONFIRM, "[data-testid=\"confirmationSheetConfirm\"]", []);
     sel!(CARET, "[data-testid=\"caret\"]", []);
     sel!(MENU_ITEM, "[role=\"menuitem\"]", []);
-    sel!(COMPOSER, "[data-testid=\"tweetTextarea_0\"]", ["div[contenteditable=\"true\"][role=\"textbox\"]"]);
+    sel!(COMPOSER, "[data-testid=\"tweetTextarea_0\"]", ["[data-testid^=\"tweetTextarea\"]", "div[contenteditable=\"true\"][role=\"textbox\"]", "[role=\"dialog\"] [contenteditable=\"true\"]"]);
     sel!(SUBMIT, "[data-testid=\"tweetButton\"]", ["[data-testid=\"tweetButtonInline\"]"]);
     sel!(TOAST, "[data-testid=\"toast\"]", []);
     sel!(CHALLENGE_CLOUDFLARE, "iframe[src*=\"challenges.cloudflare.com\"]", ["#challenge-running"]);

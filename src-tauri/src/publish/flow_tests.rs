@@ -17,6 +17,7 @@ struct Rig {
     draft: String,
     browser: BrowserService,
     fake: FakeX,
+    agent: crate::publish::fake::FakeReplyAgent,
     kill: Arc<KillSwitch>,
     sink: CollectSink,
 }
@@ -29,7 +30,8 @@ fn rig(actions: &[&str], tweak: impl FnOnce(&mut FakeState)) -> Rig {
     repo::save_edit(&conn, &draft, "my considered reply").unwrap();
     repo::set_actions(&conn, &draft, &actions.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap();
     let fake = FakeX::new().with(tweak);
-    Rig { db: Mutex::new(conn), profile, observed, draft, browser: fake.service(), fake, kill: Arc::new(KillSwitch::new(false)), sink: CollectSink::default() }
+    let agent = crate::publish::fake::FakeReplyAgent(fake.clone());
+    Rig { db: Mutex::new(conn), profile, observed, draft, browser: fake.service(), fake, agent, kill: Arc::new(KillSwitch::new(false)), sink: CollectSink::default() }
 }
 
 impl Rig {
@@ -43,7 +45,7 @@ impl Rig {
             timing: Timing::INSTANT,
             step_gap_ms: (0, 0),
             shots_dir: None,
-            vision: None,
+            vision: Some(&self.agent),
             relaunch: None,
         }
     }
@@ -172,6 +174,33 @@ async fn text_that_does_not_read_back_identically_is_never_submitted() {
     assert!(res.message.unwrap().contains("did not match"));
     assert!(!r.fake.clicks().contains(&"submit".to_string()));
     assert!(r.fake.0.lock().unwrap().published.is_empty());
+}
+
+#[tokio::test]
+async fn reply_heals_through_the_agent_when_the_composer_detector_misses() {
+    let r = rig(&["like", "reply"], |s| s.hide_composer_probe = true);
+    let res = r.publish().await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(r.status(), "published");
+    assert_eq!(r.fake.0.lock().unwrap().published, vec![("9001".to_string(), "my considered reply".to_string())]);
+    assert!(r.fake.inserts() >= 1);
+    assert!(r.fake.clicks().contains(&"submit".to_string()));
+}
+
+#[tokio::test]
+async fn a_reply_without_a_browser_model_asks_for_the_model() {
+    let r = rig(&["reply"], |_| {});
+    let approval = {
+        let db = r.db.lock().unwrap();
+        approve_bundle(&db, &r.profile, &r.draft, "my considered reply", false).unwrap()
+    };
+    let env = PublishEnv { vision: None, ..r.env() };
+    let res = execute(&env, &approval).await;
+    assert!(!res.ok);
+    assert!(res.message.unwrap().contains(crate::publish::reply_agent::MODEL_NEEDED));
+    assert!(r.fake.0.lock().unwrap().published.is_empty());
+    assert_eq!(r.fake.inserts(), 0);
+    assert!(!r.fake.clicks().contains(&"reply".to_string()));
 }
 
 #[tokio::test]

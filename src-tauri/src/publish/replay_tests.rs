@@ -101,6 +101,7 @@ pub(super) struct Rig {
     pub draft: String,
     pub page: Faulty,
     pub browser: BrowserService,
+    pub agent: crate::publish::fake::FakeReplyAgent,
 }
 
 impl Rig {
@@ -118,7 +119,8 @@ impl Rig {
             kill: Arc::new(KillSwitch::new(false)),
         };
         let browser = BrowserService::new(Box::new(page.clone()));
-        Rig { db: Mutex::new(conn), pid, draft, page, browser }
+        let agent = crate::publish::fake::FakeReplyAgent(page.x.clone());
+        Rig { db: Mutex::new(conn), pid, draft, page, browser, agent }
     }
     pub async fn click_publish(&self) -> JobResult {
         let approval = approve_bundle(&self.db.lock().unwrap(), &self.pid, &self.draft, "my words", self.page.kill.is_engaged());
@@ -128,7 +130,7 @@ impl Rig {
         }
     }
     pub async fn run(&self, a: &super::gate::Approval) -> JobResult {
-        let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+        let env = PublishEnv { db: &self.db, browser: &self.browser, kill: &self.page.kill, sink: &NullSink, profile_id: &self.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&self.agent), relaunch: None };
         execute(&env, a).await
     }
     pub fn all_good_again(&self) {
