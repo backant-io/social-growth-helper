@@ -4,7 +4,7 @@ use crate::browser::service::BrowserService;
 use crate::browser::BrowserError;
 use crate::completion::CompletionProvider;
 use crate::control::KillSwitch;
-use crate::formats::scan::{RawPost, ScannedPost, READ_POSTS_WITH_METRICS_JS};
+use crate::formats::scan::{RawPost, ScannedPost};
 use crate::publish::ready::{self, PublishSurface};
 use crate::scout::search::{self, Tab};
 use crate::scout::session::BrowserRelauncher;
@@ -183,12 +183,7 @@ fn status_posts(posts: Vec<RawPost>) -> Vec<RawPost> {
     posts.into_iter().filter(|p| crate::drafts::links::is_status_id(&p.id)).collect()
 }
 async fn extract_visible(browser: &BrowserService) -> Result<Vec<RawPost>, BrowserError> {
-    let d = browser.lock().await;
-    if !d.is_running() {
-        return Err(BrowserError::Disconnected);
-    }
-    let v = d.eval_json(READ_POSTS_WITH_METRICS_JS).await?;
-    serde_json::from_value(v).map_err(|e| BrowserError::Evaluation(format!("unexpected post payload: {e}")))
+    crate::formats::scan::read_visible_posts(browser).await
 }
 
 async fn read_page(env: &ReadEnv<'_>, url: &str) -> Result<Vec<RawPost>, BrowserError> {
@@ -280,12 +275,16 @@ pub async fn browse_first_working(envs: &[ReadEnv<'_>], kind: &QueryKind) -> Res
 
 pub async fn browse(env: &ReadEnv<'_>, kind: &QueryKind) -> Result<Vec<ScannedPost>, BrowserError> {
     let mut pages = Vec::new();
+    let mut last = None;
     for url in query_urls(kind) {
-        pages.push(read_page(env, &url).await?);
+        match read_page(env, &url).await {
+            Ok(page) => pages.push(page),
+            Err(e) => last = Some(e),
+        }
     }
     let posts = merge_posts(kind, pages);
     if posts.is_empty() {
-        return Err(BrowserError::Other("could not read posts from X".into()));
+        return Err(last.unwrap_or_else(|| BrowserError::Other("could not read posts from X".into())));
     }
     Ok(posts)
 }
@@ -490,15 +489,9 @@ mod tests {
 
     #[test]
     fn surfaces_prefer_publish_then_scout() {
-        assert_eq!(
-            surfaces_after(Some(PublishSurface::Publish)),
-            vec![PublishSurface::Publish, PublishSurface::Scout, PublishSurface::Visible]
-        );
+        assert_eq!(surfaces_after(Some(PublishSurface::Publish)), vec![PublishSurface::Publish, PublishSurface::Scout, PublishSurface::Visible]);
         assert_eq!(surfaces_after(Some(PublishSurface::Scout)), vec![PublishSurface::Scout, PublishSurface::Visible]);
-        assert_eq!(
-            surfaces_after(None),
-            vec![PublishSurface::Publish, PublishSurface::Scout, PublishSurface::Visible]
-        );
+        assert_eq!(surfaces_after(None), vec![PublishSurface::Publish, PublishSurface::Scout, PublishSurface::Visible]);
     }
 
     #[tokio::test]
