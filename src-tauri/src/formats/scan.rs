@@ -11,18 +11,37 @@ use std::time::Duration;
 /// Selectors come from the Phase 0 catalogue (SPK-06); verify them against live X before relying on this.
 pub const READ_POSTS_WITH_METRICS_JS: &str = r#"(() => {
   const out = [];
-  for (const a of document.querySelectorAll('article[data-testid="tweet"]')) {
-    let href = '';
-    for (const link of a.querySelectorAll('a[href*="/status/"]')) {
-      const h = (link.getAttribute('href') || '').split('?')[0].split('#')[0];
-      if (/^\/[^/]+\/status\/\d+/.test(h) && !/\/status\/\d+\/(photo|video|analytics)(?:\/|$)/.test(h)) { href = h; break; }
+  const seen = new Set();
+  const cards = [];
+  for (const sel of ['article[data-testid="tweet"]', 'article[role="article"]', 'article']) {
+    for (const a of document.querySelectorAll(sel)) cards.push(a);
+    if (cards.length) break;
+  }
+  const statusOf = (a) => {
+    const links = [...a.querySelectorAll('a[href*="/status/"]')];
+    links.sort((x, y) => (y.querySelector('time') ? 1 : 0) - (x.querySelector('time') ? 1 : 0));
+    for (const link of links) {
+      const raw = ((link.getAttribute('href') || link.href || '') + '').split('?')[0].split('#')[0];
+      const path = raw.replace(/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com/i, '');
+      if (/\/status\/\d+\/(photo|video|analytics)(?:\/|$)/.test(path)) continue;
+      const m = path.match(/^\/([^/]+)\/status\/(\d+)/);
+      if (m) return m;
     }
-    const m = href.match(/^\/([^/]+)\/status\/(\d+)/);
-    if (!m) continue;
+    return null;
+  };
+  for (const a of cards) {
+    const m = statusOf(a);
+    if (!m || seen.has(m[2])) continue;
+    seen.add(m[2]);
+    let handle = m[1];
+    if (handle === 'i') {
+      const named = ((a.querySelector('[data-testid="User-Name"]') || {}).innerText || '').match(/@([A-Za-z0-9_]{1,15})/);
+      if (named) handle = named[1];
+    }
     out.push({
       id: m[2],
-      handle: m[1],
-      text: a.querySelector('[data-testid="tweetText"]')?.innerText || '',
+      handle,
+      text: a.querySelector('[data-testid="tweetText"]')?.innerText || a.querySelector('div[lang][dir="auto"]')?.innerText || '',
       promoted: !!a.querySelector('[data-testid="placementTracking"]'),
       repost: !!a.querySelector('[data-testid="socialContext"]'),
       metrics: a.querySelector('[role="group"][aria-label]')?.getAttribute('aria-label') || '',
@@ -123,6 +142,25 @@ pub struct ScannedPost {
     pub author_name: String,
     pub avatar_url: Option<String>,
     pub media: Vec<MediaItem>,
+}
+
+pub async fn read_visible_posts(browser: &crate::browser::service::BrowserService) -> Result<Vec<RawPost>, BrowserError> {
+    let mut last = Vec::new();
+    for attempt in 0..4 {
+        {
+            let d = browser.lock().await;
+            if !d.is_running() {
+                return Err(BrowserError::Disconnected);
+            }
+            let v = d.eval_json(READ_POSTS_WITH_METRICS_JS).await?;
+            last = serde_json::from_value(v).map_err(|e| BrowserError::Evaluation(format!("unexpected post payload: {e}")))?;
+        }
+        if !last.is_empty() || attempt == 3 {
+            break;
+        }
+        tokio::time::sleep(if cfg!(test) { Duration::from_millis(1) } else { Duration::from_millis(800) }).await;
+    }
+    Ok(last)
 }
 
 /// Keeps the creator's own original posts: no ads, no reposts, no posts by other authors, no empty text.
@@ -264,5 +302,7 @@ mod tests {
             assert!(!READ_POSTS_WITH_METRICS_JS.contains(banned), "must not contain {banned}");
         }
         assert!(!READ_POSTS_WITH_METRICS_JS.contains(r#"/status/"] time"#), "status id must not require a nested <time>");
+        assert!(READ_POSTS_WITH_METRICS_JS.contains("https?:"), "absolute X permalinks must parse");
+        assert!(READ_POSTS_WITH_METRICS_JS.contains("article[role=\"article\"]"), "tweet cards must fall back past data-testid");
     }
 }

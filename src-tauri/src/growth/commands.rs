@@ -180,7 +180,9 @@ pub fn growth_profile_post_candidate(state: State<'_, AppState>, handle: String,
 
 #[tauri::command]
 pub fn growth_library_list(state: State<'_, AppState>, query: Option<String>) -> AppResult<Vec<library::LibraryItem>> {
-    library::list(&state.db.lock().unwrap(), &state.profile_id, query.as_deref())
+    let db = state.db.lock().unwrap();
+    super::library_recover::heal_saved(&db, &state.profile_id)?;
+    library::list(&db, &state.profile_id, query.as_deref())
 }
 
 #[tauri::command]
@@ -235,7 +237,14 @@ pub async fn growth_library_search(
     let vision = p3.completion();
     match super::library_read::search_posts(&app, &state, &p3.kill, Some(&*vision), &kind).await {
         Ok(posts) => {
-            let hits = library::to_hits(&state.db.lock().unwrap(), &state.profile_id, posts, &exclude)?;
+            let db = state.db.lock().unwrap();
+            super::library_recover::heal_saved(&db, &state.profile_id)?;
+            let mut hits = library::to_hits(&db, &state.profile_id, posts, &exclude)?;
+            super::library_recover::heal_from_hits(&db, &state.profile_id, &hits)?;
+            let saved = library::saved_ids(&db, &state.profile_id)?;
+            for hit in &mut hits {
+                hit.saved = saved.contains(&hit.post_id);
+            }
             let _ = app.emit("growth:library", &display);
             Ok(library::SearchResult {
                 query: display,
@@ -263,6 +272,7 @@ pub async fn growth_library_picked(state: State<'_, AppState>) -> AppResult<libr
     let (candidates, niches, patterns) = {
         let db = state.db.lock().unwrap();
         crate::onboarding::require_acknowledged(&db)?;
+        super::library_recover::heal_saved(&db, &state.profile_id)?;
         library::shortlist_picks(&db, &state.profile_id)?
     };
     library::rank_picks(candidates, niches, patterns, state.llm.as_ref()).await

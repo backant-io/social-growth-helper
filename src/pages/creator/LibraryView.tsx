@@ -167,6 +167,7 @@ export function LibraryView({
       const r = await g.librarySearch(query, exclude);
       setLastQuery(r.query);
       setHits(r.hits);
+      await loadSaved();
       if (r.message) setNote(r.message);
       else if (r.hits.length === 0) setNote("Nothing strong enough showed up. Try another keyword or @handle.");
     });
