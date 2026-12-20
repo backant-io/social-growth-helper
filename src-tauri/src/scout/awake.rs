@@ -3,6 +3,11 @@ pub struct ScoutAwake {
     token: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>,
 }
 
+// SAFETY: NSProcessInfo activity tokens are immutable Foundation objects and may move across threads.
+unsafe impl Send for ScoutAwake {}
+// SAFETY: ending the activity from another thread is the documented NSProcessInfo use.
+unsafe impl Sync for ScoutAwake {}
+
 pub fn keep_awake_for_scout() -> ScoutAwake {
     ScoutAwake {
         #[cfg(target_os = "macos")]
