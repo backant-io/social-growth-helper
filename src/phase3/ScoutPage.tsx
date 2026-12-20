@@ -110,6 +110,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
         if (!stoppingRef.current) setPaused(true);
       }),
       listen("scout:resumed", () => setPaused(false)),
+      listen("publish:update", () => refreshQueue()),
     ];
     return () => offs.forEach((o) => void o.then((f) => f()));
   }, [reload, refreshQueue]);

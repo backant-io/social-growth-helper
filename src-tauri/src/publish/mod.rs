@@ -15,6 +15,7 @@ pub mod pacing;
 pub mod posting;
 pub mod queue;
 pub mod ready;
+pub mod reconfirm;
 pub mod reply_agent;
 pub mod repo;
 pub mod vision;

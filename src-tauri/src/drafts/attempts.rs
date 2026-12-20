@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
 use crate::util::{format_unix, new_id, now_epoch_secs};
 use icu_normalizer::ComposingNormalizer;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 const REPEAT_WINDOW_SECS: i64 = 86_400;
@@ -86,7 +86,7 @@ impl Attempt {
         format!("{sort} of {} {} UTC", &at[..10], &at[11..16])
     }
 
-    fn look_url(&self) -> String {
+    pub(crate) fn look_url(&self) -> String {
         let s = &self.submission;
         match (s.kind, &self.account) {
             (TextKind::Reply, _) => post_url(&s.target_handle, &s.target_post_id),
@@ -178,6 +178,26 @@ fn read(mut rows: rusqlite::Rows<'_>) -> AppResult<Vec<(String, Attempt)>> {
         found.push((r.get(0)?, Attempt { id, submission, account: r.get(7)?, text_known: r.get(10)?, clicked_at, url: r.get(9)? }));
     }
     Ok(found)
+}
+
+pub fn unknown_open(conn: &Connection, profile_id: &str) -> AppResult<Vec<Attempt>> {
+    let mut open = vec![];
+    for attempt in with_outcome(conn, profile_id, "unknown")? {
+        if !attempt.text_known {
+            continue;
+        }
+        let status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM reply_drafts WHERE id = ?1 UNION ALL SELECT status FROM ogc_drafts WHERE id = ?1",
+                [&attempt.submission.draft_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if status.as_deref() == Some("unconfirmed") {
+            open.push(attempt);
+        }
+    }
+    Ok(open)
 }
 
 pub fn standing(conn: &Connection, draft_id: &str) -> AppResult<Standing> {
