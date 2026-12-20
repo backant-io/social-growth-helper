@@ -28,7 +28,7 @@ pub fn pick_surface(publish_ok: bool, scout_ok: bool, visible_ok: bool) -> Optio
 pub async fn repair_publish_profile(state: &AppState) {
     let _ = state.publish_browser.close().await;
     crate::browser::launcher::force_reclaim_profile_owners(&state.paths.publish_browser_profile_dir).await;
-    crate::browser::profile_net::clear_http_cache(&state.paths.publish_browser_profile_dir);
+    crate::browser::profile_net::clear_transient_site_data(&state.paths.publish_browser_profile_dir);
     let scout_cookies = state.paths.scout_browser_profile_dir.join("Default/Network/Cookies");
     let src = if scout_cookies.is_file() {
         &state.paths.scout_browser_profile_dir

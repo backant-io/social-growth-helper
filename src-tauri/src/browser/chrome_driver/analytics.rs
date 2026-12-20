@@ -263,42 +263,9 @@ fn collect_network_event(ev: &Value, sid: &str, filters: &[String], out: &mut Ve
     }
 }
 
-pub(super) fn headless_user_agent_override(ua: &str) -> Option<Value> {
-    if !ua.contains("HeadlessChrome/") {
-        return None;
-    }
-    let clean = ua.replace("HeadlessChrome/", "Chrome/");
-    let full = clean.split("Chrome/").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
-    let major = full.split('.').next().unwrap_or("").to_string();
-    let (platform, platform_version, architecture) = if cfg!(target_os = "macos") {
-        ("macOS", "15.0.0", if cfg!(target_arch = "aarch64") { "arm" } else { "x86" })
-    } else if cfg!(target_os = "windows") {
-        ("Windows", "10.0.0", "x86")
-    } else {
-        ("Linux", "", "x86")
-    };
-    Some(json!({
-        "userAgent": clean,
-        "userAgentMetadata": {
-            "brands": [
-                { "brand": "Chromium", "version": major },
-                { "brand": "Google Chrome", "version": major },
-                { "brand": "Not_A Brand", "version": "24" },
-            ],
-            "fullVersion": full,
-            "platform": platform,
-            "platformVersion": platform_version,
-            "architecture": architecture,
-            "model": "",
-            "mobile": false,
-        },
-    }))
-}
-
-
 #[cfg(test)]
 mod tests {
-    use super::headless_user_agent_override;
+    use super::super::headless::headless_user_agent_override;
     use super::super::super::cdp::{test_server, CleanCdpSession};
     use super::super::super::{AnalyticsPageRequest, BrowserDriver};
     use super::super::{ChromeCdpDriver, Live};

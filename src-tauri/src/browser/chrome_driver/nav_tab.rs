@@ -7,6 +7,15 @@ pub(super) fn is_net_navigation_error(err: &str) -> bool {
     err.to_ascii_lowercase().contains("net::err_")
 }
 
+pub(super) fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = rest.split('/').next().filter(|h| !h.is_empty())?;
+    Some(format!("{scheme}://{host}"))
+}
+
 pub(super) fn url_landed(requested: &str, landed: &str) -> bool {
     if landed.is_empty() || landed.starts_with("chrome-error:") {
         return false;
@@ -49,6 +58,52 @@ impl ChromeCdpDriver {
             return Err(BrowserError::Other(format!("navigation failed: {err}")));
         }
         Ok((target_id, page_session))
+    }
+
+    pub(super) async fn ensure_clean_user_agent(&self) -> Result<(), BrowserError> {
+        let Some(over) = self.live()?.ua_override.clone() else {
+            return Ok(());
+        };
+        self.page_call("Emulation.setUserAgentOverride", over).await?;
+        Ok(())
+    }
+
+    pub(super) async fn drop_origin_service_workers(&self, url: &str) {
+        let Some(origin) = origin_of(url) else {
+            return;
+        };
+        if let Err(e) = self.page_call("Network.enable", json!({})).await {
+            log::warn!("Network.enable before dropping service workers failed ({e})");
+        }
+        let Ok(live) = self.live() else {
+            return;
+        };
+        if let Err(e) = live
+            .session
+            .send(
+                "Storage.clearDataForOrigin",
+                json!({ "origin": origin, "storageTypes": "service_workers,cache_storage" }),
+                None,
+            )
+            .await
+        {
+            log::warn!("could not drop service workers for {origin} ({e})");
+        }
+    }
+
+    pub(super) async fn navigate_bypassing_service_worker(&self, url: &str) -> Result<(), BrowserError> {
+        self.drop_origin_service_workers(url).await;
+        if let Err(e) = self.page_call("Network.enable", json!({})).await {
+            log::warn!("Network.enable before service-worker bypass failed ({e})");
+        }
+        self.page_call("Network.setBypassServiceWorker", json!({ "bypass": true })).await?;
+        self.ensure_clean_user_agent().await?;
+        let r = self.page_call("Page.navigate", json!({ "url": url })).await?;
+        if let Some(err) = r["errorText"].as_str() {
+            return Err(BrowserError::Other(format!("navigation failed: {err}")));
+        }
+        *self.world.lock().unwrap() = None;
+        self.wait_until_loaded().await
     }
 
     pub(super) async fn navigate_via_fresh_tab(&self, url: &str) -> Result<(), BrowserError> {
@@ -154,7 +209,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn navigate_recovers_from_invalid_response_via_fresh_tab() {
+    async fn navigate_recovers_from_invalid_response_via_service_worker_bypass() {
         let navs = Arc::new(StdMutex::new(0u32));
         let n2 = navs.clone();
         let (d, rec) = attached_driver(move |req| match req["method"].as_str().unwrap() {
@@ -162,7 +217,35 @@ mod tests {
                 let mut n = n2.lock().unwrap();
                 *n += 1;
                 if *n == 1 {
-                    assert_eq!(req["sessionId"], "S1");
+                    json!({ "result": { "errorText": "net::ERR_INVALID_RESPONSE" } })
+                } else {
+                    json!({ "result": {} })
+                }
+            }
+            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F1" } } } }),
+            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 7 } }),
+            "Runtime.evaluate" => json!({ "result": { "result": { "type": "string", "value": "complete" } } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+
+        d.navigate("https://x.com/home").await.unwrap();
+        let m = methods(&rec);
+        assert!(m.contains(&"Storage.clearDataForOrigin".to_string()), "poisoned X workers must be dropped: {m:?}");
+        assert!(m.contains(&"Network.setBypassServiceWorker".to_string()), "{m:?}");
+        assert!(!m.contains(&"Target.createTarget".to_string()), "bypass must retry before a fresh tab: {m:?}");
+        assert_eq!(m.iter().filter(|x| *x == "Page.navigate").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn navigate_recovers_from_invalid_response_via_fresh_tab() {
+        let navs = Arc::new(StdMutex::new(0u32));
+        let n2 = navs.clone();
+        let (d, rec) = attached_driver(move |req| match req["method"].as_str().unwrap() {
+            "Page.navigate" => {
+                let mut n = n2.lock().unwrap();
+                *n += 1;
+                if *n <= 2 {
                     json!({ "result": { "errorText": "net::ERR_INVALID_RESPONSE" } })
                 } else {
                     assert_eq!(req["sessionId"], "S_FRESH");
@@ -182,9 +265,10 @@ mod tests {
         assert_eq!(*d.live.as_ref().unwrap().target_id.lock().unwrap(), "T_FRESH");
         assert_eq!(*d.live.as_ref().unwrap().page_session.lock().unwrap(), "S_FRESH");
         let m = methods(&rec);
+        assert!(m.contains(&"Network.setBypassServiceWorker".to_string()), "{m:?}");
         assert!(m.contains(&"Target.createTarget".to_string()), "{m:?}");
         assert!(m.contains(&"Target.closeTarget".to_string()), "old poisoned tab must close: {m:?}");
-        assert_eq!(m.iter().filter(|x| *x == "Page.navigate").count(), 2);
+        assert_eq!(m.iter().filter(|x| *x == "Page.navigate").count(), 3);
     }
 
     #[tokio::test]
@@ -199,6 +283,7 @@ mod tests {
 
         let err = d.navigate("https://x.com/home").await.unwrap_err();
         assert!(err.to_string().contains("navigation failed: net::ERR_INVALID_RESPONSE"), "{err}");
+        assert!(methods(&rec).contains(&"Network.setBypassServiceWorker".to_string()));
         assert!(methods(&rec).contains(&"Target.createTarget".to_string()));
         assert!(
             methods(&rec).contains(&"Target.closeTarget".to_string()),
@@ -238,6 +323,12 @@ mod tests {
         d.navigate("https://x.com/home").await.unwrap();
         assert!(*assigned.lock().unwrap());
         assert!(methods(&rec).iter().any(|m| m == "Runtime.evaluate"));
+    }
+
+    #[test]
+    fn origin_of_keeps_scheme_and_host() {
+        assert_eq!(super::origin_of("https://x.com/home").as_deref(), Some("https://x.com"));
+        assert_eq!(super::origin_of("about:blank"), None);
     }
 
     #[test]
