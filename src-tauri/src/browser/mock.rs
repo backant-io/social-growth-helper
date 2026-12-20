@@ -15,6 +15,7 @@ pub struct MockDriver {
     wheel_timeout_failures: Arc<Mutex<u32>>,
     wheel_custom_failures: Arc<Mutex<(u32, String)>>,
     screenshot: Arc<Mutex<Vec<u8>>>,
+    empty_screenshots: Arc<Mutex<u32>>,
     pub bounds: Arc<Mutex<WindowBounds>>,
     pub cookies: Arc<Mutex<Vec<Value>>>,
     pub launches: Arc<Mutex<Vec<ChromeLaunchConfig>>>,
@@ -36,6 +37,7 @@ impl MockDriver {
             wheel_timeout_failures: Arc::default(),
             wheel_custom_failures: Arc::default(),
             screenshot: Arc::new(Mutex::new(vec![0x89, 0x50])),
+            empty_screenshots: Arc::default(),
             bounds: Arc::new(Mutex::new(WindowBounds { left: 0, top: 0, width: 560, height: 900 })),
             cookies: Arc::default(),
             launches: Arc::default(),
@@ -82,6 +84,10 @@ impl MockDriver {
     pub fn with_screenshot(self, bytes: Vec<u8>) -> Self {
         *self.screenshot.lock().unwrap() = bytes;
         self
+    }
+
+    pub fn empty_next_screenshots(&self, n: u32) {
+        *self.empty_screenshots.lock().unwrap() = n;
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -132,6 +138,11 @@ impl BrowserDriver for MockDriver {
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
         self.record("screenshot");
+        let mut empty = self.empty_screenshots.lock().unwrap();
+        if *empty > 0 {
+            *empty -= 1;
+            return Ok(Vec::new());
+        }
         Ok(self.screenshot.lock().unwrap().clone())
     }
     async fn ax_tree(&self, _max_depth: Option<u32>) -> Result<Value, BrowserError> {
