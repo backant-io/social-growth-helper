@@ -184,6 +184,29 @@ pub fn parse_metrics_label(label: &str) -> Metrics {
     m
 }
 
+pub fn parse_view_count(raw: &str) -> Option<u64> {
+    let views = parse_metrics_label(raw).views;
+    if views > 0 {
+        return Some(views);
+    }
+    let lower = raw.to_lowercase();
+    for kind in ["views", "view", "aufrufe", "aufruf", "impressions", "impression", "visualizaciones", "vues", "ansichten"] {
+        let Some(idx) = lower.find(kind) else { continue };
+        let before = raw[..idx].trim_end();
+        let token = before.split_whitespace().next_back().unwrap_or(before);
+        if let Some(n) = parse_count(token, None).filter(|n| *n > 0) {
+            return Some(n);
+        }
+        let mut parts = before.split_whitespace();
+        let Some(num) = parts.next_back() else { continue };
+        let suffix = parts.next_back();
+        if let Some(n) = parse_count(num, suffix).filter(|n| *n > 0) {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// Parses `YYYY-MM-DDTHH:MM:SS[.fff]Z` into unix seconds.
 pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
     let s = s.trim();
@@ -257,6 +280,10 @@ mod tests {
         assert_eq!((analytics.replies, analytics.likes, analytics.views), (120, 2000, 47321));
         assert_eq!(parse_metrics_label("47.3K Views").views, 47_300);
         assert_eq!(parse_metrics_label("1,770 Views").views, 1770);
+        let timeline = parse_metrics_label("3 replies, 2 reposts, 17 likes, 1 bookmark");
+        assert_eq!((timeline.replies, timeline.likes, timeline.views), (3, 17, 0));
+        assert_eq!(parse_view_count("1,183Views"), Some(1183));
+        assert_eq!(parse_view_count("36 replies, 45 likes, 1 bookmark, 1183 views"), Some(1183));
     }
 
     #[test]

@@ -15,5 +15,6 @@ pub mod score;
 pub mod search;
 pub mod session;
 mod targets;
+mod views;
 pub mod stale_cdp;
 pub mod transient;

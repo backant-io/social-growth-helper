@@ -39,7 +39,6 @@ const RELOAD_AFTER_EMPTY_SCROLLS: u32 = 7;
 /// presses Retry, closes an overlay or reloads.
 const RECOVER_AFTER_EMPTY_SCROLLS: u32 = 4;
 const MAX_THUMBS_PER_SESSION: usize = 12;
-
 /// Reopens the managed X window when it disappears mid-session, so a crashed or closed Chrome does not end Scout.
 /// It refuses (returns an error) when the window was closed on purpose.
 #[async_trait::async_trait]
@@ -223,7 +222,7 @@ async fn score_batch(env: &ScoutEnv<'_>, rubric: &str, batch: &[Candidate], pref
     Some(out)
 }
 
-fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>, reply_authors: &[String]) -> super::outlier::OutlierReport {
+pub(crate) fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>, reply_authors: &[String]) -> super::outlier::OutlierReport {
     evaluate_outlier(&OutlierSignals {
         metrics,
         age_minutes,
@@ -894,6 +893,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
             log::info!("scout {session_id}: most posts were older than 6h and nothing is queued; widening to 12h");
         }
+        if !super::views::fill_missing_views(env, session_id, &mut candidates).await { continue 'main; }
         read_reply_concentration(env, session_id, &mut candidates, &mut reply_budget).await;
         attach_thumbnails(env, &mut candidates, &mut thumb_budget).await;
         if env.should_stop() {
