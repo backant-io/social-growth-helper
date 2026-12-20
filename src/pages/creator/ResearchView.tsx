@@ -7,7 +7,7 @@ import type { Generated } from "../../lib/types";
 import { WhatWorkedBody, whatWorkedHasContent, type WhatWorkedActions } from "./WhatWorkedView";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const row = "border-t border-zinc-200 py-3 dark:border-zinc-800";
+const row = "border-t border-zinc-200 py-4 dark:border-zinc-800";
 const heading = "text-sm font-medium";
 
 export function ago(iso: string, now = Date.now()): string {
@@ -113,8 +113,8 @@ export function WhatLanded({
   const early = learned?.early ?? whatWorked?.early ?? true;
 
   return (
-    <section aria-label="What landed" className="space-y-4" data-testid="research-landed">
-      <div>
+    <section aria-label="What landed" className="space-y-5" data-testid="research-landed">
+      <div className="space-y-1">
         <h3 className={heading}>What landed</h3>
         <p className={`text-xs ${muted}`}>
           {ownPosts > 0 ? `${early ? "Early read from" : "From"} ${ownPosts} of your posts with 24h stats. ` : ""}
@@ -202,7 +202,7 @@ export function WhatLanded({
 /** Presentational part: the stored run as flat hairline rows. */
 export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRun; busy: number | null; onAddMeta: (index: number) => void; now?: number }) {
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <p className={`text-xs ${muted}`} data-testid="research-sample">
         {sampleLine(run, now)}
         {weighedLine(run.learned_from) && (
@@ -215,7 +215,7 @@ export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRu
 
       {run.formats.length > 0 && (
         <section aria-label="Formats working now">
-          <h3 className={`${heading} pb-2`}>Formats working now</h3>
+          <h3 className={`${heading} pb-3`}>Formats working now</h3>
           <ul className="border-b border-zinc-200 dark:border-zinc-800">
             {run.formats.map((f) => (
               <li key={f.name} className={row}>
@@ -237,7 +237,7 @@ export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRu
       {run.comment_metas.length > 0 && (
         <section aria-label="Comment voice">
           <h3 className={heading}>Comment voice</h3>
-          <p className={`pb-2 text-xs ${muted}`}>Reply structures, not wording. Added ones shape Scout reply drafts.</p>
+          <p className={`pb-3 text-xs ${muted}`}>Reply structures, not wording. Added ones shape Scout reply drafts.</p>
           <ul className="border-b border-zinc-200 dark:border-zinc-800">
             {run.comment_metas.map((m, i) => {
               const added = run.added.includes(i);
@@ -366,7 +366,7 @@ export function ResearchView({
   };
 
   return (
-    <div className="space-y-4" data-testid="research-view">
+    <div className="space-y-6" data-testid="research-view">
       <form
         className="flex flex-wrap items-center gap-3"
         onSubmit={(e) => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
-import { btn, btnGhost, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
+import { btn, btnGhost, field, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -40,10 +40,10 @@ export function ExcludeChips({ exclude, onChange, disabled }: { exclude: string[
   };
 
   return (
-    <div>
-      <span className={`mb-1.5 block text-sm ${muted}`}>Exclude</span>
+    <details className="group">
+      <summary className={`cursor-pointer list-none text-sm ${muted} hover:text-zinc-950 dark:hover:text-zinc-50`}>Exclude</summary>
       <div
-        className="flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-300 px-2 py-1.5 focus-within:border-zinc-900 dark:border-zinc-700 dark:focus-within:border-zinc-300"
+        className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-300 px-2 py-1.5 focus-within:border-zinc-900 dark:border-zinc-700 dark:focus-within:border-zinc-300"
         data-testid="library-exclude"
       >
         {exclude.map((k) => (
@@ -85,7 +85,7 @@ export function ExcludeChips({ exclude, onChange, disabled }: { exclude: string[
         />
       </div>
       <p className={`mt-1.5 text-xs ${muted}`}>Optional. Drops people (@handle) or keyword matches from results — session only.</p>
-    </div>
+    </details>
   );
 }
 
@@ -211,9 +211,9 @@ export function LibraryView({
     });
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-8">
       <form
-        className="space-y-3"
+        className="space-y-2"
         onSubmit={(e) => {
           e.preventDefault();
           if (!query.trim() || busy || locked) return;
@@ -234,18 +234,18 @@ export function LibraryView({
           </button>
         </div>
         <ExcludeChips exclude={exclude} onChange={setExclude} disabled={busy !== null || locked} />
+        <p className={`text-xs ${muted}`}>Reads X on the background browser (budgeted). Save and Rewrite never post — Rewrite opens Compose with editable drafts.</p>
       </form>
-      <p className={`text-xs ${muted}`}>Reads X on the background browser (budgeted). Save and Rewrite never post — Rewrite opens Compose with editable drafts.</p>
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {note && <p className={`text-sm ${muted}`} aria-live="polite">{note}</p>}
 
-      <section aria-label="Picked for you" className="space-y-2">
+      <section aria-label="Picked for you" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-medium">
             Picked for you
             <span className={`ml-2 font-normal ${muted}`}>{picks ? picks.length : ""}</span>
           </h3>
-          <button type="button" className={btnGhost} disabled={busy !== null || locked} onClick={() => void refreshPicks()}>
+          <button type="button" className={`text-sm ${muted} hover:text-zinc-950 disabled:opacity-40 dark:hover:text-zinc-50`} disabled={busy !== null || locked} onClick={() => void refreshPicks()}>
             {busy === "picks" ? "Refreshing…" : "Refresh picks"}
           </button>
         </div>
@@ -255,14 +255,16 @@ export function LibraryView({
           onAssigned={() => undefined}
           hint="Assign a format-extraction model for AI picks over your niches and What worked."
         />
-        <p className={`text-xs ${muted}`}>
-          {usedAi ? "AI-ranked from your niches, What worked, and saved library." : "From your niches and What worked — on demand, never auto-posts."}
-        </p>
-        {pickNote && <p className={`text-sm ${muted}`}>{pickNote}</p>}
+        {picks && picks.length > 0 && (
+          <p className={`text-xs ${muted}`}>
+            {usedAi ? "AI-ranked from your niches, What worked, and saved library." : "From your niches and What worked — on demand, never auto-posts."}
+          </p>
+        )}
+        {pickNote && picks && picks.length > 0 && <p className={`text-sm ${muted}`}>{pickNote}</p>}
         {!picks ? (
           <LoadingBlock label="Loading picks" />
         ) : picks.length === 0 ? (
-          <p className={`py-2 text-sm ${muted}`}>Nothing to pick yet. Search and Save a few posts first.</p>
+          <p className={`py-1 text-sm ${muted}`}>{pickNote || "Nothing to pick yet. Search and Save a few posts first."}</p>
         ) : (
           <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
             {picks.map((p) => (
@@ -301,7 +303,7 @@ export function LibraryView({
       </section>
 
       {hits && (
-        <section aria-label="Search results" className="space-y-2">
+        <section aria-label="Search results" className="space-y-3">
           <h3 className="text-sm font-medium">
             Results{lastQuery ? ` for ${lastQuery}` : ""}
             <span className={`ml-2 font-normal ${muted}`}>{hits.length}</span>
@@ -350,24 +352,26 @@ export function LibraryView({
         </section>
       )}
 
-      <section aria-label="Saved library" className="space-y-2">
+      <section aria-label="Saved library" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-medium">
             Saved
             <span className={`ml-2 font-normal ${muted}`}>{saved ? saved.length : ""}</span>
           </h3>
-          <input
-            aria-label="Filter saved"
-            className={`${field} w-48`}
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter saved…"
-          />
+          {saved && saved.length > 0 && (
+            <input
+              aria-label="Filter saved"
+              className={`${field} w-48`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter saved…"
+            />
+          )}
         </div>
         {!saved ? (
           <LoadingBlock label="Loading library" />
         ) : saved.length === 0 ? (
-          <EmptyBlock title="Nothing saved yet">Search a keyword or @handle, then Save posts you want as Compose fodder.</EmptyBlock>
+          <p className={`py-1 text-sm ${muted}`}>Nothing saved yet. Search a keyword or @handle, then Save posts you want as Compose fodder.</p>
         ) : (
           <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
             {saved.map((item) => (

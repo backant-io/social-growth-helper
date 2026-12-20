@@ -65,7 +65,7 @@ export function liveStripPost(posts: FirstHourPost[]): FirstHourPost | null {
 
 function GrowthSwitch({ value, onChange, waiting }: { value: GrowthView; onChange: (v: GrowthView) => void; waiting: number }) {
   return (
-    <nav aria-label="Growth hacking" className="flex flex-wrap items-center gap-x-1 gap-y-1 text-sm">
+    <nav aria-label="Growth hacking" className="flex flex-nowrap items-center gap-x-1 overflow-x-auto text-sm whitespace-nowrap">
       {GROWTH_VIEWS.map((v, i) => (
         <span key={v.id} className="flex items-center gap-1">
           {i > 0 && <span className={muted} aria-hidden="true">·</span>}
@@ -203,7 +203,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
       {error && <Notice tone="error">{error}</Notice>}
       {notice && <p className={`text-sm ${muted}`} aria-live="polite">{notice}</p>}
 
-      <div className="space-y-5">
+      <div className="space-y-6">
         <Tabs
           label="Creator"
           idPrefix="creator"
@@ -226,7 +226,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
               onWatchReplies={() => openGrowth("first-hour")}
             />
           ) : (
-            <div className="space-y-5">
+            <div className="space-y-6">
               <GrowthSwitch value={view} onChange={setView} waiting={hot?.waiting ?? 0} />
               {view === "first-hour" && <FirstHourView onGoToSettings={onGoToSettings} />}
               {view === "viral" && <ViralPostsView locked={locked} refreshKey={viralKey} onVariation={toCompose} onCreateTemplates={createTemplates} onPendingChange={onPendingChange} />}
