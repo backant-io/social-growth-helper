@@ -11,6 +11,7 @@ pub mod extract;
 pub mod health;
 pub mod ingest;
 pub mod pacing;
+pub mod period_retry;
 pub mod sandbox;
 pub mod schedule;
 pub mod spec;

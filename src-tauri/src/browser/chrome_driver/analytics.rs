@@ -39,6 +39,91 @@ impl Drop for CloseTabOnDrop {
 }
 
 impl ChromeCdpDriver {
+    async fn activate_capture_tab(session: &CleanCdpSession, tab_target_id: &str) {
+        let _ = session.send("Target.activateTarget", json!({ "targetId": tab_target_id }), None).await;
+    }
+
+    async fn navigate_capture_tab(
+        session: &CleanCdpSession,
+        sid: &str,
+        tab_target_id: &str,
+        url: &str,
+    ) -> Result<Value, BrowserError> {
+        match session.send("Page.navigate", json!({ "url": url }), Some(sid)).await {
+            Err(BrowserError::Timeout(_)) => {
+                Self::activate_capture_tab(session, tab_target_id).await;
+                session.send("Page.navigate", json!({ "url": url }), Some(sid)).await
+            }
+            other => other,
+        }
+    }
+
+    async fn click_range_if_needed(session: &CleanCdpSession, sid: &str, locator_js: &str) -> bool {
+        let Ok(loc) = Self::eval_in_session(session, sid, locator_js).await else {
+            return false;
+        };
+        let found = loc["found"].as_bool().unwrap_or(false);
+        let already = loc["alreadySelected"].as_bool().unwrap_or(false);
+        if !found || already {
+            return false;
+        }
+        let (Some(x), Some(y)) = (loc["x"].as_f64(), loc["y"].as_f64()) else {
+            return false;
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let click_timeout = Duration::from_secs(4);
+        let _ = session
+            .send_with_timeout(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseMoved", "x": x, "y": y }),
+                Some(sid),
+                click_timeout,
+            )
+            .await;
+        let _ = session
+            .send_with_timeout(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+                Some(sid),
+                click_timeout,
+            )
+            .await;
+        let _ = session
+            .send_with_timeout(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+                Some(sid),
+                click_timeout,
+            )
+            .await;
+        true
+    }
+
+    async fn settle_after_range_click(
+        sid: &str,
+        filters: &[String],
+        events_rx: &mut tokio::sync::broadcast::Receiver<Value>,
+        post_click_settle_ms: u64,
+        matched: &mut Vec<(String, String, i64)>,
+    ) {
+        if post_click_settle_ms > 0 {
+            let post_deadline = tokio::time::Instant::now() + Duration::from_millis(post_click_settle_ms);
+            while tokio::time::Instant::now() < post_deadline {
+                let remaining = post_deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(remaining, events_rx.recv()).await {
+                    Ok(Ok(ev)) => collect_network_event(&ev, sid, filters, matched),
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                    _ => break,
+                }
+            }
+        }
+        while let Ok(ev) = events_rx.try_recv() {
+            collect_network_event(&ev, sid, filters, matched);
+        }
+    }
+
     async fn eval_in_session(session: &CleanCdpSession, sid: &str, expression: &str) -> Result<Value, BrowserError> {
         let tree = session.send("Page.getFrameTree", json!({}), Some(sid)).await?;
         let frame_id = tree["frameTree"]["frame"]["id"]
@@ -89,6 +174,7 @@ impl ChromeCdpDriver {
         if let Some(over) = ua_override {
             session.send("Emulation.setUserAgentOverride", over.clone(), Some(&sid)).await?;
         }
+        Self::activate_capture_tab(session, tab_target_id).await;
 
         let mut events_rx = session.subscribe_events();
         let filters: Vec<String> = req.network_url_filters.iter().map(|f| f.to_lowercase()).collect();
@@ -98,7 +184,7 @@ impl ChromeCdpDriver {
             let _ = session.send("Network.enable", json!({}), Some(&sid)).await;
         }
 
-        let nav_res = session.send("Page.navigate", json!({ "url": req.url }), Some(&sid)).await;
+        let nav_res = Self::navigate_capture_tab(session, &sid, tab_target_id, &req.url).await;
         if let Err(e) = nav_res {
             let _ = session.send("Network.disable", json!({}), Some(&sid)).await;
             return Err(e);
@@ -144,58 +230,14 @@ impl ChromeCdpDriver {
 
         
         if let Some(locator_js) = &req.pre_click_locator_js {
-            if let Ok(loc) = Self::eval_in_session(session, &sid, locator_js).await {
-                let found = loc["found"].as_bool().unwrap_or(false);
-                let already = loc["alreadySelected"].as_bool().unwrap_or(false);
-                if found && !already {
-                    if let (Some(x), Some(y)) = (loc["x"].as_f64(), loc["y"].as_f64()) {
-                        if x.is_finite() && y.is_finite() {
-                            matched.clear();
-                            let click_timeout = Duration::from_secs(4);
-                            let _ = session
-                                .send_with_timeout(
-                                    "Input.dispatchMouseEvent",
-                                    json!({ "type": "mouseMoved", "x": x, "y": y }),
-                                    Some(&sid),
-                                    click_timeout,
-                                )
-                                .await;
-                            let _ = session
-                                .send_with_timeout(
-                                    "Input.dispatchMouseEvent",
-                                    json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
-                                    Some(&sid),
-                                    click_timeout,
-                                )
-                                .await;
-                            let _ = session
-                                .send_with_timeout(
-                                    "Input.dispatchMouseEvent",
-                                    json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
-                                    Some(&sid),
-                                    click_timeout,
-                                )
-                                .await;
-
-                            if req.post_click_settle_ms > 0 {
-                                let post_deadline = tokio::time::Instant::now()
-                                    + Duration::from_millis(req.post_click_settle_ms);
-                                while tokio::time::Instant::now() < post_deadline {
-                                    let remaining =
-                                        post_deadline.saturating_duration_since(tokio::time::Instant::now());
-                                    match tokio::time::timeout(remaining, events_rx.recv()).await {
-                                        Ok(Ok(ev)) => collect_network_event(&ev, &sid, &filters, &mut matched),
-                                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-                                        _ => break,
-                                    }
-                                }
-                            }
-                            while let Ok(ev) = events_rx.try_recv() {
-                                collect_network_event(&ev, &sid, &filters, &mut matched);
-                            }
-                        }
-                    }
+            Self::activate_capture_tab(session, tab_target_id).await;
+            for _ in 0..2 {
+                let clicked = Self::click_range_if_needed(session, &sid, locator_js).await;
+                if !clicked {
+                    break;
                 }
+                matched.clear();
+                Self::settle_after_range_click(&sid, &filters, &mut events_rx, req.post_click_settle_ms, &mut matched).await;
             }
         }
 
@@ -442,18 +484,27 @@ mod tests {
 
     #[tokio::test]
     async fn analytics_capture_clicks_range_locator_when_not_already_selected() {
-        let (d, rec) = attached_driver(|req| match req["method"].as_str().unwrap() {
+        let clicks_done = Arc::new(StdMutex::new(0u32));
+        let clicks_seen = clicks_done.clone();
+        let (d, rec) = attached_driver(move |req| match req["method"].as_str().unwrap() {
             "Target.createTarget" => json!({ "result": { "targetId": "TAB_ANL" } }),
             "Target.attachToTarget" => json!({ "result": { "sessionId": "S_ANL" } }),
             "Target.getTargetInfo" => json!({ "result": { "targetInfo": { "url": "https://x.com/i/account_analytics" } } }),
             "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_ANL" } } } }),
             "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 42 } }),
+            "Input.dispatchMouseEvent" => {
+                if req["params"]["type"] == "mouseReleased" {
+                    *clicks_seen.lock().unwrap() += 1;
+                }
+                json!({ "result": {} })
+            }
             "Runtime.evaluate" => {
                 let expr = req["params"]["expression"].as_str().unwrap_or("");
                 if expr == "document.readyState" {
                     json!({ "result": { "result": { "type": "string", "value": "complete" } } })
                 } else if expr == "LOCATE_7D" {
-                    json!({ "result": { "result": { "value": { "found": true, "alreadySelected": false, "x": 320.5, "y": 140.0 } } } })
+                    let selected = *clicks_done.lock().unwrap() > 0;
+                    json!({ "result": { "result": { "value": { "found": true, "alreadySelected": selected, "x": 320.5, "y": 140.0 } } } })
                 } else {
                     json!({ "result": { "result": { "value": { "selectedRangeDays": 7, "impressions": 31500 } } } })
                 }
@@ -484,6 +535,55 @@ mod tests {
         assert_eq!(clicks[1]["params"]["x"], 320.5);
         assert_eq!(clicks[1]["params"]["y"], 140.0);
         assert!(sent.iter().all(|r| r.get("sessionId").and_then(Value::as_str) != Some("S1")));
+        let created = sent.iter().find(|r| r["method"] == "Target.createTarget").unwrap();
+        assert_ne!(created["params"]["background"], true, "analytics capture must not open a background tab");
+        let activate = sent.iter().position(|r| r["method"] == "Target.activateTarget").unwrap();
+        let navigate = sent.iter().position(|r| r["method"] == "Page.navigate").unwrap();
+        assert!(activate < navigate, "the capture tab must be active before Page.navigate");
+    }
+
+    #[tokio::test]
+    async fn analytics_capture_retries_the_range_click_when_the_first_click_does_not_select() {
+        let locates = Arc::new(StdMutex::new(0u32));
+        let locates_seen = locates.clone();
+        let (d, rec) = attached_driver(move |req| match req["method"].as_str().unwrap() {
+            "Target.createTarget" => json!({ "result": { "targetId": "TAB_ANL" } }),
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "S_ANL" } }),
+            "Target.getTargetInfo" => json!({ "result": { "targetInfo": { "url": "https://x.com/i/account_analytics" } } }),
+            "Page.getFrameTree" => json!({ "result": { "frameTree": { "frame": { "id": "F_ANL" } } } }),
+            "Page.createIsolatedWorld" => json!({ "result": { "executionContextId": 42 } }),
+            "Runtime.evaluate" => {
+                let expr = req["params"]["expression"].as_str().unwrap_or("");
+                if expr == "document.readyState" {
+                    json!({ "result": { "result": { "type": "string", "value": "complete" } } })
+                } else if expr == "LOCATE_7D" {
+                    *locates_seen.lock().unwrap() += 1;
+                    json!({ "result": { "result": { "value": { "found": true, "alreadySelected": false, "x": 320.5, "y": 140.0 } } } })
+                } else {
+                    json!({ "result": { "result": { "value": { "selectedRangeDays": 7, "impressions": 31500 } } } })
+                }
+            }
+            _ => json!({ "result": {} }),
+        })
+        .await;
+        d.capture_analytics_page(AnalyticsPageRequest {
+            url: "https://x.com/i/account_analytics".into(),
+            dom_script: "READ_DOM".into(),
+            pre_click_locator_js: Some("LOCATE_7D".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let clicks = methods(&rec).iter().filter(|m| *m == "Input.dispatchMouseEvent").count();
+        assert_eq!(clicks, 6, "a range that stays unselected gets one retry click");
+        assert_eq!(*locates.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn range_locator_clicks_unless_the_control_is_explicitly_selected() {
+        let js = crate::analytics::extract::account_analytics_range_locator_js(7);
+        assert!(js.contains("alreadySelected: hit.explicit"));
+        assert!(!js.contains("bgCounts"));
     }
 
 }

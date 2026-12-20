@@ -618,7 +618,6 @@ pub fn spawn(app: &AppHandle) {
         }
     });
 }
-
 async fn tick_once(app: &AppHandle) -> u64 {
     let state = app.state::<AppState>();
     let p3 = app.state::<Phase3>();
@@ -631,6 +630,7 @@ async fn tick_once(app: &AppHandle) -> u64 {
     let now = now_unix_secs();
     let planned = {
         let db = state.db.lock().unwrap();
+        drop(super::period_retry::arm_once(&db, now));
         plan(&db, &state.profile_id, now)
     };
     let entropy = crate::util::new_id().bytes().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64));
