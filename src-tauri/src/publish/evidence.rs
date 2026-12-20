@@ -44,8 +44,18 @@ pub struct Proof {
 pub fn snapshot_js() -> String {
     format!(
         r#"(() => {{ {prelude}
+const hrefHandle = (href) => {{
+  const path = (href || '').replace(/^https?:\/\/[^/]+/, '');
+  const part = path.split('/').filter(Boolean)[0] || '';
+  return /^[A-Za-z0-9_]{{1,15}}$/.test(part) ? part : null;
+}};
 const link = $all({profile});
-const me = link ? (link.getAttribute('href') || '').split('/')[1] || null : null;
+let me = hrefHandle(link && link.getAttribute('href'));
+if (!me) {{
+  const sw = $all({switcher});
+  const m = ((sw && (sw.innerText || sw.getAttribute('aria-label'))) || '').match(/@([A-Za-z0-9_]{{1,15}})/);
+  me = m ? m[1] : null;
+}}
 const cards = feedCards().map(({{ a, s }}) => {{
   const body = $all({text}, a);
   const time = a.querySelector('time');
@@ -58,6 +68,7 @@ return {{ path: location.pathname, me, cards, toast_text: toast ? toast.innerTex
 }})()"#,
         prelude = prelude(),
         profile = list(&sel::PROFILE_LINK),
+        switcher = list(&sel::ACCOUNT_SWITCHER),
         text = list(&sel::TWEET_TEXT),
         toast = list(&sel::TOAST),
     )
@@ -81,17 +92,34 @@ impl Snapshot {
 
     fn seen(&self, attempt: &Attempt) -> Option<Proof> {
         let s = &attempt.submission;
-        let account = attempt.account.as_deref()?;
         let path = self.path.trim_end_matches('/');
         let first = match s.kind {
             TextKind::Reply if path.ends_with(&format!("/status/{}", s.target_post_id)) => self.cards.iter().position(|c| c.id == s.target_post_id)? + 1,
-            TextKind::Quote | TextKind::Post if path.eq_ignore_ascii_case(&format!("/{account}")) => 0,
+            TextKind::Quote | TextKind::Post => {
+                let account = attempt.account.as_deref()?;
+                path.eq_ignore_ascii_case(&format!("/{account}")).then_some(0)?
+            }
             _ => return None,
         };
-        let card = self.cards[first..].iter().find(|c| {
-            c.id != s.target_post_id && c.handle.eq_ignore_ascii_case(account) && c.at.is_some_and(|at| at >= attempt.clicked_at) && same_on_page(&s.text, &c.text)
-        })?;
-        Some(Proof { url: Some(post_url(account, &card.id)) })
+        let card = self.cards[first..].iter().find(|c| self.card_proves(attempt, c))?;
+        let handle = attempt.account.as_deref().unwrap_or(card.handle.as_str());
+        Some(Proof { url: Some(post_url(handle, &card.id)) })
+    }
+
+    fn card_proves(&self, attempt: &Attempt, card: &Card) -> bool {
+        let s = &attempt.submission;
+        if card.id == s.target_post_id || !same_on_page(&s.text, &card.text) {
+            return false;
+        }
+        match s.kind {
+            TextKind::Reply => match attempt.account.as_deref() {
+                Some(account) => card.handle.eq_ignore_ascii_case(account),
+                None => !card.handle.eq_ignore_ascii_case(&s.target_handle),
+            },
+            TextKind::Quote | TextKind::Post => {
+                attempt.account.as_deref().is_some_and(|account| card.handle.eq_ignore_ascii_case(account)) && card.at.is_some_and(|at| at >= attempt.clicked_at)
+            }
+        }
     }
 
     fn says_sent(&self) -> Option<Proof> {
@@ -131,10 +159,14 @@ impl Lookout<'_> {
             TextKind::Reply => post_url(&s.target_handle, &s.target_post_id),
             TextKind::Quote | TextKind::Post => format!("https://x.com/{}", attempt.account.as_deref()?),
         };
-        if self.kill.is_engaged() || self.d.navigate(&page).await.is_err() {
+        if self.kill.is_engaged() {
             return None;
         }
-        self.nap(self.t.settle_ms.saturating_mul(4)).await;
+        if let Err(e) = self.d.navigate(&page).await {
+            log::warn!("could not reload {page} to confirm the post ({e}); rechecking the page that is already open");
+        } else {
+            self.nap(self.t.settle_ms.saturating_mul(4)).await;
+        }
         self.watch(attempt, self.t.polls).await
     }
 

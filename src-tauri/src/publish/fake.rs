@@ -42,7 +42,11 @@ pub struct FakeState {
     pub quotes: Vec<String>,
     pub toast: Option<String>,
     pub hide_profile: bool,
+    pub hide_me: bool,
     pub reply_hidden: bool,
+    pub reply_clock_behind: bool,
+    pub confirm_navigate_fails: bool,
+    pub snapshot_errors: u32,
     pub engage_on_look: Option<Arc<KillSwitch>>,
     pub engage_after_like: Option<Arc<KillSwitch>>,
     next_id: u64,
@@ -88,7 +92,8 @@ impl FakeState {
             "/me" => self.quotes.contains(id),
             _ => path.contains("/status/") && !self.quotes.contains(id) && !self.reply_hidden && (!self.reply_lag || self.reloaded),
         };
-        let mut cards: Vec<Value> = self.published.iter().rev().filter(|(id, _)| shown(id)).map(|(id, text)| own_card(id, text, now)).collect();
+        let reply_at = if self.reply_clock_behind { now - 5 } else { now };
+        let mut cards: Vec<Value> = self.published.iter().rev().filter(|(id, _)| shown(id)).map(|(id, text)| own_card(id, text, reply_at)).collect();
         if on_profile {
             cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
@@ -98,7 +103,7 @@ impl FakeState {
         if let Some((_, target)) = path.split_once("/status/") {
             cards.insert(0, json!({ "id": target, "handle": HANDLE, "text": "a post", "at": now - 100_000 }));
         }
-        json!({ "path": path, "me": "me", "cards": cards, "toast_text": self.toast })
+        json!({ "path": path, "me": if self.hide_me { Value::Null } else { json!("me") }, "cards": cards, "toast_text": self.toast })
     }
 }
 
@@ -260,6 +265,9 @@ impl BrowserDriver for FakeX {
     async fn navigate(&self, url: &str) -> Result<(), BrowserError> {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("navigate {url}"));
+        if s.confirm_navigate_fails && !s.published.is_empty() {
+            return Err(BrowserError::Other("navigation failed: net::ERR_INVALID_RESPONSE".into()));
+        }
         s.url = url.to_string();
         s.reloaded = true;
         Ok(())
@@ -269,10 +277,14 @@ impl BrowserDriver for FakeX {
     }
     async fn eval_json(&self, js: &str) -> Result<Value, BrowserError> {
         let me = self.clone();
-        let s = me.0.lock().unwrap();
+        let mut s = me.0.lock().unwrap();
         let out = if js.contains("toast_link") {
             if let Some(kill) = &s.engage_on_look {
                 kill.engage();
+            }
+            if s.snapshot_errors > 0 && !s.published.is_empty() {
+                s.snapshot_errors -= 1;
+                return Err(BrowserError::Evaluation("snapshot failed".into()));
             }
             s.snapshot()
         } else if js.contains("posts.push") {
