@@ -227,13 +227,13 @@ pub async fn growth_library_search(
             message: Some("Try again when Scout or publishing is done.".into()),
         });
     }
-    crate::commands::ensure_publish_browser_ready(&state).await?;
     {
         let db = state.db.lock().unwrap();
         library::record_search(&db, &state.profile_id, now_unix(), true, &display)?;
     }
     let _job = state.jobs.register("Searching the library");
-    match library::browse(&state.publish_browser, &kind).await {
+    let vision = p3.completion();
+    match super::library_read::search_posts(&app, &state, &p3.kill, Some(&*vision), &kind).await {
         Ok(posts) => {
             let hits = library::to_hits(&state.db.lock().unwrap(), &state.profile_id, posts, &exclude)?;
             let _ = app.emit("growth:library", &display);
@@ -244,12 +244,15 @@ pub async fn growth_library_search(
                 message: None,
             })
         }
-        Err(_) => Ok(library::SearchResult {
-            query: display,
-            kind: kind_label.into(),
-            hits: vec![],
-            message: Some("Couldn't reach X right now.".into()),
-        }),
+        Err(e) => {
+            log::warn!("library search could not read X ({e})");
+            Ok(library::SearchResult {
+                query: display,
+                kind: kind_label.into(),
+                hits: vec![],
+                message: Some("Couldn't reach X right now.".into()),
+            })
+        }
     }
 }
 

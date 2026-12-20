@@ -6,6 +6,8 @@
 pub mod commands;
 pub mod first_hour;
 pub mod library;
+pub mod library_agent;
+pub mod library_read;
 pub mod profiles;
 pub mod what_worked;
 pub mod worker;
