@@ -3,19 +3,16 @@
 //! analytics-style unit budget (Top+Latest or profile+/with_replies = 2 units).
 //! PR2: optional exclude chips on search + on-demand "Picked for you" from niches + analytics (+ AI).
 
-use crate::browser::service::BrowserService;
-use crate::browser::BrowserError;
 use crate::error::{AppError, AppResult};
 use crate::formats::detect::{weighted_engagement, PostMetrics};
 use crate::formats::llm::{JsonRequest, LlmError, StructuredLlm, TASK_FORMAT_EXTRACTION};
-use crate::formats::scan::{parse_metrics_label, usable_posts, RawPost, ScannedPost, READ_POSTS_WITH_METRICS_JS};
+use crate::formats::scan::{parse_metrics_label, RawPost, ScannedPost};
 use crate::guard::{extract_json, neutralize, UNTRUSTED_RULES};
-use crate::scout::search::{self, Tab};
+use crate::scout::search;
 use crate::storage::repo::get_preferences;
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
 /// One search opens two pages (Top+Latest, or profile + with_replies).
 pub const SEARCH_UNITS: i64 = 2;
@@ -27,7 +24,6 @@ pub const MAX_RESULTS: usize = 24;
 pub const MAX_EXCLUDES: usize = 20;
 pub const MAX_PICKS: usize = 6;
 pub const PICK_SHORTLIST: usize = 12;
-const SCROLL_STEPS: usize = 3;
 
 const PICK_SYSTEM: &str = "You rank saved viral posts for a creator's Compose inspiration. \
 Return JSON only: {\"picks\":[{\"id\":\"…\",\"reason\":\"…\"}]}. \
@@ -232,57 +228,6 @@ pub fn usable_discovery_posts(raw: Vec<RawPost>) -> Vec<ScannedPost> {
             media: p.media,
         })
         .collect()
-}
-
-async fn read_page(browser: &BrowserService, url: &str) -> Result<Vec<RawPost>, BrowserError> {
-    let d = browser.lock().await;
-    if !d.is_running() {
-        return Err(BrowserError::Disconnected);
-    }
-    d.navigate(url).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let mut all: Vec<RawPost> = vec![];
-    for step in 0..=SCROLL_STEPS {
-        let v = d.eval_json(READ_POSTS_WITH_METRICS_JS).await?;
-        let batch: Vec<RawPost> = serde_json::from_value(v).map_err(|e| BrowserError::Evaluation(format!("unexpected post payload: {e}")))?;
-        for p in batch {
-            if !all.iter().any(|x| x.id == p.id) {
-                all.push(p);
-            }
-        }
-        if step < SCROLL_STEPS {
-            d.wheel_scroll(400.0, 500.0, 700.0).await?;
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-        }
-    }
-    Ok(all)
-}
-
-/// Keyword: Top then Latest (Keyword Scout lane order). Handle: `/{handle}` then `/with_replies`.
-pub async fn browse(browser: &BrowserService, kind: &QueryKind) -> Result<Vec<ScannedPost>, BrowserError> {
-    match kind {
-        QueryKind::Keyword(k) => {
-            let mut posts = usable_discovery_posts(read_page(browser, &search::url(k, Tab::Top)).await?);
-            let latest = usable_discovery_posts(read_page(browser, &search::url(k, Tab::Latest)).await?);
-            for p in latest {
-                if !posts.iter().any(|x| x.id == p.id) {
-                    posts.push(p);
-                }
-            }
-            Ok(posts)
-        }
-        QueryKind::Handle(h) => {
-            let main = usable_posts(read_page(browser, &format!("https://x.com/{h}")).await?, h);
-            let replies_page = usable_posts(read_page(browser, &format!("https://x.com/{h}/with_replies")).await?, h);
-            let mut posts = main;
-            for p in replies_page {
-                if !posts.iter().any(|x| x.id == p.id) {
-                    posts.push(p);
-                }
-            }
-            Ok(posts)
-        }
-    }
 }
 
 fn last_read(conn: &Connection, profile_id: &str) -> AppResult<Option<i64>> {
