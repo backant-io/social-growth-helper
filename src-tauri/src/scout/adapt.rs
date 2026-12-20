@@ -107,6 +107,24 @@ pub fn local_extract_js() -> String {
         r#"{mark}(() => {{
   const meMatch = ((document.body && document.body.innerText) || '').match(/@([A-Za-z0-9_]{{1,15}})/);
   const me = meMatch ? meMatch[1] : null;
+  const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
+  const metricsLabel = (root) => {{
+    const groups = [...root.querySelectorAll('[role="group"][aria-label]')];
+    const hit = groups.find(g => {{
+      const label = (g.getAttribute('aria-label') || '').trim();
+      return label && /\d/.test(label) && ENGAGE_KIND.test(label);
+    }});
+    if (hit) return hit.getAttribute('aria-label');
+    const skip = /^(video|gif|photo|image|media|play|pause|audio)$/i;
+    const other = groups.find(g => {{
+      const label = (g.getAttribute('aria-label') || '').trim();
+      return label && !skip.test(label);
+    }});
+    if (other) return other.getAttribute('aria-label');
+    const lines = (root.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+    const metricLines = lines.filter(line => /\d/.test(line) && ENGAGE_KIND.test(line) && line.length < 80);
+    return metricLines.length ? metricLines.join(', ') : null;
+  }};
   const byId = new Map();
   for (const a of document.querySelectorAll('a[href*="/status/"]')) {{
     const href = a.getAttribute('href') || '';
@@ -152,7 +170,7 @@ pub fn local_extract_js() -> String {
       reply_restricted: false,
       has_media: !!(card.querySelector('img[src*="pbs.twimg.com/media"], video, [data-testid="videoPlayer"]')),
       time: (card.querySelector('time') && card.querySelector('time').getAttribute('datetime')) || null,
-      metrics_label: null,
+      metrics_label: metricsLabel(card),
       quoted: null,
       parent: null,
       replying_to: null,
@@ -184,7 +202,12 @@ pub fn should_adapt(read: &FeedRead) -> bool {
 
 pub fn load_persisted_js(conn: &Connection) -> Option<String> {
     let raw = get_setting(conn, SETTING_EXTRACT_JS).ok().flatten()?;
-    validate_extract_js(&raw).ok()
+    let js = validate_extract_js(&raw).ok()?;
+    if is_local_adapt_js(&js) {
+        Some(local_extract_js())
+    } else {
+        Some(js)
+    }
 }
 
 pub fn persist_extract_js(conn: &Connection, js: &str) -> Result<(), String> {
@@ -226,7 +249,7 @@ pub fn system_prompt() -> String {
      require data-testid=tweet or a nested <time>, and returns {state,me,posts,empty} with posts shaped as \
      {id,handle,author,text,time,promoted,has_media,...};\n\
      or {\"action\":\"cards\",\"state\":\"ok\",\"me\":null,\"posts\":[{id,handle,author,text,time,promoted,has_media}]}\n\
-     listing the visible posts from the snapshot;\n\
+     listing the visible posts from the snapshot, each with metrics_label when the engagement aria-label or counts are visible;\n\
      or {\"action\":\"give_up\",\"reason\":\"short\"} when no posts are visible."
         .to_string()
 }
@@ -386,6 +409,15 @@ mod tests {
     }
 
     #[test]
+    fn local_extract_reads_engagement_metrics_not_video_chrome() {
+        let js = local_extract_js();
+        assert!(js.contains("metrics_label: metricsLabel(card)"), "recovered posts must carry engagement labels");
+        assert!(!js.contains("metrics_label: null"), "must not drop metrics on the adapt path");
+        assert!(js.contains("[role=\"group\"][aria-label]"), "read X engagement groups");
+        assert!(js.contains("ENGAGE_KIND"), "prefer reply/like/view labels over Video chrome");
+    }
+
+    #[test]
     fn persists_validated_js_in_app_settings() {
         let dir = tempfile::tempdir().unwrap();
         let (conn, _) = crate::storage::open(&dir.path().join("app.db"), &dir.path().join("bak")).unwrap();
@@ -393,5 +425,16 @@ mod tests {
         persist_extract_js(&conn, &local_extract_js()).unwrap();
         let loaded = load_persisted_js(&conn).unwrap();
         assert!(is_local_adapt_js(&loaded));
+    }
+
+    #[test]
+    fn persisted_local_adapt_js_is_refreshed_to_the_current_extract() {
+        let dir = tempfile::tempdir().unwrap();
+        let (conn, _) = crate::storage::open(&dir.path().join("app.db"), &dir.path().join("bak")).unwrap();
+        let stale = "/*scout-adapt-local*/(() => { const posts = []; return { state: 'ok', me: null, posts, empty: true, href: '/a/status/1' }; })()";
+        persist_extract_js(&conn, stale).unwrap();
+        let loaded = load_persisted_js(&conn).unwrap();
+        assert_eq!(loaded, local_extract_js());
+        assert!(loaded.contains("metrics_label: metricsLabel(card)"));
     }
 }
