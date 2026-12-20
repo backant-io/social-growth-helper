@@ -179,6 +179,9 @@ pub async fn open_page(env: &ReadEnv<'_>, url: &str) -> Result<Option<Vec<RawPos
     agent_open(env, url).await
 }
 
+fn status_posts(posts: Vec<RawPost>) -> Vec<RawPost> {
+    posts.into_iter().filter(|p| crate::drafts::links::is_status_id(&p.id)).collect()
+}
 async fn extract_visible(browser: &BrowserService) -> Result<Vec<RawPost>, BrowserError> {
     let d = browser.lock().await;
     if !d.is_running() {
@@ -191,23 +194,24 @@ async fn extract_visible(browser: &BrowserService) -> Result<Vec<RawPost>, Brows
 async fn read_page(env: &ReadEnv<'_>, url: &str) -> Result<Vec<RawPost>, BrowserError> {
     let agent_posts = open_page(env, url).await?;
     tokio::time::sleep(settle()).await;
-    let mut all = agent_posts.unwrap_or_default();
+    let mut all = Vec::new();
+    match extract_visible(env.browser).await {
+        Ok(posts) => all = status_posts(posts),
+        Err(e) => log::warn!("library: scripted extract of {url} failed ({e})"),
+    }
     if all.is_empty() {
-        match extract_visible(env.browser).await {
-            Ok(posts) => all = posts,
-            Err(e) => log::warn!("library: scripted extract of {url} failed ({e})"),
-        }
+        all = status_posts(agent_posts.unwrap_or_default());
     }
     if all.is_empty() {
         if let Some(provider) = vision_ready(env.vision) {
             match ask_agent(provider, env.browser, url).await {
-                Ok(ReadMove::Extract(posts)) => all = posts,
+                Ok(ReadMove::Extract(posts)) => all = status_posts(posts),
                 Ok(_) => {}
                 Err(e) => log::warn!("library: agent extract of {url} failed ({e})"),
             }
         }
     }
-    for step in 0..SCROLL_STEPS {
+    for _ in 0..SCROLL_STEPS {
         if all.len() >= library::MAX_RESULTS {
             break;
         }
@@ -221,16 +225,13 @@ async fn read_page(env: &ReadEnv<'_>, url: &str) -> Result<Vec<RawPost>, Browser
         tokio::time::sleep(scroll_wait()).await;
         match extract_visible(env.browser).await {
             Ok(batch) => {
-                for p in batch {
+                for p in status_posts(batch) {
                     if !all.iter().any(|x| x.id == p.id) {
                         all.push(p);
                     }
                 }
             }
             Err(e) => log::warn!("library: extract after scroll on {url} failed ({e})"),
-        }
-        if step + 1 == SCROLL_STEPS {
-            break;
         }
     }
     if all.is_empty() {

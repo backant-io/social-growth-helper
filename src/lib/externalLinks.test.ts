@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { externalLinkTarget, isXPostLink } from "./api";
+import { externalLinkTarget, isXPostLink, isXSiteUrl } from "./api";
 
 describe("externalLinkTarget", () => {
   it("accepts new-window web links and ignores everything else", () => {
@@ -18,7 +18,17 @@ describe("isXPostLink", () => {
     expect(isXPostLink("https://twitter.com/naval/status/111?s=20")).toBe(true);
     expect(isXPostLink("https://x.com/i/status/111")).toBe(true);
     expect(isXPostLink("https://x.com/naval")).toBe(false);
+    expect(isXPostLink("https://x.com/webdevcody/status/webdevcody-4h")).toBe(false);
     expect(isXPostLink("https://example.com/naval/status/111")).toBe(false);
     expect(isXPostLink("https://x.com.evil.com/naval/status/111")).toBe(false);
+  });
+});
+
+describe("isXSiteUrl", () => {
+  it("matches X hosts so those links never go to the system browser", () => {
+    expect(isXSiteUrl("https://x.com/webdevcody/status/webdevcody-4h")).toBe(true);
+    expect(isXSiteUrl("https://twitter.com/naval")).toBe(true);
+    expect(isXSiteUrl("https://example.com/naval/status/111")).toBe(false);
+    expect(isXSiteUrl("https://x.com.evil.com/naval/status/111")).toBe(false);
   });
 });

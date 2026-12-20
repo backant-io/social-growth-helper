@@ -212,11 +212,10 @@ fn compact(n: u64) -> String {
         n.to_string()
     }
 }
-
 /// Search-result posts: drop ads, reposts, empties; keep any author.
 pub fn usable_discovery_posts(raw: Vec<RawPost>) -> Vec<ScannedPost> {
     raw.into_iter()
-        .filter(|p| !p.promoted && !p.repost && !p.text.trim().is_empty() && !p.id.is_empty())
+        .filter(|p| !p.promoted && !p.repost && !p.text.trim().is_empty() && crate::drafts::links::is_status_id(&p.id))
         .map(|p| ScannedPost {
             metrics: parse_metrics_label(&p.metrics),
             id: p.id,
@@ -598,7 +597,7 @@ pub struct SaveInput {
 pub fn save(conn: &Connection, profile_id: &str, input: SaveInput) -> AppResult<LibraryItem> {
     let post_id = input.post_id.trim().to_string();
     let handle = input.handle.trim().trim_start_matches('@').to_string();
-    if post_id.is_empty() || handle.is_empty() {
+    if !crate::drafts::links::is_status_id(&post_id) || handle.is_empty() {
         return Err(AppError::Validation("pick a post to save".into()));
     }
     if let Some(existing) = conn
@@ -736,7 +735,6 @@ mod tests {
         assert!(parse_query("@").is_err());
         assert!(parse_query("@not a handle!!").is_err());
     }
-
     #[test]
     fn discovery_posts_drop_ads_reposts_and_empties_but_keep_any_author() {
         let raw = |id: &str, handle: &str, text: &str, promoted: bool, repost: bool| RawPost {
@@ -756,6 +754,7 @@ mod tests {
             raw("2", "b", "ad", true, false),
             raw("3", "c", "rt", false, true),
             raw("4", "d", "  ", false, false),
+            raw("webdevcody-4h", "e", "synthetic", false, false),
         ]);
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].id, "1");
@@ -903,6 +902,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(item.handle, "alice");
+        assert!(save(&conn, &profile, SaveInput { post_id: "webdevcody-4h".into(), handle: "webdevcody".into(), text: "x".into(), metrics: PostMetrics::default(), source_query: String::new(), author_name: String::new(), avatar_url: None, posted_at: None }).is_err());
         assert_eq!(list(&conn, &profile, Some("local")).unwrap().len(), 1);
         assert_eq!(list(&conn, &profile, Some("zzz")).unwrap().len(), 0);
         let again = save(
@@ -933,7 +933,7 @@ mod tests {
             &conn,
             &profile,
             SaveInput {
-                post_id: "lib-42".into(),
+                post_id: "42".into(),
                 handle: "naval".into(),
                 text: "Specific knowledge is knowledge you cannot be trained for.".into(),
                 metrics: PostMetrics { likes: 5, reposts: 0, replies: 0, bookmarks: 1, views: Some(400) },
@@ -950,7 +950,7 @@ mod tests {
             &conn,
             &profile,
             CandidateInput {
-                post_id: "lib-42".into(),
+                post_id: "42".into(),
                 handle: "naval".into(),
                 text: "Specific knowledge is knowledge you cannot be trained for.".into(),
                 metrics: PostMetrics::default(),
