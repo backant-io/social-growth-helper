@@ -212,7 +212,7 @@ export function DraftRow({
   }
 
   return (
-    <article className="py-4" data-draft-id={draft.id} aria-label="Draft">
+    <article className="py-5" data-draft-id={draft.id} aria-label="Draft">
       <textarea
         ref={textareaRef}
         aria-label="Post text"
@@ -295,11 +295,11 @@ export function DraftRow({
       )}
 
       {editable && (
-        <div className="mt-1 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
-              className={`${iconBtn} px-2.5 text-xs font-medium`}
+              className={`${iconBtn} px-2 text-xs`}
               disabled={busy}
               title="Attach images, a GIF or video — or drop files on the draft"
               onClick={() => void chooseMediaFiles()}
@@ -308,7 +308,7 @@ export function DraftRow({
             </button>
             <button
               type="button"
-              className={`${iconBtn} px-2.5 text-xs font-medium`}
+              className={`${iconBtn} px-2 text-xs`}
               disabled={busy}
               aria-expanded={emojiOpen}
               aria-controls={`draft-emoji-${draft.id}`}
@@ -330,7 +330,7 @@ export function DraftRow({
             {onRewrite && (
               <button
                 type="button"
-                className={`${iconBtn} px-2.5 text-xs font-medium`}
+                className={`${iconBtn} px-2 text-xs`}
                 disabled={busy || assistBusy || locked || !text.trim()}
                 title="Rewrite into three editable drafts. Still needs Post confirm."
                 onClick={() => onRewrite(text)}

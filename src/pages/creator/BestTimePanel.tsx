@@ -43,9 +43,9 @@ export function BestTimePanel() {
 
   return (
     <section className="space-y-1" aria-label="Best time">
-      <h2 className={`text-sm font-medium ${muted}`}>Best time</h2>
+      <h2 className={`text-xs font-medium ${muted}`}>Best time</h2>
       {suggestion.status === "insufficient" || !summary ? (
-        <p className={`text-sm ${muted}`}>{suggestion.message}</p>
+        <p className={`text-xs ${muted}`}>{suggestion.message}</p>
       ) : (
         <>
           <p className="text-sm">{summary}</p>

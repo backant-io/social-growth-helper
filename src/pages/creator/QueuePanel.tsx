@@ -64,7 +64,7 @@ export function QueuePanel({ items, locked, onChanged, onDraftChanged }: Props) 
 
   return (
     <section className="space-y-2" aria-label="Queue">
-      <h2 className={`text-sm font-medium ${muted}`}>
+      <h2 className="text-sm font-medium">
         Queue · {items.length}
       </h2>
       <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">

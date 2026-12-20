@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { btn, btnGhost, btnPrimary, EmptyBlock, field, LoadingBlock, muted, Segmented } from "../../components/ui";
+import { btn, btnGhost, btnPrimary, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
 import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { canQueue, canSave, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
@@ -326,10 +326,10 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       onRewrite={selected ? (text) => void assist("rewrite", text) : undefined}
     />
   );
-  const threadControls = (
+  const threadControls = (threadable || queue.length > 0) && (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm" aria-label="Thread delay">
       <label className="flex items-center gap-2">
-        <span className={muted}>Thread gap</span>
+        <span className={`${muted} whitespace-nowrap`}>Thread gap</span>
         <input
           type="number"
           min={0}
@@ -359,13 +359,20 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   );
   const bestTimeBlock = <BestTimePanel />;
   const savesBlock = <SavedDraftsPanel items={saves} onChanged={setSaves} onResume={resumeSaved} />;
+  const afterWriting = (
+    <div className="space-y-4 pt-1">
+      {queueBlock}
+      {bestTimeBlock}
+      {savesBlock}
+    </div>
+  );
 
   if (!formats) return <LoadingBlock label="Loading templates" />;
 
   if (saved.step === "batch" && batch.length > 0) {
     return (
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
           <span className="min-w-0 truncate">
             <button type="button" className="underline-offset-2 hover:underline" onClick={() => update({ step: "pick" })}>
               ← {saved.label ? "Back" : "Change template"}
@@ -377,16 +384,16 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
             </span>
           </span>
           {selected && (
-            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${muted}`}>
               {!saved.label && (
-                <button type="button" className={btn} disabled={busy !== null || locked} onClick={() => void generate()}>
+                <button type="button" className="font-medium text-zinc-950 underline-offset-2 hover:underline disabled:opacity-40 dark:text-zinc-50" disabled={busy !== null || locked} onClick={() => void generate()}>
                   {busy === "generate" ? "Writing…" : "↻ 3 more"}
                 </button>
               )}
-              <button type="button" className={`${muted} underline-offset-2 hover:underline disabled:opacity-40`} disabled={busy !== null || locked} onClick={() => void assist("hooks")}>
+              <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={busy !== null || locked} onClick={() => void assist("hooks")}>
                 {busy === "hooks" ? "Writing hooks…" : ASSIST_LABELS.hooks}
               </button>
-              <button type="button" className={`${muted} underline-offset-2 hover:underline disabled:opacity-40`} disabled={busy !== null || locked} onClick={() => void assist("thread_outline")}>
+              <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={busy !== null || locked} onClick={() => void assist("thread_outline")}>
                 {busy === "thread_outline" ? "Writing outline…" : ASSIST_LABELS.thread_outline}
               </button>
             </span>
@@ -401,12 +408,10 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
           </p>
         )}
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
-        {queueBlock}
-        {bestTimeBlock}
         <div className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800" aria-label="Drafts">
           {batch.map(row)}
         </div>
-        {savesBlock}
+        {afterWriting}
       </div>
     );
   }
@@ -446,26 +451,29 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   }
 
   return (
-    <div className="space-y-3">
-      {queueBlock}
-      {bestTimeBlock}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Segmented
-          label="Sort templates"
-          options={[
-            { value: "working" as FormatSort, label: "Working" },
-            { value: "rising" as FormatSort, label: "Rising" },
-            { value: "recent" as FormatSort, label: "New" },
-          ]}
-          value={sort}
-          onChange={setSort}
-        />
-        <div className="flex items-center gap-3 text-sm">
-          <label className={`flex items-center gap-1.5 ${muted}`}>
-            <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
-            Show archived
-          </label>
-          <button type="button" className={btnGhost} onClick={() => setEditing("new")}>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div role="group" aria-label="Sort templates" className={`flex items-center gap-1 ${muted}`}>
+          {(
+            [
+              ["working", "Working"],
+              ["rising", "Rising"],
+              ["recent", "New"],
+            ] as const
+          ).map(([value, label], i) => (
+            <span key={value} className="flex items-center gap-1">
+              {i > 0 && <span aria-hidden="true">·</span>}
+              <button type="button" className={sort === value ? "font-medium text-zinc-950 dark:text-zinc-50" : "hover:text-zinc-950 dark:hover:text-zinc-50"} aria-pressed={sort === value} onClick={() => setSort(value)}>
+                {label}
+              </button>
+            </span>
+          ))}
+        </div>
+        <div className={`flex items-center gap-3 text-sm ${muted}`}>
+          <button type="button" className={archived ? "font-medium text-zinc-950 dark:text-zinc-50" : "hover:text-zinc-950 dark:hover:text-zinc-50"} aria-pressed={archived} onClick={() => setArchived((v) => !v)}>
+            {archived ? "Hide archived" : "Show archived"}
+          </button>
+          <button type="button" className="hover:text-zinc-950 dark:hover:text-zinc-50" onClick={() => setEditing("new")}>
             + New
           </button>
         </div>
@@ -488,7 +496,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
         {formats.map((f) => {
           const on = f.id === saved.formatId;
           return (
-            <li key={f.id} className={`relative py-3 pl-4 ${on ? "border-l-2 border-zinc-950 dark:border-zinc-100" : "border-l-2 border-transparent"}`}>
+            <li key={f.id} className={`relative py-4 pl-4 ${on ? "border-l-2 border-zinc-950 dark:border-zinc-100" : "border-l-2 border-transparent"}`}>
               <div className="flex items-start justify-between gap-3">
                 <button
                   id={`tpl-${f.id}`}
@@ -505,11 +513,11 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
                   </span>
                   <span className="min-w-0">
                     <span className={`block text-sm font-medium ${on ? "" : "text-zinc-600 dark:text-zinc-400"}`}>{f.name}</span>
-                    <span className={`block text-xs ${muted}`}>{f.hook_formula}</span>
+                    <span className={`mt-0.5 block text-xs ${muted}`}>{f.hook_formula}</span>
                   </span>
                 </button>
                 <span className="flex shrink-0 items-center gap-2">
-                  <span className={`font-mono text-[11px] ${muted}`}>{templateStat(f)}</span>
+                  <span className={`text-[11px] ${muted}`}>{templateStat(f)}</span>
                   <TemplateMenu
                     format={f}
                     onEdit={() => setEditing(f)}
@@ -518,8 +526,8 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
                 </span>
               </div>
               {on && (
-                <div className="mt-3 space-y-3 pl-6">
-                  <p className="rounded-lg bg-zinc-100 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">{f.skeleton}</p>
+                <div className="mt-4 space-y-3 pl-6">
+                  <p className={`border-l border-zinc-200 pl-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap dark:border-zinc-800 ${muted}`}>{f.skeleton}</p>
                   <form
                     className="flex flex-wrap items-center gap-2"
                     onSubmit={(e) => {
@@ -577,7 +585,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
         })}
       </ul>
 
-      {savesBlock}
+      {afterWriting}
 
       {editing && <FormatEditor format={editing === "new" ? null : editing} onSave={saveFormat} onClose={() => setEditing(null)} />}
     </div>

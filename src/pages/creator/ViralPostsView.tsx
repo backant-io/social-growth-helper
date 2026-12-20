@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted, Segmented } from "../../components/ui";
+import { btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { candidateInsights, xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -69,17 +69,17 @@ export function ViralPostsView({ locked, refreshKey, onVariation, onCreateTempla
   if (posts.length === 0) return <EmptyBlock title="No viral posts yet">Scout sessions and watchlist scans will fill this tab.</EmptyBlock>;
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Segmented
-          label="Which posts"
-          options={[
-            { value: "pending" as const, label: `Pending (${pending.length})` },
-            { value: "all" as const, label: `All (${posts.length})` },
-          ]}
-          value={filter}
-          onChange={setFilter}
-        />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div role="group" aria-label="Which posts" className={`flex items-center gap-1 ${muted}`}>
+          <button type="button" className={filter === "pending" ? "font-medium text-zinc-950 dark:text-zinc-50" : "hover:text-zinc-950 dark:hover:text-zinc-50"} aria-pressed={filter === "pending"} onClick={() => setFilter("pending")}>
+            Pending ({pending.length})
+          </button>
+          <span aria-hidden="true">·</span>
+          <button type="button" className={filter === "all" ? "font-medium text-zinc-950 dark:text-zinc-50" : "hover:text-zinc-950 dark:hover:text-zinc-50"} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
+            All ({posts.length})
+          </button>
+        </div>
         <button type="button" className={btnPrimary} disabled={busy !== null || pending.length === 0 || locked} onClick={() => void run("templates", onCreateTemplates).then(load)}>
           {busy === "templates" ? "Learning…" : pending.length ? `Create templates (${pending.length})` : "Create templates"}
         </button>
