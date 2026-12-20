@@ -13,6 +13,7 @@ pub mod health;
 pub mod http;
 pub mod launcher;
 pub mod managed;
+pub mod quit;
 pub mod profile_net;
 pub mod mock;
 pub mod service;
