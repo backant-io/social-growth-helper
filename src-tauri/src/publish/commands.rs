@@ -80,6 +80,57 @@ impl JobRunner for AppRunner {
     }
 }
 
+pub async fn reconfirm_now(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let recent = LAST.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(20));
+    if recent {
+        BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let state = app.state::<AppState>();
+    let p3 = app.state::<Phase3>();
+    let open = match crate::drafts::attempts::unknown_open(&state.db.lock().unwrap(), &state.profile_id) {
+        Ok(open) => open,
+        Err(e) => {
+            log::error!("unconfirmed drafts could not be listed ({e})");
+            BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
+    };
+    if open.is_empty() {
+        BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let surface = match super::ready::choose_surface(app, &state).await {
+        Ok(surface) => surface,
+        Err(e) => {
+            log::warn!("could not open X to recheck unconfirmed drafts ({e})");
+            BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
+    };
+    let relauncher = PublishRelauncher { handle: app.clone() };
+    let relaunch = (surface == super::ready::PublishSurface::Publish).then_some(&relauncher as &dyn crate::scout::session::BrowserRelauncher);
+    *LAST.lock().unwrap() = Some(Instant::now());
+    match super::reconfirm::open_drafts(&state.db, super::ready::browser_for(&state, surface), &p3.kill, &state.profile_id, Timing::LIVE, relaunch).await {
+        Ok(ids) => {
+            let sink = TauriSink(app.clone());
+            for draft_id in ids {
+                sink.emit("publish:update", serde_json::json!({ "draft_id": draft_id, "status": "published" }));
+            }
+        }
+        Err(e) => log::warn!("unconfirmed drafts were not rechecked ({e})"),
+    }
+    BUSY.store(false, Ordering::SeqCst);
+}
+
 /// Starts the serial worker. Called once from setup.
 pub fn spawn_worker(app: &AppHandle) {
     let handle = app.clone();
@@ -88,6 +139,15 @@ pub fn spawn_worker(app: &AppHandle) {
         if let Some(rx) = p3.publish.take_receiver() {
             let runner = AppRunner { handle: handle.clone() };
             p3.publish.run_worker(rx, &runner).await;
+        }
+    });
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for delay in [0_u64, 8, 20] {
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            reconfirm_now(&handle).await;
         }
     });
 }
