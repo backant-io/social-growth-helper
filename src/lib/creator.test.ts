@@ -109,6 +109,7 @@ describe("xPostUrl", () => {
     expect(xPostUrl("@bob", "2")).toBe("https://x.com/bob/status/2");
     expect(xPostUrl("", "2")).toBe("https://x.com/i/status/2");
     expect(xPostUrl("not a handle", "2")).toBe("https://x.com/i/status/2");
+    expect(xPostUrl("webdevcody", "webdevcody-4h")).toBe("");
   });
 });
 

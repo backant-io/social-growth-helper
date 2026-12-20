@@ -264,6 +264,8 @@ export function candidateInsights(c: Pick<FormatCandidate, "metrics" | "author_f
 
 /** Permalink of a post. A missing or odd handle falls back to `/i/status/<id>`, which X resolves itself. */
 export function xPostUrl(handle: string, id: string): string {
+  const status = id.trim();
+  if (!/^\d{1,25}$/.test(status)) return "";
   const h = handle.trim().replace(/^@+/, "");
-  return /^[A-Za-z0-9_]{1,15}$/.test(h) ? `https://x.com/${h}/status/${id.trim()}` : `https://x.com/i/status/${id.trim()}`;
+  return /^[A-Za-z0-9_]{1,15}$/.test(h) ? `https://x.com/${h}/status/${status}` : `https://x.com/i/status/${status}`;
 }

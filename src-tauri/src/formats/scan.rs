@@ -12,8 +12,12 @@ use std::time::Duration;
 pub const READ_POSTS_WITH_METRICS_JS: &str = r#"(() => {
   const out = [];
   for (const a of document.querySelectorAll('article[data-testid="tweet"]')) {
-    const link = a.querySelector('a[href*="/status/"] time')?.closest('a');
-    const m = (link?.getAttribute('href') || '').match(/^\/([^/]+)\/status\/(\d+)/);
+    let href = '';
+    for (const link of a.querySelectorAll('a[href*="/status/"]')) {
+      const h = (link.getAttribute('href') || '').split('?')[0].split('#')[0];
+      if (/^\/[^/]+\/status\/\d+/.test(h) && !/\/status\/\d+\/(photo|video|analytics)(?:\/|$)/.test(h)) { href = h; break; }
+    }
+    const m = href.match(/^\/([^/]+)\/status\/(\d+)/);
     if (!m) continue;
     out.push({
       id: m[2],
@@ -124,7 +128,13 @@ pub struct ScannedPost {
 /// Keeps the creator's own original posts: no ads, no reposts, no posts by other authors, no empty text.
 pub fn usable_posts(raw: Vec<RawPost>, creator: &str) -> Vec<ScannedPost> {
     raw.into_iter()
-        .filter(|p| !p.promoted && !p.repost && p.handle.eq_ignore_ascii_case(creator) && !p.text.trim().is_empty())
+        .filter(|p| {
+            crate::drafts::links::is_status_id(&p.id)
+                && !p.promoted
+                && !p.repost
+                && p.handle.eq_ignore_ascii_case(creator)
+                && !p.text.trim().is_empty()
+        })
         .map(|p| ScannedPost {
             metrics: parse_metrics_label(&p.metrics),
             id: p.id,
@@ -239,6 +249,7 @@ mod tests {
                 raw("3", "Naval", "rt", false, true),
                 raw("4", "other", "someone else", false, false),
                 raw("5", "naval", "  ", false, false),
+                raw("webdevcody-4h", "naval", "synthetic id", false, false),
             ],
             "naval",
         );
@@ -252,5 +263,6 @@ mod tests {
         for banned in ["click(", ".submit", "dispatchEvent", "fetch(", "XMLHttpRequest", "innerHTML ="] {
             assert!(!READ_POSTS_WITH_METRICS_JS.contains(banned), "must not contain {banned}");
         }
+        assert!(!READ_POSTS_WITH_METRICS_JS.contains(r#"/status/"] time"#), "status id must not require a nested <time>");
     }
 }

@@ -50,20 +50,26 @@ pub fn parse_read_move(text: &str, width: f64, height: f64) -> ReadMove {
     }
 }
 
+fn extract_status_id(item: &Value) -> Option<String> {
+    ["id", "url", "href", "permalink"].into_iter().find_map(|key| item.get(key).and_then(Value::as_str).and_then(crate::drafts::links::status_id_from))
+}
+
 fn parse_extract_posts(raw: Option<&Value>) -> Result<Vec<RawPost>, String> {
     let Some(arr) = raw.and_then(Value::as_array) else {
         return Err("extract had no posts".into());
     };
     let mut out = Vec::new();
     for item in arr {
-        let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        let Some(id) = extract_status_id(item) else {
+            continue;
+        };
         let handle = item.get("handle").and_then(Value::as_str).unwrap_or("").trim().trim_start_matches('@');
         let text = item.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        if id.is_empty() || handle.is_empty() || text.is_empty() {
+        if handle.is_empty() || text.is_empty() {
             continue;
         }
         out.push(RawPost {
-            id: id.chars().take(32).collect(),
+            id,
             handle: handle.chars().take(40).collect(),
             text: text.chars().take(1000).collect(),
             promoted: item.get("promoted").and_then(Value::as_bool).unwrap_or(false),
@@ -93,7 +99,7 @@ fn agent_system_prompt(url: &str) -> String {
          {{\"action\":\"retry\"}} when X shows Retry / Try again,\n\
          {{\"action\":\"click\",\"x\":<px>,\"y\":<px>}} only to press Retry, Reload, or dismiss an overlay,\n\
          {{\"action\":\"scroll\",\"dy\":<px>}} to reveal more posts,\n\
-         {{\"action\":\"extract\",\"posts\":[{{\"id\":\"…\",\"handle\":\"…\",\"text\":\"…\",\"metrics\":\"…\"}}]}} when you can read the visible posts,\n\
+         {{\"action\":\"extract\",\"posts\":[{{\"id\":\"…\",\"url\":\"https://x.com/handle/status/id\",\"handle\":\"…\",\"text\":\"…\",\"metrics\":\"…\"}}]}} when you can read the visible posts. id is the numeric status id from the post permalink, never a handle or relative time.\n\
          or {{\"action\":\"give_up\",\"reason\":\"...\"}}."
     )
 }
@@ -254,6 +260,22 @@ mod tests {
                 assert_eq!(posts[0].id, "1");
                 assert_eq!(posts[0].handle, "webdevcody");
             }
+            other => panic!("{other:?}"),
+        }
+        match parse_read_move(
+            r#"{"action":"extract","posts":[{"id":"webdevcody-4h","handle":"webdevcody","text":"hello"}]}"#,
+            100.0,
+            100.0,
+        ) {
+            ReadMove::GiveUp(_) => {}
+            other => panic!("{other:?}"),
+        }
+        match parse_read_move(
+            r#"{"action":"extract","posts":[{"id":"webdevcody-4h","url":"https://x.com/webdevcody/status/2134478339150651860","handle":"webdevcody","text":"hello"}]}"#,
+            100.0,
+            100.0,
+        ) {
+            ReadMove::Extract(posts) => assert_eq!(posts[0].id, "2134478339150651860"),
             other => panic!("{other:?}"),
         }
     }

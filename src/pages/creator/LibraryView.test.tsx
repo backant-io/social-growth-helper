@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { xPostUrl } from "../../lib/creator";
 import { asCandidate, ExcludeChips, LibraryView, librarySignal } from "./LibraryView";
 
 describe("Library", () => {
@@ -48,6 +49,11 @@ describe("Library", () => {
   it("builds a muted metrics line for saved rows", () => {
     expect(librarySignal({ metrics: { likes: 1200, reposts: 0, replies: 0, bookmarks: 0, views: 90_000 } })).toBe("90K views · 1.2K likes");
     expect(librarySignal({ signal: "90K views · 1.6% eng" })).toBe("90K views · 1.6% eng");
+  });
+
+  it("builds View on X only from a numeric status id", () => {
+    expect(xPostUrl("webdevcody", "2134478339150651860")).toBe("https://x.com/webdevcody/status/2134478339150651860");
+    expect(xPostUrl("webdevcody", "webdevcody-4h")).toBe("");
   });
 
   it("renders exclude chips as quiet removable pills", () => {

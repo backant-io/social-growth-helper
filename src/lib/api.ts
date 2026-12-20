@@ -38,7 +38,6 @@ export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/** Opens a web link in the system browser. Links inside the desktop window do nothing on their own. */
 export async function openExternal(url: string): Promise<void> {
   if (inTauri()) {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -47,19 +46,19 @@ export async function openExternal(url: string): Promise<void> {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 }
-
-/** The web address an anchor wants opened in a new window, or null when the app should leave it alone. */
 export function externalLinkTarget(a: { target?: string; href?: string } | null | undefined): string | null {
   if (!a || a.target !== "_blank" || !a.href || !/^https?:\/\//i.test(a.href)) return null;
   return a.href;
 }
 
-/** True for a link to a single post on X, which the app shows in its own managed X window. */
 export function isXPostLink(url: string): boolean {
-  return /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/\d+(?:[/?#]|$)/i.test(url);
+  return /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/(?:i|[A-Za-z0-9_]{1,15})\/status\/\d+(?:[/?#]|$)/i.test(url);
 }
 
-/** Loads a post in the managed X window (same profile and login as Scout), starting that window when needed. */
+export function isXSiteUrl(url: string): boolean {
+  return /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com(?:[/:?#]|$)/i.test(url);
+}
+
 export async function openPostInX(url: string): Promise<void> {
   if (!inTauri()) {
     window.open(url, "_blank", "noopener,noreferrer");
@@ -84,12 +83,6 @@ function errorText(e: unknown): string {
   return "could not open the post";
 }
 
-/**
- * In the desktop app, handles every `target="_blank"` http(s) link: posts on X load in the managed X window,
- * anything else goes to the system browser. It listens in the capture phase because React components that call
- * `stopPropagation` (post cards, reply box) would otherwise swallow the click before it reached `document`.
- * Returns a cleanup.
- */
 export function routeExternalLinks(): () => void {
   if (!inTauri()) return () => undefined;
   const onClick = (e: MouseEvent) => {
@@ -98,8 +91,15 @@ export function routeExternalLinks(): () => void {
     const url = externalLinkTarget(a);
     if (!url) return;
     e.preventDefault();
-    const open = isXPostLink(url) ? openPostInX : openExternal;
-    void open(url).catch((err) => showLinkError(errorText(err)));
+    if (isXPostLink(url)) {
+      void openPostInX(url).catch((err) => showLinkError(errorText(err)));
+      return;
+    }
+    if (isXSiteUrl(url)) {
+      showLinkError("that is not a link to a post on X");
+      return;
+    }
+    void openExternal(url).catch((err) => showLinkError(errorText(err)));
   };
   document.addEventListener("click", onClick, true);
   return () => document.removeEventListener("click", onClick, true);
