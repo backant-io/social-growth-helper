@@ -1,6 +1,9 @@
 //! The scout loop: scroll the feed, read cards, filter locally, score in batches, fill the queue.
 
 use super::filter::{classify, FilterConfig, FilterCounts, DEFAULT_MAX_AGE_SECS};
+use super::hold::wait_until_clear;
+pub use super::hold::ActivityPause;
+pub use super::targets::{fallback_targets, targets};
 use super::model::{parse_metrics_label, parse_rfc3339_unix, velocity, FeedRead, Metrics, ScrapedPost};
 use super::outlier::{evaluate_outlier, OutlierSignals};
 use super::repo::{self, SessionParams};
@@ -21,7 +24,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use crate::phase3::get_watchlist;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -35,8 +38,6 @@ const RELOAD_AFTER_EMPTY_SCROLLS: u32 = 7;
 /// After this many empty scrolls Scout looks at the page (model-assisted when a browser model is routed) and
 /// presses Retry, closes an overlay or reloads.
 const RECOVER_AFTER_EMPTY_SCROLLS: u32 = 4;
-/// The scout holds still while the user touched the page less than this long ago (SCT-14).
-pub const USER_IDLE_MS: u64 = 5_000;
 const MAX_THUMBS_PER_SESSION: usize = 12;
 
 /// Reopens the managed X window when it disappears mid-session, so a crashed or closed Chrome does not end Scout.
@@ -82,10 +83,11 @@ pub struct ScoutEnv<'a> {
     pub relaunch: Option<&'a dyn BrowserRelauncher>,
     /// Status pages the session may read for the reply-concentration check (0 turns it off).
     pub reply_reads: u32,
+    pub activity_pause: ActivityPause,
 }
 
 impl ScoutEnv<'_> {
-    fn should_stop(&self) -> bool {
+    pub(crate) fn should_stop(&self) -> bool {
         self.kill.is_engaged() || self.stop.is_stopped()
     }
 
@@ -98,7 +100,7 @@ impl ScoutEnv<'_> {
     }
 
     /// Runs `fut` unless stop or the kill switch fires first. Returns `None` if cancelled.
-    async fn cancellable<F: std::future::Future>(&self, fut: F) -> Option<F::Output> {
+    pub(crate) async fn cancellable<F: std::future::Future>(&self, fut: F) -> Option<F::Output> {
         if self.should_stop() {
             return None;
         }
@@ -111,7 +113,7 @@ impl ScoutEnv<'_> {
 
     /// Sleeps for `total`, waking immediately if stop or the kill switch fires.
     /// Returns `true` if the full duration elapsed, `false` if cancelled.
-    async fn sleep(&self, total: Duration) -> bool {
+    pub(crate) async fn sleep(&self, total: Duration) -> bool {
         if total.is_zero() {
             return !self.should_stop();
         }
@@ -221,14 +223,6 @@ async fn score_batch(env: &ScoutEnv<'_>, rubric: &str, batch: &[Candidate], pref
     Some(out)
 }
 
-async fn user_idle_ms(env: &ScoutEnv<'_>) -> u64 {
-    let d = env.browser.lock().await;
-    if !d.is_running() {
-        return u64::MAX;
-    }
-    d.eval_json(&selectors::user_idle_js()).await.ok().and_then(|v| v.as_u64()).unwrap_or(u64::MAX)
-}
-
 fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>, reply_authors: &[String]) -> super::outlier::OutlierReport {
     evaluate_outlier(&OutlierSignals {
         metrics,
@@ -263,65 +257,6 @@ async fn read_reply_concentration(env: &ScoutEnv<'_>, session_id: &str, candidat
             Err(e) => log::info!("scout {session_id}: skipped the reply check for {id}: {e}"),
         }
     }
-}
-
-/// Holds while the user is working in the X window or has paused the scout, then resumes (SCT-14).
-/// Time spent here does not count against the session duration.
-async fn wait_until_clear(env: &ScoutEnv<'_>, session_id: &str, paused_total: &mut Duration) {
-    let began = Instant::now();
-    let mut announced = false;
-    loop {
-        if env.should_stop() {
-            break;
-        }
-        let manual = env.pause.load(Ordering::SeqCst);
-        if !manual {
-            match env.cancellable(user_idle_ms(env)).await {
-                None => break,
-                Some(ms) if ms >= USER_IDLE_MS => break,
-                Some(_) => {}
-            }
-        }
-        if !announced {
-            announced = true;
-            env.sink.emit("scout:paused", json!({ "session_id": session_id, "reason": if manual { "manual" } else { "user_activity" } }));
-        }
-        if !env.sleep(Duration::from_millis(env.idle_poll_ms)).await {
-            break;
-        }
-    }
-    if announced {
-        *paused_total += began.elapsed();
-        if !env.should_stop() {
-            env.sink.emit("scout:resumed", json!({ "session_id": session_id }));
-        }
-    }
-}
-
-/// Feed pages to visit, in order: the For You timeline, the Following timeline and/or each watchlist profile
-/// (SCT-03, SCT-16). `both` stays For You + watchlist; `all` is every source.
-pub fn targets(feed_source: &str, watchlist: &[String]) -> Vec<String> {
-    let mut t = vec![];
-    if matches!(feed_source, "for_you" | "both" | "all") {
-        t.push(X_HOME_URL.to_string());
-    }
-    if matches!(feed_source, "following" | "all") {
-        t.push(X_FOLLOWING_URL.to_string());
-    }
-    if matches!(feed_source, "watchlist" | "both" | "all") {
-        t.extend(watchlist.iter().map(|h| format!("https://x.com/{h}")));
-    }
-    t
-}
-
-/// Sources Scout switches to when the chosen one runs dry before the target is met. The home timelines never
-/// really run out, so they are always part of it; watchlist profiles stay in when the session had them.
-pub fn fallback_targets(feed_source: &str, watchlist: &[String]) -> Vec<String> {
-    let mut t = if feed_source == "following" { vec![X_FOLLOWING_URL.to_string(), X_HOME_URL.to_string()] } else { vec![X_HOME_URL.to_string(), X_FOLLOWING_URL.to_string()] };
-    if matches!(feed_source, "watchlist" | "both" | "all") {
-        t.extend(watchlist.iter().map(|h| format!("https://x.com/{h}")));
-    }
-    t
 }
 
 /// The `feed_source` label stored with a post read after a source switch.
@@ -725,6 +660,7 @@ async fn read_feed_with_adapt(
 }
 
 pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionParams) -> SessionSummary {
+    let _awake = super::awake::keep_awake_for_scout();
     let started = Instant::now();
     let max_duration = Duration::from_secs(params.max_duration_sec.max(0) as u64);
     let mut seen_in_session: HashSet<String> = HashSet::new();
@@ -1282,6 +1218,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use crate::browser::mock::MockDriver;
     use crate::browser::ChromeLaunchConfig;
     use crate::completion::{ScriptedProvider, UnconfiguredProvider};
@@ -1354,7 +1291,7 @@ mod tests {
     }
 
     fn env<'a>(f: &'a Fixture, b: &'a BrowserService, p: Arc<dyn CompletionProvider>) -> ScoutEnv<'a> {
-        ScoutEnv { db: &f.db, browser: b, completion: p, kill: &f.kill, sink: &f.sink, profile_id: &f.profile, stop: &f.stop, pause: &f.pause, thumbs_dir: None, idle_poll_ms: 2, pause_ms: (0, 0), relaunch: None, reply_reads: super::super::replies::REPLY_READS_PER_SESSION }
+        ScoutEnv { db: &f.db, browser: b, completion: p, kill: &f.kill, sink: &f.sink, profile_id: &f.profile, stop: &f.stop, pause: &f.pause, thumbs_dir: None, idle_poll_ms: 2, pause_ms: (0, 0), relaunch: None, reply_reads: super::super::replies::REPLY_READS_PER_SESSION, activity_pause: ActivityPause::PageInput }
     }
 
     #[tokio::test]
@@ -1607,6 +1544,59 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, vec!["1000", "1002"]);
+    }
+
+    #[tokio::test]
+    async fn stores_view_counts_from_analytics_labels() {
+        let mock = MockDriver::new().with_eval_fn(|_| {
+            json!({
+                "state": "ok", "me": "me", "url": "https://x.com/home",
+                "posts": [{
+                    "id": "9001", "handle": "mark_k", "author": "Mark", "text": "a post with views?",
+                    "lang": "en", "promoted": false, "reply_restricted": false, "has_media": false,
+                    "time": crate::util::now_rfc3339(),
+                    "metrics_label": "120 replies, 2.0K likes, 47321 views. View post analytics"
+                }]
+            })
+        });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(1, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
+        assert_eq!(s.reason, "post_cap");
+        let raw: String = f.db.lock().unwrap().query_row(
+            "SELECT metrics_at_capture_json FROM observed_posts WHERE platform_post_id = '9001'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        let stored: Metrics = serde_json::from_str(&raw).unwrap();
+        assert_eq!((stored.replies, stored.likes, stored.views), (120, 2000, 47321));
+        let queued = repo::queue(&f.db.lock().unwrap(), &f.profile, 0.0, crate::scout::model::parse_rfc3339_unix(&crate::util::now_rfc3339()).unwrap(), 10).unwrap();
+        assert_eq!(queued[0].metrics.views, 47321, "timeline cards must show the stored view count");
+    }
+
+    #[tokio::test]
+    async fn background_scout_does_not_hold_for_page_activity() {
+        use std::sync::atomic::AtomicUsize;
+        let polls = Arc::new(AtomicUsize::new(0));
+        let pc = polls.clone();
+        let mock = MockDriver::new().with_eval_fn(move |js| {
+            if js.contains("__sghActivity") && js.contains("return window[k].last") {
+                pc.fetch_add(1, Ordering::SeqCst);
+                return json!(200);
+            }
+            feed(10, 0)
+        });
+        let b = browser(&mock).await;
+        let f = fixture();
+        let p = params(5, None);
+        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
+        let e = ScoutEnv { activity_pause: ActivityPause::ManualOnly, ..env(&f, &b, Arc::new(UnconfiguredProvider)) };
+        let s = run_session(&e, &sid, &p).await;
+        assert_eq!(s.reason, "post_cap", "hover or focus on the managed X window must not stall background Scout");
+        assert_eq!(polls.load(Ordering::SeqCst), 0, "background Scout must not read page activity");
+        assert!(!f.sink.0.lock().unwrap().iter().any(|(e, _)| e == "scout:paused"));
     }
 
     #[tokio::test]

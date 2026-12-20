@@ -2,7 +2,9 @@
 //! the reply queue. Read-only against X; it can never act (see `crate::guard`).
 
 pub mod adapt;
+mod awake;
 pub mod commands;
+mod hold;
 pub mod filter;
 pub mod model;
 pub mod outlier;
@@ -12,5 +14,6 @@ pub mod repo;
 pub mod score;
 pub mod search;
 pub mod session;
+mod targets;
 pub mod stale_cdp;
 pub mod transient;

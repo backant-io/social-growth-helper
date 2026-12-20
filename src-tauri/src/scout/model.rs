@@ -253,6 +253,10 @@ mod tests {
         assert_eq!(m, Metrics { replies: 5, reposts: 12, likes: 87, bookmarks: 3, views: 2345 });
         assert_eq!(parse_metrics_label("1 reply, 1.2K likes").likes, 1200);
         assert_eq!(parse_metrics_label("garbage"), Metrics::default());
+        let analytics = parse_metrics_label("120 replies, 2.0K likes, 47321 views. View post analytics");
+        assert_eq!((analytics.replies, analytics.likes, analytics.views), (120, 2000, 47321));
+        assert_eq!(parse_metrics_label("47.3K Views").views, 47_300);
+        assert_eq!(parse_metrics_label("1,770 Views").views, 1770);
     }
 
     #[test]

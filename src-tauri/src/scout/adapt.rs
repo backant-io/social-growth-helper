@@ -108,19 +108,35 @@ pub fn local_extract_js() -> String {
   const meMatch = ((document.body && document.body.innerText) || '').match(/@([A-Za-z0-9_]{{1,15}})/);
   const me = meMatch ? meMatch[1] : null;
   const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
+  const VIEW_KIND = /view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
   const metricsLabel = (root) => {{
     const groups = [...root.querySelectorAll('[role="group"][aria-label]')];
     const hit = groups.find(g => {{
       const label = (g.getAttribute('aria-label') || '').trim();
       return label && /\d/.test(label) && ENGAGE_KIND.test(label);
     }});
-    if (hit) return hit.getAttribute('aria-label');
-    const skip = /^(video|gif|photo|image|media|play|pause|audio)$/i;
-    const other = groups.find(g => {{
-      const label = (g.getAttribute('aria-label') || '').trim();
-      return label && !skip.test(label);
-    }});
-    if (other) return other.getAttribute('aria-label');
+    let label = hit ? (hit.getAttribute('aria-label') || '').trim() : '';
+    if (!label) {{
+      const skip = /^(video|gif|photo|image|media|play|pause|audio)$/i;
+      const other = groups.find(g => {{
+        const gLabel = (g.getAttribute('aria-label') || '').trim();
+        return gLabel && !skip.test(gLabel);
+      }});
+      if (other) label = (other.getAttribute('aria-label') || '').trim();
+    }}
+    const quoted = root.querySelector('[data-testid="quoteTweet"]');
+    const viewsLink = [...root.querySelectorAll('a[href*="/analytics"]')].find(el => !(quoted && quoted.contains(el)));
+    if (viewsLink) {{
+      const aria = (viewsLink.getAttribute('aria-label') || '').trim();
+      const text = (viewsLink.innerText || '').trim().replace(/\s+/g, ' ');
+      let bit = /\d/.test(aria) ? aria : text;
+      if (bit && /\d/.test(bit)) {{
+        if (!VIEW_KIND.test(bit)) bit = bit + ' views';
+        const already = label && /\d/.test(label) && VIEW_KIND.test(label);
+        if (!already) label = label ? (label + ', ' + bit) : bit;
+      }}
+    }}
+    if (label) return label;
     const lines = (root.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
     const metricLines = lines.filter(line => /\d/.test(line) && ENGAGE_KIND.test(line) && line.length < 80);
     return metricLines.length ? metricLines.join(', ') : null;
@@ -415,6 +431,7 @@ mod tests {
         assert!(!js.contains("metrics_label: null"), "must not drop metrics on the adapt path");
         assert!(js.contains("[role=\"group\"][aria-label]"), "read X engagement groups");
         assert!(js.contains("ENGAGE_KIND"), "prefer reply/like/view labels over Video chrome");
+        assert!(js.contains("a[href*=\"/analytics\"]"), "adapt extract must read views from the analytics link");
     }
 
     #[test]

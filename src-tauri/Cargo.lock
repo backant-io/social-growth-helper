@@ -4311,6 +4311,8 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "objc2",
+ "objc2-foundation",
  "proptest",
  "regex",
  "reqwest 0.12.28",
