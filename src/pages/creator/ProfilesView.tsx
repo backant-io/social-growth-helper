@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { btn, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
+import { btn, field, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -343,7 +343,7 @@ export function ProfilesView({ locked, onVariation, onGoToSettings }: { locked: 
       <NicheLine view={view} onChanged={load} onGoToSettings={onGoToSettings} />
       {view.niches.length > 0 &&
         (view.suggestions.length === 0 ? (
-          <EmptyBlock>{view.checking > 0 ? "Not enough posts captured yet. Run Scout, or check a profile." : "You're all caught up. New suggestions appear as Scout finds more."}</EmptyBlock>
+          <p className={`text-sm ${muted}`}>{view.checking > 0 ? "Not enough posts captured yet. Run Scout, or check a profile." : "You're all caught up. New suggestions appear as Scout finds more."}</p>
         ) : (
           <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
             {view.suggestions.map((s) => (

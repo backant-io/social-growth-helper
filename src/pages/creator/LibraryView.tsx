@@ -211,7 +211,7 @@ export function LibraryView({
     });
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <form
         className="space-y-2"
         onSubmit={(e) => {
@@ -234,7 +234,7 @@ export function LibraryView({
           </button>
         </div>
         <ExcludeChips exclude={exclude} onChange={setExclude} disabled={busy !== null || locked} />
-        <p className={`text-xs ${muted}`}>Reads X on the background browser (budgeted). Save and Rewrite never post — Rewrite opens Compose with editable drafts.</p>
+        <p className={`text-xs ${muted}`}>Save and Rewrite never post — Rewrite opens Compose with editable drafts.</p>
       </form>
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {note && <p className={`text-sm ${muted}`} aria-live="polite">{note}</p>}
@@ -249,12 +249,7 @@ export function LibraryView({
             {busy === "picks" ? "Refreshing…" : "Refresh picks"}
           </button>
         </div>
-        <InlineModelGuard
-          taskType="format_extraction"
-          onGoToSettings={onGoToSettings}
-          onAssigned={() => undefined}
-          hint="Assign a format-extraction model for AI picks over your niches and What worked."
-        />
+        <InlineModelGuard compact taskType="format_extraction" onGoToSettings={onGoToSettings} onAssigned={() => undefined} />
         {picks && picks.length > 0 && (
           <p className={`text-xs ${muted}`}>
             {usedAi ? "AI-ranked from your niches, What worked, and saved library." : "From your niches and What worked — on demand, never auto-posts."}
@@ -264,7 +259,7 @@ export function LibraryView({
         {!picks ? (
           <LoadingBlock label="Loading picks" />
         ) : picks.length === 0 ? (
-          <p className={`py-1 text-sm ${muted}`}>{pickNote || "Nothing to pick yet. Search and Save a few posts first."}</p>
+          <p className={`text-sm ${muted}`}>{pickNote || "Nothing to pick yet. Search and Save a few posts first."}</p>
         ) : (
           <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
             {picks.map((p) => (
@@ -371,7 +366,7 @@ export function LibraryView({
         {!saved ? (
           <LoadingBlock label="Loading library" />
         ) : saved.length === 0 ? (
-          <p className={`py-1 text-sm ${muted}`}>Nothing saved yet. Search a keyword or @handle, then Save posts you want as Compose fodder.</p>
+          <p className={`text-sm ${muted}`}>Nothing saved yet. Search a keyword or @handle, then Save posts you want as Compose fodder.</p>
         ) : (
           <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
             {saved.map((item) => (
