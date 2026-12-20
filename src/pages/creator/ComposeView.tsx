@@ -326,7 +326,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       onRewrite={selected ? (text) => void assist("rewrite", text) : undefined}
     />
   );
-  const threadControls = (threadable || queue.length > 0) && (
+  const threadControls = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm" aria-label="Thread delay">
       <label className="flex items-center gap-2">
         <span className={`${muted} whitespace-nowrap`}>Thread gap</span>
