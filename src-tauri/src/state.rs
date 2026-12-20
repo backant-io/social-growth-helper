@@ -49,6 +49,10 @@ impl AppPaths {
             data_dir,
         }
     }
+
+    pub fn managed_browser_profile_dirs(&self) -> [&PathBuf; 3] {
+        [&self.browser_profile_dir, &self.scout_browser_profile_dir, &self.publish_browser_profile_dir]
+    }
 }
 
 pub struct AppState {
@@ -120,5 +124,14 @@ mod tests {
         assert_eq!(p.publish_browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-publish"));
         assert_eq!(p.scout_browser_profile_dir, PathBuf::from("/d/social-growth-helper/browser-profiles/x-scout"));
         assert_eq!(p.managed_chrome_dir, PathBuf::from("/d/social-growth-helper/managed-chrome"));
+        let managed: Vec<_> = p.managed_browser_profile_dirs().into_iter().cloned().collect();
+        assert_eq!(
+            managed,
+            vec![
+                PathBuf::from("/d/social-growth-helper/browser-profiles/x-default"),
+                PathBuf::from("/d/social-growth-helper/browser-profiles/x-scout"),
+                PathBuf::from("/d/social-growth-helper/browser-profiles/x-publish"),
+            ]
+        );
     }
 }

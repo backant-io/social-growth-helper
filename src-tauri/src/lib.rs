@@ -24,6 +24,7 @@ pub mod phase3;
 #[cfg(test)]
 mod property_tests;
 pub mod publish;
+pub mod quit;
 pub mod replyvoice;
 pub mod research;
 pub mod scout;
@@ -335,7 +336,9 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
-            // Backstop for signals and abnormal exits: the driver's Drop kills a still-running Chrome.
+            if let Some(state) = handle.try_state::<AppState>() {
+                browser::quit::close_app_owned_profiles_now(&state.paths.managed_browser_profile_dirs());
+            }
             log::info!("exiting");
         }
         _ => {}

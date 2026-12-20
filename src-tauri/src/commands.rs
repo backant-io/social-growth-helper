@@ -775,33 +775,17 @@ pub fn active_jobs(state: State<'_, AppState>) -> Vec<String> {
 #[tauri::command]
 pub fn quit_app(app: AppHandle, state: State<'_, AppState>) {
     state.jobs.request_stop_all();
-    begin_shutdown(&app);
+    crate::quit::begin_shutdown(&app);
 }
 
 pub fn request_quit(app: &AppHandle) {
     let state = app.state::<AppState>();
     match decide_quit(&state.jobs) {
-        QuitDecision::Proceed => begin_shutdown(app),
+        QuitDecision::Proceed => crate::quit::begin_shutdown(app),
         decision => {
             let _ = app.emit("quit-guard", decision);
         }
     }
-}
-
-pub fn begin_shutdown(app: &AppHandle) {
-    use std::sync::atomic::Ordering;
-    let state = app.state::<AppState>();
-    if state.quit_approved.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let st = handle.state::<AppState>();
-        st.browser.shutdown().await;
-        st.publish_browser.shutdown().await;
-        st.scout_browser.shutdown().await;
-        handle.exit(0);
-    });
 }
 
 // ---------------------------------------------------------------------------
