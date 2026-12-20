@@ -1,5 +1,5 @@
 use super::repo::{self, QueueItem, SessionParams, SessionView};
-use super::session::{run_session, ScoutEnv};
+use super::session::{run_session, ActivityPause, ScoutEnv};
 use crate::control::{EventSink, StopSignal};
 use crate::error::{AppError, AppResult};
 use crate::onboarding::require_acknowledged;
@@ -95,6 +95,7 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
             relaunch: Some(&relauncher),
             // Status pages open as background tabs, which only stay out of sight in the headless Scout browser.
             reply_reads: if background { super::replies::REPLY_READS_PER_SESSION } else { 0 },
+            activity_pause: if background { ActivityPause::ManualOnly } else { ActivityPause::PageInput },
         };
         run_session(&env, &sid, &params).await;
         if guard.release() {
