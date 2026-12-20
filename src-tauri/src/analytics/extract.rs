@@ -81,35 +81,19 @@ pub fn account_analytics_range_locator_js(period_days: u32) -> String {
     const text = norm(el.innerText || el.getAttribute('aria-label') || '');
     if (!rangeTokenRe.test(text)) continue;
     const r = el.getBoundingClientRect();
-    const cs = window.getComputedStyle(el);
-    const bg = cs ? cs.backgroundColor : '';
-    const fw = cs ? parseInt(cs.fontWeight || '400', 10) : 400;
     const explicit = el.getAttribute('aria-selected') === 'true'
       || el.getAttribute('aria-pressed') === 'true'
       || el.getAttribute('aria-current') === 'true'
       || el.getAttribute('data-selected') === 'true'
       || el.getAttribute('data-state') === 'active';
-    candidates.push({{ el, text, label: (el.innerText || el.getAttribute('aria-label') || '').trim(), rect: r, bg, fw, explicit }});
+    candidates.push({{ el, text, label: (el.innerText || el.getAttribute('aria-label') || '').trim(), rect: r, explicit }});
   }}
-  const anyExplicit = candidates.some((c) => c.explicit);
-  const bgCounts = {{}};
-  for (const c of candidates) {{
-    if (c.bg && c.bg !== 'rgba(0, 0, 0, 0)' && c.bg !== 'transparent') {{
-      bgCounts[c.bg] = (bgCounts[c.bg] || 0) + 1;
-    }}
-  }}
-  const isSelected = (c) => {{
-    if (c.explicit) return true;
-    if (anyExplicit) return false;
-    if (c.bg && bgCounts[c.bg] === 1 && candidates.length >= 2) return true;
-    return false;
-  }};
   for (const want of targets) {{
     const hit = candidates.find((c) => c.text === want);
     if (hit) {{
       return {{
         found: true,
-        alreadySelected: isSelected(hit),
+        alreadySelected: hit.explicit,
         label: hit.label,
         x: Math.round((hit.rect.left + hit.rect.width / 2) * 10) / 10,
         y: Math.round((hit.rect.top + hit.rect.height / 2) * 10) / 10,

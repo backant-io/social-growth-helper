@@ -494,7 +494,7 @@ impl BrowserDriver for ChromeCdpDriver {
         let l = self.live()?;
         let created = l
             .session
-            .send("Target.createTarget", json!({ "url": "about:blank", "background": true }), None)
+            .send("Target.createTarget", json!({ "url": "about:blank" }), None)
             .await?;
         let tab_target_id = created["targetId"]
             .as_str()
