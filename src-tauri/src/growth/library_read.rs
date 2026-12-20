@@ -29,7 +29,7 @@ impl BrowserRelauncher for LibraryRelauncher {
             log::warn!("library: close publish Chrome before relaunch failed ({e})");
         }
         crate::browser::launcher::force_reclaim_profile_owners(&state.paths.publish_browser_profile_dir).await;
-        crate::browser::profile_net::clear_http_cache(&state.paths.publish_browser_profile_dir);
+        crate::browser::profile_net::clear_transient_site_data(&state.paths.publish_browser_profile_dir);
         crate::commands::ensure_publish_browser_ready(&state).await.map_err(|e| e.to_string())
     }
 }

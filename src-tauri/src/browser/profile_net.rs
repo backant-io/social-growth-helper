@@ -1,12 +1,21 @@
 use std::path::Path;
 
-const NETWORK_STATE: &[&str] = &[
+const TRANSIENT_SITE_DATA: &[&str] = &[
     "Default/Cache",
     "Default/Code Cache",
     "Default/GPUCache",
+    "Default/Service Worker",
+    "Default/Shared Dictionary",
+    "Default/Storage",
+    "Default/Sessions",
+    "Default/Sessions_Encrypted",
+    "Default/blob_storage",
     "Default/Network/Network Persistent State",
     "Default/Network/Reporting and NEL",
     "Default/Network/TransportSecurity",
+    "Default/Network Persistent State",
+    "Default/Reporting and NEL",
+    "Default/TransportSecurity",
 ];
 
 pub fn force_copy_cookies(src_profile: &Path, dst_profile: &Path) {
@@ -38,8 +47,8 @@ pub fn force_copy_cookies(src_profile: &Path, dst_profile: &Path) {
     }
 }
 
-pub fn clear_http_cache(profile_dir: &Path) {
-    for rel in NETWORK_STATE {
+fn remove_profile_paths(profile_dir: &Path, rels: &[&str]) {
+    for rel in rels {
         let path = profile_dir.join(rel);
         let outcome = if path.is_dir() {
             std::fs::remove_dir_all(&path)
@@ -49,9 +58,13 @@ pub fn clear_http_cache(profile_dir: &Path) {
             Ok(())
         };
         if let Err(e) = outcome {
-            log::warn!("clearing HTTP cache {}: {e}", path.display());
+            log::warn!("clearing profile data {}: {e}", path.display());
         }
     }
+}
+
+pub fn clear_transient_site_data(profile_dir: &Path) {
+    remove_profile_paths(profile_dir, TRANSIENT_SITE_DATA);
 }
 
 #[cfg(test)]
@@ -59,18 +72,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clear_http_cache_keeps_cookies() {
+    fn clear_transient_site_data_drops_service_worker_and_keeps_login() {
         let dir = tempfile::tempdir().unwrap();
         let cookies = dir.path().join("Default/Network/Cookies");
+        let local_storage = dir.path().join("Default/Local Storage/leveldb/CURRENT");
         std::fs::create_dir_all(cookies.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(local_storage.parent().unwrap()).unwrap();
         std::fs::write(&cookies, b"cookie-db").unwrap();
-        std::fs::write(dir.path().join("Default/Network/Network Persistent State"), b"alt-svc").unwrap();
+        std::fs::write(&local_storage, b"login-storage").unwrap();
+        std::fs::create_dir_all(dir.path().join("Default/Service Worker/ScriptCache")).unwrap();
+        std::fs::write(dir.path().join("Default/Service Worker/ScriptCache/sw"), b"poison").unwrap();
+        std::fs::create_dir_all(dir.path().join("Default/Shared Dictionary/cache")).unwrap();
+        std::fs::write(dir.path().join("Default/Shared Dictionary/cache/dict"), b"dict").unwrap();
         std::fs::create_dir_all(dir.path().join("Default/Cache")).unwrap();
-        std::fs::write(dir.path().join("Default/Cache/data"), b"x").unwrap();
-        clear_http_cache(dir.path());
-        assert!(cookies.is_file());
-        assert!(!dir.path().join("Default/Network/Network Persistent State").exists());
+        std::fs::write(dir.path().join("Default/Network/Network Persistent State"), b"alt-svc").unwrap();
+        clear_transient_site_data(dir.path());
+        assert_eq!(std::fs::read(&cookies).unwrap(), b"cookie-db");
+        assert_eq!(std::fs::read(&local_storage).unwrap(), b"login-storage");
+        assert!(!dir.path().join("Default/Service Worker").exists());
+        assert!(!dir.path().join("Default/Shared Dictionary").exists());
         assert!(!dir.path().join("Default/Cache").exists());
+        assert!(!dir.path().join("Default/Network/Network Persistent State").exists());
     }
 
     #[test]
