@@ -50,6 +50,17 @@ fn a_reply_counts_only_below_the_right_post_and_a_quote_only_on_the_profile() {
 }
 
 #[test]
+fn a_reply_with_the_exact_text_under_the_post_is_proof_even_when_the_clock_or_account_is_missing() {
+    let target = || card("111", "naval", "a post", CLICK - 100);
+    let reply = attempt(TextKind::Reply, "hello");
+    assert!(seen("/naval/status/111", vec![target(), card("7", "me", "hello", CLICK - 5)], &reply));
+    assert!(seen("/naval/status/111", vec![target(), Card { at: None, ..card("7", "me", "hello", CLICK) }], &reply));
+    assert!(seen("/naval/status/111", vec![target(), card("7", "me", "hello", CLICK + 1)], &Attempt { account: None, ..reply.clone() }));
+    assert!(!seen("/naval/status/111", vec![target(), card("7", "other", "hello", CLICK + 1)], &reply));
+    assert!(!seen("/naval/status/111", vec![target(), card("7", "me", "hello there", CLICK + 1)], &reply));
+}
+
+#[test]
 fn the_message_of_x_is_proof_only_when_it_says_sent_or_links_the_own_post() {
     let quote = attempt(TextKind::Quote, "hello");
     let says = |text: &str| Snapshot { toast_text: Some(text.into()), ..Default::default() }.proof_of(&quote);

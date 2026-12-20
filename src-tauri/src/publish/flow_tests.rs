@@ -120,6 +120,32 @@ async fn likes_and_replies_are_in_the_ledger_and_announced_the_moment_they_happe
 }
 
 #[tokio::test]
+async fn a_reply_whose_exact_text_is_under_the_post_is_confirmed_even_if_the_clock_or_account_read_fails() {
+    let r = rig(&["like", "reply"], |s| {
+        s.submit_hangs = true;
+        s.reply_clock_behind = true;
+        s.hide_me = true;
+    });
+    let res = r.publish().await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(r.status(), "published");
+    assert_eq!(res.published_post_id.as_deref(), Some("9001"));
+}
+
+#[tokio::test]
+async fn a_visible_reply_is_confirmed_when_reloading_the_post_fails() {
+    let r = rig(&["like", "reply"], |s| {
+        s.submit_hangs = true;
+        s.snapshot_errors = 3;
+        s.confirm_navigate_fails = true;
+    });
+    let res = r.publish().await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(r.status(), "published");
+    assert!(r.fake.0.lock().unwrap().calls.iter().any(|c| c.starts_with("navigate")), "confirmation still tries to reload the post");
+}
+
+#[tokio::test]
 async fn a_reply_that_only_appears_after_reloading_the_post_is_still_confirmed() {
     let r = rig(&["like", "reply"], |s| {
         s.submit_hangs = true;
