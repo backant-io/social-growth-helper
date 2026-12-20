@@ -114,7 +114,7 @@ impl CompletionProvider for RouterCompletion {
             routed.is_none_or(|t| t < floor).then_some(floor)
         });
         let mut parts = vec![LlmContentPart::Text { text: user }];
-        parts.extend(req.images.iter().map(|b| LlmContentPart::ImageBase64 { media_type: media_type(b).into(), data_base64: b.clone() }));
+        parts.extend(req.images.iter().filter(|b| !b.is_empty()).map(|b| LlmContentPart::ImageBase64 { media_type: media_type(b).into(), data_base64: b.clone() }));
         let llm = LlmRequest {
             task_type: task,
             model_id: String::new(),

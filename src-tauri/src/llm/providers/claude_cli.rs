@@ -258,13 +258,10 @@ pub fn build_vision_stream_payload(req: &LlmRequest) -> String {
                     };
                     blocks.push(json!({ "type": "text", "text": full }));
                 }
-                LlmContentPart::ImageBase64 { media_type, data_base64 } => {
-                    blocks.push(json!({
-                        "type": "image",
-                        "data": data_base64,
-                        "mimeType": media_type
-                    }));
+                LlmContentPart::ImageBase64 { media_type, data_base64 } if !data_base64.is_empty() => {
+                    blocks.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data_base64 } }));
                 }
+                LlmContentPart::ImageBase64 { .. } => {}
             }
         }
     }
@@ -604,7 +601,9 @@ mod tests {
         let parsed: Value = serde_json::from_str(line.trim()).unwrap();
         assert_eq!(parsed["type"], "user");
         assert_eq!(parsed["message"]["content"][1]["type"], "image");
-        assert_eq!(parsed["message"]["content"][1]["data"], "AAAA");
+        assert_eq!(parsed["message"]["content"][1]["source"]["type"], "base64");
+        assert_eq!(parsed["message"]["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(parsed["message"]["content"][1]["source"]["data"], "AAAA");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::guard::{extract_json, neutralize};
 
 const MAX_TURNS: usize = 10;
 const MAX_SCROLL: f64 = 1200.0;
+const CAPTURE_TRIES: usize = 3;
 pub const MODEL_NEEDED: &str = "a browser model is needed to post the reply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +237,7 @@ async fn ask(
         return Err(NotPosted::because("stopped by the kill switch before submitting"));
     }
     use base64::Engine;
-    let png = d.screenshot_png().await?;
+    let png = capture_png(d).await?;
     let (pw, ph) = super::vision::png_dims(&png).ok_or_else(|| NotPosted::because("the screenshot was not a PNG"))?;
     let viewport = match d.eval_json("[window.innerWidth, window.innerHeight]").await {
         Ok(v) => Some(v),
@@ -267,6 +268,17 @@ fn scale(step: ReplyMove, sx: f64, sy: f64) -> ReplyMove {
         ReplyMove::Submit { x, y } => ReplyMove::Submit { x: x * sx, y: y * sy },
         other => other,
     }
+}
+
+async fn capture_png(d: &dyn BrowserDriver) -> Result<Vec<u8>, NotPosted> {
+    for attempt in 1..=CAPTURE_TRIES {
+        let png = d.screenshot_png().await?;
+        if super::vision::png_dims(&png).is_some_and(|(w, h)| w > 0 && h > 0) {
+            return Ok(png);
+        }
+        log::warn!("reply agent screenshot was empty or not a PNG (attempt {attempt}/{CAPTURE_TRIES}); recapturing");
+    }
+    Err(NotPosted::because("the browser screenshot was empty"))
 }
 
 async fn scroll(d: &dyn BrowserDriver, dy: f64) -> Result<(), NotPosted> {
@@ -330,6 +342,30 @@ mod tests {
             Err(e) => panic!("{}", e.reason()),
         }
         assert!(driver.calls().iter().any(|c| c == "insert hello"));
+    }
+
+    #[tokio::test]
+    async fn prepare_reply_recaptures_an_empty_screenshot_then_posts() {
+        let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(|js| {
+            if js.contains("innerWidth") {
+                json!([100, 100])
+            } else {
+                json!(null)
+            }
+        });
+        driver.empty_next_screenshots(1);
+        let provider = ScriptedProvider::new(vec![
+            r#"{"action":"composer_ready"}"#,
+            r#"{"action":"type"}"#,
+            r#"{"action":"text_ok"}"#,
+            r#"{"action":"submit","x":17,"y":5}"#,
+        ]);
+        match prepare_reply(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await {
+            Ok(button) => assert_eq!((button.x, button.y), (17.0, 5.0)),
+            Err(e) => panic!("{}", e.reason()),
+        }
+        assert!(driver.calls().iter().filter(|c| *c == "screenshot").count() >= 2);
+        assert!(provider.requests.lock().unwrap().iter().all(|r| r.images.iter().all(|img| !img.is_empty())));
     }
 
     #[tokio::test]
