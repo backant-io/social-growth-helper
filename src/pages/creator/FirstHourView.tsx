@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
-import { btn, btnGhost, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
+import { btn, btnGhost, field, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { listen } from "../../lib/api";
 import { xPostUrl } from "../../lib/creator";
@@ -183,12 +183,14 @@ export function FirstHourView({ onGoToSettings }: { onGoToSettings?: () => void 
 
   return (
     <div className="space-y-6">
-      {!canDraft && <InlineModelGuard taskType="reply_drafting" onAssigned={() => setCanDraft(true)} onGoToSettings={onGoToSettings} hint="Assign a reply model to pre-draft replies." />}
+      {!canDraft && <InlineModelGuard compact taskType="reply_drafting" onAssigned={() => setCanDraft(true)} onGoToSettings={onGoToSettings} />}
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {live.length === 0 ? (
-        <EmptyBlock title="No fresh posts yet." action={<WatchPost onAdded={reload} />}>
-          Post from Compose and replies will show up here.
-        </EmptyBlock>
+        <div className="space-y-3">
+          <p className="text-sm font-medium">No fresh posts yet.</p>
+          <p className={`text-sm ${muted}`}>Post from Compose and replies will show up here.</p>
+          <WatchPost onAdded={reload} />
+        </div>
       ) : (
         <>
           {live.map((p) => (

@@ -199,11 +199,10 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
         </div>
       )}
 
-      <InlineModelGuard taskType="ogc_generation" onGoToSettings={onGoToSettings} onAssigned={() => undefined} />
       {error && <Notice tone="error">{error}</Notice>}
       {notice && <p className={`text-sm ${muted}`} aria-live="polite">{notice}</p>}
 
-      <div className="space-y-6">
+      <div className="space-y-5">
         <Tabs
           label="Creator"
           idPrefix="creator"
@@ -214,6 +213,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
           active={tab}
           onChange={setTab}
         />
+        {tab === "compose" && <InlineModelGuard compact taskType="ogc_generation" onGoToSettings={onGoToSettings} onAssigned={() => undefined} />}
         <div role="tabpanel" id={`creator-panel-${tab}`} aria-labelledby={`creator-tab-${tab}`}>
           {tab === "compose" ? (
             <ComposeView

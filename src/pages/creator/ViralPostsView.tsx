@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { btnGhost, btnPrimary, EmptyBlock, LoadingBlock, muted } from "../../components/ui";
+import { btnGhost, btnPrimary, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { candidateInsights, xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -66,7 +66,14 @@ export function ViralPostsView({ locked, refreshKey, onVariation, onCreateTempla
   const shown = showAll ? list : list.slice(0, VISIBLE);
   const nameOf = (id: string | null) => formats.find((f) => f.id === id)?.name;
 
-  if (posts.length === 0) return <EmptyBlock title="No viral posts yet">Scout sessions and watchlist scans will fill this tab.</EmptyBlock>;
+  if (posts.length === 0) {
+    return (
+      <div className="space-y-1">
+        <p className="text-sm font-medium">No viral posts yet</p>
+        <p className={`text-sm ${muted}`}>Scout sessions and watchlist scans will fill this tab.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

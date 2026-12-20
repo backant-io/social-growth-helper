@@ -40,26 +40,21 @@ export function BestTimePanel() {
   if (!suggestion) return null;
 
   const summary = suggestion.status === "ready" ? bestTimeSummary(suggestion.hours) : null;
+  if (suggestion.status === "insufficient" || !summary) return null;
 
   return (
     <section className="space-y-1" aria-label="Best time">
       <h2 className={`text-xs font-medium ${muted}`}>Best time</h2>
-      {suggestion.status === "insufficient" || !summary ? (
-        <p className={`text-xs ${muted}`}>{suggestion.message}</p>
-      ) : (
-        <>
-          <p className="text-sm">{summary}</p>
-          <p className={`text-xs ${muted}`}>{suggestion.message}</p>
-          <ul className={`flex flex-wrap gap-x-3 gap-y-1 text-xs ${muted}`} aria-label="Peak hours">
-            {suggestion.hours.map((h) => (
-              <li key={h.hour}>
-                {bestTimeHourLabel(h.hour)}
-                <span className="sr-only"> ({h.weight} engagement)</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <p className="text-sm">{summary}</p>
+      <p className={`text-xs ${muted}`}>{suggestion.message}</p>
+      <ul className={`flex flex-wrap gap-x-3 gap-y-1 text-xs ${muted}`} aria-label="Peak hours">
+        {suggestion.hours.map((h) => (
+          <li key={h.hour}>
+            {bestTimeHourLabel(h.hour)}
+            <span className="sr-only"> ({h.weight} engagement)</span>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

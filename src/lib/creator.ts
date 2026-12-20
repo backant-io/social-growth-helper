@@ -24,6 +24,21 @@ export function fillSkeleton(skeleton: string, values: Record<string, string>): 
   return skeleton.replace(/\{([a-z0-9_]+)\}/g, (all, key: string) => (values[key]?.trim() ? values[key].trim() : all));
 }
 
+export function readableSkeleton(skeleton: string, slots: Array<{ key: string; label: string }>): string {
+  const labels = new Map(slots.map((s) => [s.key, s.label.trim() || s.key.replace(/_/g, " ")]));
+  return skeleton
+    .replace(/\{([a-z0-9_]+)\}/g, (_all, key: string) => labels.get(key) ?? key.replace(/_/g, " "))
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function templateBody(format: { skeleton: string; slots: Array<{ key: string; label: string }>; example_texts?: string[] }): string {
+  const example = format.example_texts?.find((t) => t.trim());
+  if (example) return example.trim();
+  return readableSkeleton(format.skeleton, format.slots);
+}
+
 export function hasPlaceholders(text: string): boolean {
   return /\{[a-z0-9_]+\}/.test(text);
 }

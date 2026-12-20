@@ -14,10 +14,11 @@ interface Props {
   hint?: string;
   /** Show the model chip with "Change model" once a model is set. Defaults to off: model choice lives in Settings. */
   showChip?: boolean;
+  compact?: boolean;
 }
 
 /** The inline model chooser for one task: "Choose a model" while unset (LLM-21), "Change model" once set (LLM-22). */
-export function InlineModelGuard({ taskType, onAssigned, onGoToSettings, hint, showChip = false }: Props) {
+export function InlineModelGuard({ taskType, onAssigned, onGoToSettings, hint, showChip = false, compact = false }: Props) {
   const [providers, setProviders] = useState<ProviderAccountView[]>([]);
   const [route, setRoute] = useState<TaskModelRoute | undefined>(undefined);
   const [loaded, setLoaded] = useState(false);
@@ -46,8 +47,8 @@ export function InlineModelGuard({ taskType, onAssigned, onGoToSettings, hint, s
 
   return (
     <div className="space-y-1">
-      <UnsetRouteGuard taskType={taskType} providers={providers} route={route} onAssigned={refreshed} onGoToSettings={onGoToSettings} />
-      {hint && <p className="px-1 text-xs text-zinc-500">{hint}</p>}
+      <UnsetRouteGuard taskType={taskType} providers={providers} route={route} onAssigned={refreshed} onGoToSettings={onGoToSettings} compact={compact} />
+      {hint && !compact && <p className="px-1 text-xs text-zinc-500">{hint}</p>}
     </div>
   );
 }

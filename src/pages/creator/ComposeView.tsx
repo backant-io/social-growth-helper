@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { btn, btnGhost, btnPrimary, EmptyBlock, field, LoadingBlock, muted } from "../../components/ui";
+import { btn, btnGhost, btnPrimary, field, LoadingBlock, muted } from "../../components/ui";
 import { inTauri } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
-import { canQueue, canSave, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent } from "../../lib/creator";
+import { canQueue, canSave, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent, templateBody } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { AssistKind, CreatorSettings, FormatBlueprint, FormatRecord, FormatSort, OgcDraft, PostQueueItem, SavedComposeDraft } from "../../lib/types";
 import { BestTimePanel } from "./BestTimePanel";
@@ -418,33 +418,27 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   if (formats.length === 0 && !archived) {
     return pendingPosts > 0 ? (
-      <EmptyBlock
-        title={`${pendingPosts} viral ${pendingPosts === 1 ? "post" : "posts"} ready to learn from`}
-        action={
-          <button type="button" className={btnPrimary} onClick={onCreateTemplates}>
-            Create templates ({pendingPosts})
-          </button>
-        }
-      >
-        Turn them into templates, then write your own in their shape.
-      </EmptyBlock>
+      <div className="space-y-3">
+        <p className="text-sm font-medium">{`${pendingPosts} viral ${pendingPosts === 1 ? "post" : "posts"} ready to learn from`}</p>
+        <p className={`text-sm ${muted}`}>Turn them into templates, then write your own in their shape.</p>
+        <button type="button" className={btnPrimary} onClick={onCreateTemplates}>
+          Create templates ({pendingPosts})
+        </button>
+      </div>
     ) : (
       <>
-          <EmptyBlock
-          title="No templates yet"
-          action={
-            <>
-              <button type="button" className={btnPrimary} onClick={onFindViral}>
-                Find viral formats
-              </button>
-              <button type="button" className={btnGhost} onClick={() => setEditing("new")}>
-                Write a template
-              </button>
-            </>
-          }
-        >
-          Scout a feed or scan a few creators you admire to turn their best posts into templates.
-        </EmptyBlock>
+        <div className="space-y-3">
+          <p className="text-sm font-medium">No templates yet</p>
+          <p className={`text-sm ${muted}`}>Scout a feed or scan a few creators you admire to turn their best posts into templates.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={btnPrimary} onClick={onFindViral}>
+              Find viral formats
+            </button>
+            <button type="button" className={btnGhost} onClick={() => setEditing("new")}>
+              Write a template
+            </button>
+          </div>
+        </div>
         {editing && <FormatEditor format={editing === "new" ? null : editing} onSave={saveFormat} onClose={() => setEditing(null)} />}
       </>
     );
@@ -527,7 +521,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
               </div>
               {on && (
                 <div className="mt-4 space-y-3 pl-6">
-                  <p className={`border-l border-zinc-200 pl-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap dark:border-zinc-800 ${muted}`}>{f.skeleton}</p>
+                  <p className="text-[15px] leading-[1.45] whitespace-pre-wrap">{templateBody(f)}</p>
                   <form
                     className="flex flex-wrap items-center gap-2"
                     onSubmit={(e) => {

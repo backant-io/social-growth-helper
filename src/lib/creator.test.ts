@@ -16,6 +16,8 @@ import {
   postConfirmMediaLine,
   percent,
   postLength,
+  readableSkeleton,
+  templateBody,
   bestTimeHourLabel,
   bestTimeSummary,
   queueWhenLabel,
@@ -48,6 +50,15 @@ describe("skeletons", () => {
   it("keeps existing slot labels when the skeleton changes", () => {
     const out = syncSlots("{a} {c}", [{ key: "a", label: "Alpha", hint: "h" }, { key: "b", label: "Beta", hint: "" }]);
     expect(out).toEqual([{ key: "a", label: "Alpha", hint: "h" }, { key: "c", label: "c", hint: "" }]);
+  });
+  it("reads a skeleton as slot labels, not braces", () => {
+    expect(readableSkeleton("Unpopular opinion: {belief} is wrong.\n\n{reason}", [{ key: "belief", label: "Popular belief" }, { key: "reason", label: "Why it is wrong" }])).toBe(
+      "Unpopular opinion: Popular belief is wrong.\n\nWhy it is wrong",
+    );
+  });
+  it("prefers a real example post over the skeleton", () => {
+    expect(templateBody({ skeleton: "{belief}", slots: [{ key: "belief", label: "Belief" }], example_texts: ["  Hustle is wrong.  "] })).toBe("Hustle is wrong.");
+    expect(templateBody({ skeleton: "{belief}", slots: [{ key: "belief", label: "Belief" }] })).toBe("Belief");
   });
 });
 

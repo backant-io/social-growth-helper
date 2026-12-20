@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
-import { btn, btnPrimary, EmptyBlock, field, LoadingBlock, Modal, muted, Notice } from "../../components/ui";
+import { btn, btnPrimary, field, LoadingBlock, Modal, muted, Notice } from "../../components/ui";
 import {
   AUTO_DM_CONSENT_LINE,
   dmStatusLine,
@@ -141,7 +141,10 @@ export function AutoDmQueue({ locked, onGoToSettings }: { locked: boolean; onGoT
       )}
 
       {view.drafts.length === 0 ? (
-        <EmptyBlock title="No drafts in review">{off ? "Turn Auto DM on to suggest drafts here." : "Add a draft for someone who asked first. Edit it, then Send with confirm."}</EmptyBlock>
+        <div className="space-y-1">
+          <p className="text-sm font-medium">No drafts in review</p>
+          <p className={`text-sm ${muted}`}>{off ? "Turn Auto DM on to suggest drafts here." : "Add a draft for someone who asked first. Edit it, then Send with confirm."}</p>
+        </div>
       ) : (
         <ul className="divide-y divide-zinc-200 dark:divide-zinc-800" aria-label="DM review queue">
           {view.drafts.map((d) => (
