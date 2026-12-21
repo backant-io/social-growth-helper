@@ -9,7 +9,7 @@ import { AutoDmQueue } from "./AutoDmQueue";
 describe("Auto DM queue UI", () => {
   beforeEach(() => resetMockAutoDm());
 
-  it("sits as the last Growth hacking view", () => {
+  it("sits as the last Place on Creator home", () => {
     expect(GROWTH_VIEWS.map((v) => v.label)).toEqual([
       "First hour",
       "Viral posts",

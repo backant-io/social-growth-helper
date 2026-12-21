@@ -21,6 +21,10 @@ const tauriApi: AutoDmApi = {
   send: (id, expectedText) => call("auto_dm_send", { id, expectedText }),
 };
 
+let mockInstance: AutoDmApi | null = null;
+
 export function autoDmApi(): AutoDmApi {
-  return inTauri() ? tauriApi : createMockAutoDm();
+  if (inTauri()) return tauriApi;
+  mockInstance ??= createMockAutoDm();
+  return mockInstance;
 }

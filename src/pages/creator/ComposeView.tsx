@@ -12,7 +12,7 @@ import { FormatEditor } from "./FormatEditor";
 import { QueuePanel } from "./QueuePanel";
 import { SavedDraftsPanel } from "./SavedDraftsPanel";
 
-export type ComposeRequest = { kind: "batch"; drafts: OgcDraft[]; label: string } | { kind: "template"; formatId: string };
+export type ComposeRequest = { kind: "batch"; drafts: OgcDraft[]; label: string } | { kind: "template"; formatId: string } | { kind: "saves" } | { kind: "queue" };
 
 const STORE = "creator.compose";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -54,9 +54,11 @@ interface Props {
   onFindViral: () => void;
   onCreateTemplates: () => void;
   onWatchReplies: () => void;
+  onWriteIdle?: (idle: boolean) => void;
+  onHomeChanged?: () => void;
 }
 
-export function ComposeView({ locked, pendingPosts, request, onRequestHandled, onFindViral, onCreateTemplates, onWatchReplies }: Props) {
+export function ComposeView({ locked, pendingPosts, request, onRequestHandled, onFindViral, onCreateTemplates, onWatchReplies, onWriteIdle, onHomeChanged }: Props) {
   const capi = creatorApi();
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [sort, setSort] = useState<FormatSort>("working");
@@ -71,6 +73,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
   const [error, setError] = useState<string | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [editing, setEditing] = useState<FormatRecord | "new" | null>(null);
+  const [savesOpen, setSavesOpen] = useState(false);
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
   const topicRef = useRef<HTMLInputElement>(null);
@@ -83,9 +86,10 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       } catch {
         /* storage is a convenience */
       }
+      onWriteIdle?.(next.step !== "batch" || next.batchIds.length === 0);
       return next;
     });
-  }, []);
+  }, [onWriteIdle]);
 
   const loadFormats = useCallback(async () => setFormats(await capi.formats(sort, archived)), [capi, sort, archived]);
 
@@ -106,19 +110,25 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   const refreshQueue = useCallback(() => {
     capi.queueList().then(setQueue).catch((e) => setError(message(e)));
-  }, [capi]);
+    onHomeChanged?.();
+  }, [capi, onHomeChanged]);
 
   const refreshSaves = useCallback(() => {
     capi.savesList().then(setSaves).catch((e) => setError(message(e)));
-  }, [capi]);
+    onHomeChanged?.();
+  }, [capi, onHomeChanged]);
 
   useEffect(() => {
     if (!request) return;
     if (request.kind === "batch") {
       setDrafts((cur) => [...request.drafts, ...cur.filter((d) => !request.drafts.some((x) => x.id === d.id))]);
       update({ batchIds: request.drafts.map((d) => d.id), label: request.label, step: "batch", formatId: request.drafts[0]?.viral_format_id ?? saved.formatId });
-    } else {
+    } else if (request.kind === "template") {
       update({ formatId: request.formatId, step: "pick" });
+    } else if (request.kind === "saves") {
+      setSavesOpen(true);
+    } else {
+      document.getElementById("creator-queue")?.scrollIntoView({ block: "nearest" });
     }
     onRequestHandled();
   }, [request, onRequestHandled, update, saved.formatId]);
@@ -352,18 +362,18 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
     </div>
   );
   const queueBlock = (
-    <div className="space-y-3">
+    <div id="creator-queue" className="space-y-3">
       {threadControls}
       <QueuePanel items={queue} locked={locked} onChanged={setQueue} onDraftChanged={changed} />
     </div>
   );
   const bestTimeBlock = <BestTimePanel />;
-  const savesBlock = <SavedDraftsPanel items={saves} onChanged={setSaves} onResume={resumeSaved} />;
+  const savesBlock = <SavedDraftsPanel items={saves} onChanged={setSaves} onResume={resumeSaved} open={savesOpen} onOpenChange={setSavesOpen} />;
   const afterWriting = (
     <div className="space-y-4 pt-1">
+      {savesBlock}
       {queueBlock}
       {bestTimeBlock}
-      {savesBlock}
     </div>
   );
 
@@ -486,7 +496,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       )}
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
 
-      <ul role="radiogroup" aria-label="Templates" onKeyDown={onListKey} className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+      <ul id="creator-templates" role="radiogroup" aria-label="Templates" onKeyDown={onListKey} className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
         {formats.map((f) => {
           const on = f.id === saved.formatId;
           return (

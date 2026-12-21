@@ -8,7 +8,7 @@ A user writes a post, puts it in the queue and decides later.
 - `Back` keeps the post in the queue. `Remove` deletes it from the queue.
 
 ## Entry points
-- `Creator`, tab `Compose`, select a template, `Start blank`.
+- `Creator` home, select a template, `Start blank`.
 
 ## Drive
 Command: `node .gate/gate.mjs verify drive creator-queue`

@@ -110,11 +110,13 @@ export function LibraryView({
   locked,
   onGoToSettings,
   onRewrite,
+  focusPickId,
 }: {
   locked: boolean;
   onGoToSettings?: () => void;
   /** Opens Compose with editable drafts from a library hit. Never posts. */
   onRewrite?: (g: Generated, label: string) => void;
+  focusPickId?: string | null;
 }) {
   const g = growthApi();
   const [saved, setSaved] = useState<LibraryItem[] | null>(null);
@@ -146,8 +148,12 @@ export function LibraryView({
   }, [loadSaved]);
 
   useEffect(() => {
-    loadPicks().catch(() => undefined);
-  }, [loadPicks]);
+    loadPicks()
+      .then(() => {
+        if (focusPickId) document.getElementById(`pick-${focusPickId}`)?.scrollIntoView({ block: "nearest" });
+      })
+      .catch(() => undefined);
+  }, [loadPicks, focusPickId]);
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -264,7 +270,7 @@ export function LibraryView({
         ) : (
           <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
             {picks.map((p) => (
-              <li key={p.id}>
+              <li key={p.id} id={`pick-${p.id}`} className={focusPickId === p.id ? "border-l-2 border-zinc-950 pl-3 dark:border-zinc-100" : undefined}>
                 <XPostCard
                   handle={p.handle}
                   name={p.author_name || undefined}
