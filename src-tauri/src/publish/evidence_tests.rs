@@ -23,6 +23,10 @@ fn only_exactly_the_same_text_is_proof() {
     for (sent, shown) in [("We shipped v3.0", "We shipped v2.9"), ("+10%", "-10%"), ("Hello", "hello"), ("\u{2139}\u{FE0F} News", "News"), ("a long text", "a long\u{2026}")] {
         assert!(!shows(sent, shown), "{sent} / {shown}");
     }
+    assert!(shows(
+        "Weights didn't change. Your harness did. Pin an eval suite.",
+        "Weights didn't change. Your harness did.\u{2026}"
+    ));
 }
 
 #[test]
@@ -58,6 +62,13 @@ fn a_reply_with_the_exact_text_under_the_post_is_proof_even_when_the_clock_or_ac
     assert!(seen("/naval/status/111", vec![target(), card("7", "me", "hello", CLICK + 1)], &Attempt { account: None, ..reply.clone() }));
     assert!(!seen("/naval/status/111", vec![target(), card("7", "other", "hello", CLICK + 1)], &reply));
     assert!(!seen("/naval/status/111", vec![target(), card("7", "me", "hello there", CLICK + 1)], &reply));
+}
+
+#[test]
+fn a_truncated_reply_card_under_the_target_is_proof() {
+    let reply = attempt(TextKind::Reply, "Weights didn't change. Your harness did. Pin an eval suite.");
+    let cards = vec![card("111", "naval", "a post", CLICK - 100), card("7", "me", "Weights didn't change. Your harness did.…", CLICK + 1)];
+    assert!(seen("/naval/status/111", cards, &reply));
 }
 
 #[test]

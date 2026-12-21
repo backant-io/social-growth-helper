@@ -195,7 +195,7 @@ export const p3 = {
   },
   async scoutQueue(): Promise<QueueItem[]> {
     if (inTauri()) return call("scout_queue");
-    return mem.queue.filter((q) => q.score >= mem.threshold);
+    return mem.queue.filter((q) => q.score >= mem.threshold && q.draft_status !== "published" && q.draft_status !== "queued_for_publish" && q.draft_status !== "publishing");
   },
   async scoutDismiss(evaluationId: string, reason: string): Promise<void> {
     if (inTauri()) return call("scout_dismiss", { evaluationId, reason });

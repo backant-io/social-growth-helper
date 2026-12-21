@@ -56,7 +56,20 @@ if (!me) {{
   const m = ((sw && (sw.innerText || sw.getAttribute('aria-label'))) || '').match(/@([A-Za-z0-9_]{{1,15}})/);
   me = m ? m[1] : null;
 }}
-const cards = feedCards().map(({{ a, s }}) => {{
+const tweetCards = () => {{
+  const out = [];
+  const seenIds = new Set();
+  for (const cardSel of TW) {{
+    for (const a of document.querySelectorAll(cardSel)) {{
+      const s = statusOf(a);
+      if (!s || seenIds.has(s.id)) continue;
+      seenIds.add(s.id);
+      out.push({{ a, s }});
+    }}
+  }}
+  return out;
+}};
+const cards = tweetCards().map(({{ a, s }}) => {{
   const body = $all({text}, a);
   const time = a.querySelector('time');
   const at = Date.parse(time ? time.getAttribute('datetime') || '' : '');
@@ -74,8 +87,24 @@ return {{ path: location.pathname, me, cards, toast_text: toast ? toast.innerTex
     )
 }
 
+fn fold(text: &str) -> String {
+    nfc(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn shown_text(shown: &str) -> String {
+    let mut text = fold(shown);
+    for tail in [" Show more", "…", "..."] {
+        if let Some(stripped) = text.strip_suffix(tail) {
+            text = stripped.trim_end().to_string();
+        }
+    }
+    text
+}
+
 fn same_on_page(sent: &str, shown: &str) -> bool {
-    nfc(sent).split_whitespace().eq(nfc(shown).split_whitespace())
+    let sent = fold(sent);
+    let shown = shown_text(shown);
+    sent == shown || (shown.chars().count() >= 24 && sent.starts_with(&shown))
 }
 
 impl Snapshot {
@@ -151,7 +180,8 @@ impl Lookout<'_> {
     }
 
     pub async fn proof_of(&self, attempt: &Attempt) -> Option<Proof> {
-        if let Some(proof) = self.watch(attempt, self.t.polls.saturating_mul(2)).await {
+        let first = self.t.polls.clamp(1, 4);
+        if let Some(proof) = self.watch(attempt, first).await {
             return Some(proof);
         }
         let s = &attempt.submission;
@@ -165,7 +195,7 @@ impl Lookout<'_> {
         if let Err(e) = self.d.navigate(&page).await {
             log::warn!("could not reload {page} to confirm the post ({e}); rechecking the page that is already open");
         } else {
-            self.nap(self.t.settle_ms.saturating_mul(4)).await;
+            self.nap(self.t.settle_ms.saturating_mul(2)).await;
         }
         self.watch(attempt, self.t.polls).await
     }

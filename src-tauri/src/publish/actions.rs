@@ -253,14 +253,15 @@ impl Page<'_> {
         let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
         let button = self.write_text(kind, text).await?;
         let pressed = ledger.press(self.d, button, &eyes).await?;
-        if kind == ActionKind::Reply {
+        let mut proof = eyes.proof_of(pressed.attempt()).await;
+        if proof.is_none() && kind == ActionKind::Reply {
             match super::reply_agent::confirm_posted(self.vision, self.d, self.kill, self.handle, self.post_id, text).await {
-                Ok(true) => {}
-                Ok(false) => log::warn!("reply agent did not yet see the posted reply; Lookout still confirms"),
+                Ok(true) => proof = eyes.proof_of(pressed.attempt()).await,
+                Ok(false) => log::warn!("reply agent did not see the posted reply under the target post"),
                 Err(e) => log::warn!("reply agent could not confirm the posted reply ({})", e.reason()),
             }
         }
-        Ok(ledger.result(pressed, &eyes).await)
+        Ok(ledger.finish(&pressed, proof))
     }
 
     async fn write_text(&self, kind: ActionKind, text: &str) -> Result<PostButton, NotPosted> {

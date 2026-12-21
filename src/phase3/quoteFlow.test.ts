@@ -19,7 +19,7 @@ describe("quote publishes as a quote, not a reply", () => {
   });
 
   it("switching back to Reply restores the reply bundle", async () => {
-    const [, item] = await p3.scoutQueue();
+    const [item] = await p3.scoutQueue();
     const d = await p3.draftOpen(item.evaluation_id);
     await p3.draftSetMode(d.id, "quote");
     const back = await p3.draftSetMode(d.id, "reply");

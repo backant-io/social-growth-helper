@@ -32,7 +32,7 @@ for (const start of ["unconfirmed", "failed"]) it(`a ${start} quote goes out as 
   invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
     if (cmd === "publish_is_not_on_x") { d.status = "failed"; d.unknown_result = null; return; }
     if (cmd === "draft_check") return [];
-    if (cmd === "publish_draft") { sentAs = a.confirmedMode; d.status = "queued_for_publish"; return; }
+    if (cmd === "publish_draft") { sentAs = a.confirmedMode; d.status = "published"; return; }
     return { ...d };
   });
   const item = { evaluation_id: "e1", draft_text: "my words", draft_status: start, post: {} } as never;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, normalizeBundle, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
+import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, normalizeBundle, replyInFlight, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
 
 describe("bundles", () => {
   it("orders actions and keeps one text action", () => {
@@ -115,6 +115,14 @@ describe("publishLine", () => {
     expect(publishLine("published", "Not done: like.")).toEqual({ text: "Posted", action: null, reason: "Not done: like." });
     expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again", reason: "the composer did not open" });
     expect(publishLine("draft")).toBeNull();
+  });
+
+  it("hides a reply while it is sending or being checked", () => {
+    expect(replyInFlight("queued_for_publish")).toBe(true);
+    expect(replyInFlight("publishing")).toBe(true);
+    expect(replyInFlight("unconfirmed")).toBe(false);
+    expect(replyInFlight("failed")).toBe(false);
+    expect(replyInFlight("published")).toBe(false);
   });
 
   it("never tells the user to go check X", () => {

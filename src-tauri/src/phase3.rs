@@ -31,6 +31,7 @@ pub struct Phase3 {
     completion: RwLock<Arc<dyn CompletionProvider>>,
     pub scout: Mutex<Option<RunningScout>>,
     pub publish: PublishQueue,
+    pub publish_start: tokio::sync::Mutex<()>,
     notify_targets: Mutex<NotifyTargets>,
     next_notify_id: AtomicI32,
 }
@@ -60,9 +61,16 @@ impl Phase3 {
             completion: RwLock::new(Arc::new(UnconfiguredProvider)),
             scout: Mutex::new(None),
             publish: PublishQueue::new(),
+            publish_start: tokio::sync::Mutex::new(()),
             notify_targets: Mutex::new(NotifyTargets::default()),
             next_notify_id: AtomicI32::new(1),
         }
+    }
+
+    pub async fn wait_for_publish_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let turn = self.publish_start.lock().await;
+        self.publish.wait_idle().await;
+        turn
     }
 
     /// Reserves an id for a notification about to be shown and remembers where a click on it should go.

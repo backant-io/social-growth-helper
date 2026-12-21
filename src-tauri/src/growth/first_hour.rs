@@ -266,8 +266,11 @@ impl ReplyRow {
     pub fn answered(&self) -> bool {
         self.draft_status.as_deref() == Some("published")
     }
+    pub fn sending(&self) -> bool {
+        matches!(self.draft_status.as_deref(), Some("queued_for_publish" | "publishing"))
+    }
     fn waiting(&self) -> bool {
-        !self.skipped && !self.answered()
+        !self.skipped && !self.answered() && !self.sending()
     }
 }
 

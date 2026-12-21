@@ -4,6 +4,7 @@ import { listen } from "../lib/api";
 import { p3 } from "./api";
 import { enqueueGeneration } from "./genQueue";
 import { charInfo, publishLine } from "./logic";
+import { enqueueSend, waitUntilDraftSettles } from "./sendQueue";
 import type { DraftView, QueueItem } from "./types";
 import { muted, Notice } from "./ui";
 
@@ -142,19 +143,19 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
     const d = draft;
     setSending(true);
     try {
-      const saved = await p3.draftSaveEdit(d.id, body);
-      setDraft(saved);
-      const found = await p3.draftCheck(d.id);
-      setWarnings(found);
-      if (charInfo(body).over) {
-        setSending(false);
-        return;
-      }
-      await p3.publishDraft(d.id, body, d.kind);
-      const after = await p3.draftGet(d.id);
-      setDraft(after);
-      if (after.status !== "queued_for_publish" && after.status !== "publishing") setSending(false);
-      onChanged();
+      await enqueueSend(async () => {
+        const saved = await p3.draftSaveEdit(d.id, body);
+        setDraft(saved);
+        const found = await p3.draftCheck(d.id);
+        setWarnings(found);
+        if (charInfo(body).over) return;
+        await p3.publishDraft(d.id, body, d.kind);
+        onChanged();
+        await waitUntilDraftSettles(d.id, () => p3.draftGet(d.id));
+        setDraft(await p3.draftGet(d.id));
+        onChanged();
+      });
+      setSending(false);
     } catch (e) {
       setError(message(e));
       setSending(false);
