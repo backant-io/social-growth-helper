@@ -7,6 +7,8 @@ interface Props {
   items: SavedComposeDraft[];
   onChanged: (items: SavedComposeDraft[]) => void;
   onResume: (item: SavedComposeDraft) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const preview = (text: string) => {
@@ -18,11 +20,16 @@ const preview = (text: string) => {
  * Explicitly saved Compose drafts. Resume opens them for editing;
  * nothing posts until Post + confirm.
  */
-export function SavedDraftsPanel({ items, onChanged, onResume }: Props) {
+export function SavedDraftsPanel({ items, onChanged, onResume, open: openProp, onOpenChange }: Props) {
   const api = creatorApi();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const [openLocal, setOpenLocal] = useState(false);
+  const open = openProp ?? openLocal;
+  const setOpen = (next: boolean) => {
+    setOpenLocal(next);
+    onOpenChange?.(next);
+  };
 
   if (items.length === 0) return null;
 
