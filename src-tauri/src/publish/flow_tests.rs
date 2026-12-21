@@ -146,6 +146,16 @@ async fn a_visible_reply_is_confirmed_when_reloading_the_post_fails() {
 }
 
 #[tokio::test]
+async fn a_reply_stays_unconfirmed_when_the_page_never_shows_the_reply_text() {
+    let r = rig(&["like", "reply"], |s| s.snapshot_blind = true);
+    let res = r.publish().await;
+    assert!(!res.ok);
+    assert_eq!(r.status(), "unconfirmed");
+    assert_eq!(r.fake.0.lock().unwrap().published, vec![("9001".to_string(), "my considered reply".to_string())]);
+    assert!(r.fake.0.lock().unwrap().calls.iter().any(|c| c.starts_with("navigate")), "the post is reloaded before giving up");
+}
+
+#[tokio::test]
 async fn a_reply_that_only_appears_after_reloading_the_post_is_still_confirmed() {
     let r = rig(&["like", "reply"], |s| {
         s.submit_hangs = true;

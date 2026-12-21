@@ -208,6 +208,7 @@ pub fn creator_queue_reschedule(state: State<'_, AppState>, id: String, schedule
 /// Thread parts also honor the user-set gap after the previous part — never auto-sends.
 #[tauri::command]
 pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String) -> AppResult<OgcDraft> {
+    let _turn = p3.wait_for_publish_turn().await;
     let alive = p3.publish.keep_alive(&id);
     let approval = {
         let db = state.db.lock().unwrap();

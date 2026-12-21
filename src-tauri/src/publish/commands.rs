@@ -96,6 +96,14 @@ pub async fn reconfirm_now(app: &AppHandle) {
     }
     let state = app.state::<AppState>();
     let p3 = app.state::<Phase3>();
+    if p3.publish.pending() > 0 {
+        BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let Ok(_turn) = p3.publish_start.try_lock() else {
+        BUSY.store(false, Ordering::SeqCst);
+        return;
+    };
     let open = match crate::drafts::attempts::unknown_open(&state.db.lock().unwrap(), &state.profile_id) {
         Ok(open) => open,
         Err(e) => {
@@ -156,6 +164,7 @@ pub fn spawn_worker(app: &AppHandle) {
 /// on the separate invisible publish browser (sharing cookies/profile state with the Scout browser).
 #[tauri::command]
 pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode) -> AppResult<()> {
+    let _turn = p3.wait_for_publish_turn().await;
     let alive = p3.publish.keep_alive(&draft_id);
     let approval = {
         let db = state.db.lock().unwrap();
@@ -205,6 +214,7 @@ fn require_finished(p3: &Phase3, draft_id: &str) -> AppResult<()> {
 /// One of the no-text action buttons (or its reversal). Waits for the result so the button can update.
 #[tauri::command]
 pub async fn engage_action(state: State<'_, AppState>, p3: State<'_, Phase3>, observed_post_id: String, action: String, undo: bool) -> AppResult<JobResult> {
+    let _turn = p3.wait_for_publish_turn().await;
     let kind = ActionKind::parse(&action)?;
     let approval = {
         let db = state.db.lock().unwrap();

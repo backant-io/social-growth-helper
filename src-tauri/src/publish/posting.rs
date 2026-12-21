@@ -44,6 +44,12 @@ pub struct PostButton {
 #[must_use]
 pub struct Pressed(Attempt);
 
+impl Pressed {
+    pub fn attempt(&self) -> &Attempt {
+        &self.0
+    }
+}
+
 pub struct Ledger<'a> {
     pub db: &'a Mutex<Connection>,
     pub profile_id: &'a str,
@@ -72,11 +78,15 @@ impl Ledger<'_> {
     }
 
     pub async fn result(&self, pressed: Pressed, eyes: &Lookout<'_>) -> PostResult {
-        let Pressed(attempt) = pressed;
-        let Some(proof) = eyes.proof_of(&attempt).await else {
+        let proof = eyes.proof_of(pressed.attempt()).await;
+        self.finish(&pressed, proof)
+    }
+
+    pub fn finish(&self, pressed: &Pressed, proof: Option<super::evidence::Proof>) -> PostResult {
+        let Some(proof) = proof else {
             return PostResult::Unconfirmed;
         };
-        match attempts::mark_on_x(&self.db.lock().unwrap(), &attempt.id, proof.url.as_deref()) {
+        match attempts::mark_on_x(&self.db.lock().unwrap(), &pressed.attempt().id, proof.url.as_deref()) {
             Ok(()) => PostResult::Posted,
             Err(e) => {
                 log::error!("could not store that draft {} is on X: {e}", self.submission.draft_id);

@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 pub struct Job {
     pub approval: Approval,
@@ -46,6 +46,7 @@ pub struct PublishQueue {
     tx: mpsc::UnboundedSender<Job>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<Job>>>,
     pending: AtomicUsize,
+    idle: Notify,
 }
 
 impl Default for PublishQueue {
@@ -57,7 +58,7 @@ impl Default for PublishQueue {
 impl PublishQueue {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        Self { alive: Counts::default(), tx, rx: Mutex::new(Some(rx)), pending: AtomicUsize::new(0) }
+        Self { alive: Counts::default(), tx, rx: Mutex::new(Some(rx)), pending: AtomicUsize::new(0), idle: Notify::new() }
     }
 
     pub fn keep_alive(&self, draft_id: &str) -> Arc<Alive> {
@@ -78,7 +79,7 @@ impl PublishQueue {
     pub fn submit(&self, approval: Approval, alive: Arc<Alive>) -> Result<(), Box<Approval>> {
         self.pending.fetch_add(1, Ordering::SeqCst);
         self.tx.send(Job { approval, alive, reply: None }).map_err(|unsent| {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
+            self.drop_pending();
             Box::new(unsent.0.approval)
         })
     }
@@ -94,6 +95,22 @@ impl PublishQueue {
         self.pending.load(Ordering::SeqCst)
     }
 
+    pub async fn wait_idle(&self) {
+        loop {
+            let notified = self.idle.notified();
+            if self.pending() == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn drop_pending(&self) {
+        if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.idle.notify_waiters();
+        }
+    }
+
     /// The worker takes the receiver once at startup.
     pub fn take_receiver(&self) -> Option<mpsc::UnboundedReceiver<Job>> {
         self.rx.lock().unwrap().take()
@@ -102,7 +119,7 @@ impl PublishQueue {
     pub async fn run_worker(&self, mut rx: mpsc::UnboundedReceiver<Job>, runner: &dyn JobRunner) {
         while let Some(job) = rx.recv().await {
             let result = runner.run(&job.approval).await;
-            self.pending.fetch_sub(1, Ordering::SeqCst);
+            self.drop_pending();
             drop(job.alive);
             runner.finished(&job.approval);
             if let Some(reply) = job.reply {
@@ -152,6 +169,7 @@ mod tests {
         for w in waits {
             assert!(w.await.unwrap().ok);
         }
+        q.wait_idle().await;
         assert_eq!(q.pending(), 0);
         drop(q);
         let _ = tokio::time::timeout(std::time::Duration::from_millis(50), worker).await;

@@ -51,6 +51,10 @@ export interface PublishLine {
 }
 
 /** One short, calm line for a publish outcome. No advice about checking X: just what happened and one next step. */
+export function replyInFlight(status: string | null | undefined): boolean {
+  return status === "queued_for_publish" || status === "publishing";
+}
+
 export function publishLine(status: string | null | undefined, errorMessage?: string | null): PublishLine | null {
   if (status === "published") return { text: "Posted", action: null, ...(errorMessage ? { reason: errorMessage } : {}) };
   if (status === "queued_for_publish" || status === "publishing") return { text: "Checking…", action: null };

@@ -5,6 +5,7 @@ use crate::control::KillSwitch;
 use crate::guard::{extract_json, neutralize};
 
 const MAX_TURNS: usize = 10;
+const CONFIRM_TURNS: usize = 3;
 const MAX_SCROLL: f64 = 1200.0;
 const CAPTURE_TRIES: usize = 3;
 pub const MODEL_NEEDED: &str = "a browser model is needed to post the reply";
@@ -12,7 +13,6 @@ pub const MODEL_NEEDED: &str = "a browser model is needed to post the reply";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Open,
-    Type,
     Confirm,
     Aim,
     Posted,
@@ -64,10 +64,9 @@ fn in_view(x: f64, y: f64, width: f64, height: f64) -> bool {
 fn system_prompt(handle: &str, post_id: &str, approved: &str, phase: Phase) -> String {
     let step = match phase {
         Phase::Open => "See the post page or the open reply modal. Click Reply if needed, then click the \"Post your reply\" box until it is focused.",
-        Phase::Type => "The reply box is focused. Reply with {\"action\":\"type\"} so the app can enter the approved text. Never supply other text.",
-        Phase::Confirm => "The approved reply should now be visible in the composer. Confirm that exact text is on screen.",
+        Phase::Confirm => "The approved reply should now be visible in the composer. Confirm that exact text is on screen. An open composer is expected.",
         Phase::Aim => "The approved reply is in the composer. Point at the Reply / Post submit button.",
-        Phase::Posted => "The Reply button was clicked. Confirm the approved reply is now visible as a posted reply under the target post.",
+        Phase::Posted => "The Reply button was clicked. Confirm the approved reply is now visible as a posted reply under the target post. An open composer is not a failure. Scroll if the reply is below the fold. Do not click.",
     };
     format!(
         "You operate x.com in a browser to post one user-approved reply.\n\
@@ -103,7 +102,7 @@ pub async fn prepare_reply(
         log::warn!("reply agent could not raise the X window ({e})");
     }
     open_composer(provider, d, kill, handle, post_id, text).await?;
-    enter_approved(provider, d, kill, handle, post_id, text).await?;
+    d.insert_text(text).await?;
     confirm_text(provider, d, kill, handle, post_id, text).await?;
     find_submit(provider, d, kill, handle, post_id, text).await
 }
@@ -117,13 +116,12 @@ pub async fn confirm_posted(
     text: &str,
 ) -> Result<bool, NotPosted> {
     let provider = model_ready(vision)?;
-    for _ in 0..MAX_TURNS {
+    for _ in 0..CONFIRM_TURNS {
         match ask(provider, d, kill, handle, post_id, text, Phase::Posted).await? {
-            ReplyMove::Click { x, y } => d.click_point(x, y).await?,
             ReplyMove::Scroll { dy } => scroll(d, dy).await?,
             ReplyMove::Posted => return Ok(true),
             ReplyMove::GiveUp(_) => return Ok(false),
-            ReplyMove::ComposerReady | ReplyMove::Type | ReplyMove::TextOk | ReplyMove::Submit { .. } => {}
+            ReplyMove::Click { .. } | ReplyMove::ComposerReady | ReplyMove::Type | ReplyMove::TextOk | ReplyMove::Submit { .. } => {}
         }
     }
     Ok(false)
@@ -149,30 +147,6 @@ async fn open_composer(
         }
     }
     Err(NotPosted::because("the browser agent could not focus the reply box"))
-}
-
-async fn enter_approved(
-    provider: &dyn CompletionProvider,
-    d: &dyn BrowserDriver,
-    kill: &KillSwitch,
-    handle: &str,
-    post_id: &str,
-    text: &str,
-) -> Result<(), NotPosted> {
-    for _ in 0..MAX_TURNS {
-        match ask(provider, d, kill, handle, post_id, text, Phase::Type).await? {
-            ReplyMove::Click { x, y } => d.click_point(x, y).await?,
-            ReplyMove::Scroll { dy } => scroll(d, dy).await?,
-            ReplyMove::Type => {
-                d.insert_text(text).await?;
-                return Ok(());
-            }
-            ReplyMove::TextOk | ReplyMove::ComposerReady => return Ok(()),
-            ReplyMove::Submit { .. } | ReplyMove::Posted => return Err(NotPosted::because("the approved reply was not entered")),
-            ReplyMove::GiveUp(reason) => return Err(NotPosted::because(reason)),
-        }
-    }
-    Err(NotPosted::because("the browser agent did not enter the approved reply"))
 }
 
 async fn confirm_text(
@@ -333,7 +307,6 @@ mod tests {
         });
         let provider = ScriptedProvider::new(vec![
             r#"{"action":"composer_ready"}"#,
-            r#"{"action":"type"}"#,
             r#"{"action":"text_ok"}"#,
             r#"{"action":"submit","x":17,"y":5}"#,
         ]);
@@ -356,7 +329,6 @@ mod tests {
         driver.empty_next_screenshots(1);
         let provider = ScriptedProvider::new(vec![
             r#"{"action":"composer_ready"}"#,
-            r#"{"action":"type"}"#,
             r#"{"action":"text_ok"}"#,
             r#"{"action":"submit","x":17,"y":5}"#,
         ]);
@@ -366,6 +338,20 @@ mod tests {
         }
         assert!(driver.calls().iter().filter(|c| *c == "screenshot").count() >= 2);
         assert!(provider.requests.lock().unwrap().iter().all(|r| r.images.iter().all(|img| !img.is_empty())));
+    }
+
+    #[tokio::test]
+    async fn confirm_posted_does_not_click_away_from_the_post() {
+        let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(|js| {
+            if js.contains("innerWidth") {
+                json!([100, 100])
+            } else {
+                json!(null)
+            }
+        });
+        let provider = ScriptedProvider::new(vec![r#"{"action":"click","x":10,"y":20}"#, r#"{"action":"posted"}"#]);
+        assert!(confirm_posted(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await.unwrap());
+        assert!(!driver.calls().iter().any(|c| c.starts_with("click")), "verification must not click");
     }
 
     #[tokio::test]

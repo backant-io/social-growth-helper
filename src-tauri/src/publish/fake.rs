@@ -47,6 +47,7 @@ pub struct FakeState {
     pub reply_clock_behind: bool,
     pub confirm_navigate_fails: bool,
     pub snapshot_errors: u32,
+    pub snapshot_blind: bool,
     pub engage_on_look: Option<Arc<KillSwitch>>,
     pub engage_after_like: Option<Arc<KillSwitch>>,
     next_id: u64,
@@ -102,6 +103,9 @@ impl FakeState {
         }
         if let Some((_, target)) = path.split_once("/status/") {
             cards.insert(0, json!({ "id": target, "handle": HANDLE, "text": "a post", "at": now - 100_000 }));
+        }
+        if self.snapshot_blind {
+            cards.clear();
         }
         json!({ "path": path, "me": if self.hide_me { Value::Null } else { json!("me") }, "cards": cards, "toast_text": self.toast })
     }

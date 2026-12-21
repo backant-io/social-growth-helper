@@ -117,7 +117,7 @@ export function createMockGrowth(): GrowthApi {
     skipReply: async (observedId, skipped) => {
       for (const p of posts) {
         for (const r of p.replies) if (r.observed_id === observedId) r.skipped = skipped;
-        p.waiting = p.replies.filter((r) => !r.skipped && r.draft_status !== "published").length;
+        p.waiting = p.replies.filter((r) => !r.skipped && r.draft_status !== "published" && r.draft_status !== "queued_for_publish" && r.draft_status !== "publishing").length;
       }
     },
     profiles: async () => ({ ...structuredClone(profiles), suggestions: profiles.suggestions.filter((s) => !followed.includes(s.handle)), followed_today: followed.length }),

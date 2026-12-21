@@ -16,6 +16,10 @@ function answered(r: ReplyRow): boolean {
   return r.draft_status === "published";
 }
 
+function sending(r: ReplyRow): boolean {
+  return r.draft_status === "queued_for_publish" || r.draft_status === "publishing";
+}
+
 function PostHeader({ p, now }: { p: FirstHourPost; now: number }) {
   const age = minutesSince(p.post.published_at, now);
   const hot = p.phase === "hot";
@@ -46,7 +50,7 @@ function PostHeader({ p, now }: { p: FirstHourPost; now: number }) {
 
 function Replies({ p, canDraft, onChanged }: { p: FirstHourPost; canDraft: boolean; onChanged: () => void }) {
   const g = growthApi();
-  const open = p.replies.filter((r) => !r.skipped && !answered(r));
+  const open = p.replies.filter((r) => !r.skipped && !answered(r) && !sending(r));
   const done = p.replies.filter(answered);
   const skipped = p.replies.filter((r) => r.skipped && !answered(r));
   const skip = (r: ReplyRow, v: boolean) => void g.skipReply(r.observed_id, v).then(onChanged);
@@ -170,10 +174,12 @@ export function FirstHourView({ onGoToSettings }: { onGoToSettings?: () => void 
     const first = setTimeout(check, 3_000);
     const t = setInterval(check, CHECK_EVERY_MS);
     const off = listen("growth:first_hour", reload);
+    const publishOff = listen("publish:update", reload);
     return () => {
       clearTimeout(first);
       clearInterval(t);
       void off.then((f) => f());
+      void publishOff.then((f) => f());
     };
   }, [g, reload]);
 

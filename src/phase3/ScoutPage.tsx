@@ -6,7 +6,7 @@ import { EmptyBlock, LoadingBlock, Modal, Page, PageHeader, Segmented } from "..
 import { p3 } from "./api";
 import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
-import { sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
+import { replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
 import { ReplyBox } from "./ReplyBox";
 import type { CompletionStatus, QueueItem, ScoutProgress } from "./types";
 import { ReplyVoicePanel } from "./ReplyVoicePanel";
@@ -53,6 +53,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const [sessionTarget, setSessionTarget] = useState(20);
 
   const refreshQueue = useCallback(() => void p3.scoutQueue().then(setQueue).catch(() => undefined), []);
+  const visible = queue.filter((item) => item.draft_status !== "published" && !replyInFlight(item.draft_status));
 
   const reload = useCallback(async () => {
     const seq = ++reloadSeq.current;
@@ -78,7 +79,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
     }
     setQueue(q);
     setLoaded(true);
-    setSelected((i) => Math.min(i, Math.max(0, q.length - 1)));
+    setSelected((i) => Math.min(i, Math.max(0, q.filter((item) => item.draft_status !== "published" && !replyInFlight(item.draft_status)).length - 1)));
   }, []);
 
   useEffect(() => {
@@ -220,9 +221,9 @@ export function ScoutPage({ onGoToSettings }: Props) {
   };
 
   useShortcuts((a) => {
-    if (a === "next") focusCard(Math.min(queue.length - 1, selected + 1));
+    if (a === "next") focusCard(Math.min(visible.length - 1, selected + 1));
     else if (a === "prev") focusCard(Math.max(0, selected - 1));
-    else if (a === "dismiss" && queue[selected]) void dismiss(queue[selected], "other");
+    else if (a === "dismiss" && visible[selected]) void dismiss(visible[selected], "other");
     else return false;
   });
 
@@ -317,11 +318,11 @@ export function ScoutPage({ onGoToSettings }: Props) {
 
       {!loaded ? (
         <LoadingBlock label="Loading the queue" />
-      ) : queue.length === 0 ? (
+      ) : visible.length === 0 ? (
         <EmptyBlock title="No posts yet">{running ? "Posts appear here as Scout finds them." : "Choose a feed and how many posts you want, then press Start scouting."}</EmptyBlock>
       ) : (
         <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-          {queue.map((item, i) => (
+          {visible.map((item, i) => (
             <li key={item.evaluation_id} id={`scout-card-${i}`}>
               <XPostCard
                 handle={item.post.handle}
