@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
 import { btn, btnGhost, field, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
+import { inTauri } from "../../lib/api";
 import { xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import type { LibraryCandidateInput, LibraryItem, PickedItem, SearchHit } from "../../lib/growth";
@@ -174,6 +175,24 @@ export function LibraryView({
       setLastQuery(r.query);
       setHits(r.hits);
       await loadSaved();
+      if (!inTauri() && r.hits.length > 0) {
+        const capi = creatorApi();
+        const known = new Set((await capi.candidates("pending")).concat(await capi.candidates("extracted")).map((c) => c.platform_post_id));
+        for (const h of r.hits) {
+          if (known.has(h.post_id)) continue;
+          await capi.addPost({
+            url: `https://x.com/${h.handle}/status/${h.post_id}`,
+            text: h.text,
+            likes: h.metrics.likes,
+            reposts: h.metrics.reposts,
+            replies: h.metrics.replies,
+            bookmarks: h.metrics.bookmarks,
+            views: h.metrics.views,
+            author_followers: null,
+          });
+        }
+        await capi.extractPending();
+      }
       if (r.message) setNote(r.message);
       else if (r.hits.length === 0) setNote("Nothing strong enough showed up. Try another keyword or @handle.");
     });
