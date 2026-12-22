@@ -266,6 +266,7 @@ pub fn run() {
             formats::commands::formats_watch_add,
             formats::commands::formats_watch_remove,
             formats::commands::formats_watch_scan,
+            formats::commands::formats_find_viral,
             creator::commands::creator_get_settings,
             creator::commands::creator_save_settings,
             creator::commands::creator_match_formats,

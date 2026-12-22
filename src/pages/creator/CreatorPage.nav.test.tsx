@@ -77,6 +77,17 @@ for (const place of places) {
   });
 }
 
+it("Find viral formats searches posts and prepares templates instead of opening Profiles", async () => {
+  const el = await show();
+  await act(async () => button(el, "Find viral formats").click());
+  await settle();
+  expect(el.textContent).not.toContain("Watch a few profiles first");
+  expect(el.textContent).not.toContain("← Creator · Profiles");
+  expect(el.querySelector('[aria-label="Places"]')).not.toBeNull();
+  expect(el.textContent).toMatch(/Prepared \d+ new templates?|viral posts? ready/);
+  expect(el.textContent).toContain("Lesson nobody tells you");
+});
+
 it("Not now leaves Write on the home screen", async () => {
   const el = await show();
   await act(async () => button(el, "Not now").click());
