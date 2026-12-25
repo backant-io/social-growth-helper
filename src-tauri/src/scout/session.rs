@@ -276,17 +276,17 @@ fn uses_following(feed_source: &str) -> bool {
 /// by clicking the tab (best effort; a missing tab leaves whatever X shows).
 async fn visit(d: &dyn crate::browser::BrowserDriver, url: &str, following_in_play: bool) -> Result<(), crate::browser::BrowserError> {
     d.navigate(url).await?;
-    let tab = if url == X_FOLLOWING_URL {
-        "following"
-    } else if url == X_HOME_URL && following_in_play {
-        "for you"
-    } else {
-        return Ok(());
+    let tab = match url {
+        X_FOLLOWING_URL => ["following", "folge ich"],
+        X_HOME_URL if following_in_play => ["for you", "für dich"],
+        _ => return Ok(()),
     };
     tokio::time::sleep(Duration::from_millis(800)).await;
-    if let Ok(v) = d.eval_json(&selectors::rect_js(None, &selectors::sel::FEED_TAB, Some(tab))).await {
+    for name in tab {
+        let v = d.eval_json(&selectors::rect_js(None, &selectors::sel::FEED_TAB, Some(name))).await.unwrap_or_default();
         if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
             let _ = d.click_point(x, y).await;
+            break;
         }
     }
     Ok(())
