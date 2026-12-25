@@ -12,7 +12,7 @@ import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
 import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
-import { doneLine, nextActions, strongRecentPost, type NextStep } from "./nextActions";
+import { doneLine, nextActions, recentPosts, type NextStep } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
@@ -26,6 +26,22 @@ const loadCompletion = () => p3.completionStatus();
 const loadBrowser = () => api.browserInfo();
 const loadWorked = () => growthApi().whatWorked();
 const loadSuggestions = () => learningApi.proposedCount();
+
+interface Offer {
+  followUp: FollowUp;
+  postText: string;
+}
+
+async function findFollowUp(): Promise<Offer | null> {
+  const { worked } = await growthApi().whatWorked();
+  for (const post of recentPosts(worked)) {
+    const followUp = await todayApi().followUp(post.platform_post_id);
+    if (followUp) return { followUp, postText: post.text };
+  }
+  return null;
+}
+
+const loadOffer = async () => ({ offer: await findFollowUp() });
 
 function GoalsDialog({ summary, onClose, onSaved }: { summary: TodaySummary; onClose: () => void; onSaved: () => Promise<void> }) {
   const [replies, setReplies] = useState(summary.reply_goal);
@@ -75,10 +91,19 @@ function GoalsDialog({ summary, onClose, onSaved }: { summary: TodaySummary; onC
   );
 }
 
-function FollowUpDialog({ followUp, postText, canDraft, onClose }: { followUp: FollowUp; postText: string; canDraft: boolean; onClose: () => void }) {
+function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { offer: Offer; canDraft: boolean; onClose: () => void }) {
   const item = postAsQueueItem({ id: followUp.draft_id, handle: "you", name: null, avatarUrl: null, text: postText, postedAt: null, url: "", draftId: followUp.draft_id, draftText: followUp.text });
   return (
-    <Modal title="Reply under your post" wide onClose={onClose}>
+    <Modal
+      title="Reply under your post"
+      wide
+      onClose={onClose}
+      actions={
+        <button type="button" className={btn} onClick={onClose}>
+          Close
+        </button>
+      }
+    >
       <p className={`mb-3 line-clamp-3 text-sm ${muted}`}>{postText}</p>
       <ReplyBox item={item} canDraft={canDraft} openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={onClose} onChanged={() => undefined} />
     </Modal>
@@ -94,21 +119,31 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const browser = useLoaded(loadBrowser, SETUP_EVENTS);
   const worked = useLoaded(loadWorked, EVENTS);
   const suggestions = useLoaded(loadSuggestions);
+  const followUp = useLoaded(loadOffer, EVENTS);
   const [isEditingGoals, setEditingGoals] = useState(false);
-  const [followUp, setFollowUp] = useState<FollowUp | null>(null);
+  const [openOffer, setOpenOffer] = useState<Offer | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const reads = [summary, inbox, queue, scout, completion, browser, worked, suggestions];
+  const reads = [summary, inbox, queue, scout, completion, browser, worked, suggestions, followUp];
   const isLoading = [inbox, queue, scout, completion].some(({ value, error: failure }) => value === null && failure === null);
   const problem = error ?? reads.find(({ error: failure }) => failure)?.error;
-  const strongPost = strongRecentPost(worked.value?.worked ?? []);
+  const offer = followUp.value?.offer ?? null;
   const canDraft = completion.value?.drafting ?? false;
 
   if (isLoading || !summary.value) {
     return (
       <Page>
         <PageHeader title="Today" />
-        {problem ? <p className={`text-sm ${danger}`}>{problem}</p> : <LoadingBlock label="Loading your day" />}
+        {problem ? (
+          <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+            <span>{problem}</span>
+            <button type="button" className={btn} onClick={() => reads.forEach(({ reload }) => void reload())}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <LoadingBlock label="Loading your day" />
+        )}
       </Page>
     );
   }
@@ -122,22 +157,29 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     isQueueDue: queueIsDue(queue.value ?? []),
     scoutPosts: scout.value?.length ?? 0,
     bestPattern: worked.value?.patterns[0]?.text ?? null,
-    strongPost,
+    followUpFor: offer?.postText ?? null,
     suggestions: suggestions.value ?? 0,
   });
 
-  const run = async (step: NextStep) => {
+  const run = (step: NextStep) => {
     setError(null);
-    if (step.kind === "go") return go(step.place);
-    if (step.kind === "setup") return onSetup();
-    try {
-      if (step.kind === "sign-in") return await api.launchX();
-      const found = await todayApi().followUp(step.postId);
-      if (found) setFollowUp(found);
-      else setError("This post has a reply from you already.");
-    } catch (e) {
-      setError(errorText(e));
+    switch (step.kind) {
+      case "go":
+        go(step.place);
+        return;
+      case "setup":
+        onSetup();
+        return;
+      case "follow-up":
+        setOpenOffer(offer);
+        return;
+      case "sign-in":
+        void api.launchX().catch((e) => setError(errorText(e)));
     }
+  };
+  const closeOffer = () => {
+    setOpenOffer(null);
+    void followUp.reload();
   };
 
   return (
@@ -163,7 +205,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
                   <p className="text-[15px] font-medium">{action.title}</p>
                   {action.detail && <p className={`mt-0.5 truncate text-sm ${muted}`}>{action.detail}</p>}
                 </div>
-                <button type="button" className={index === 0 ? btnPrimary : btn} onClick={() => void run(action.step)}>
+                <button type="button" className={index === 0 ? btnPrimary : btn} onClick={() => run(action.step)}>
                   {action.button}
                 </button>
               </li>
@@ -172,7 +214,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
         )}
       </section>
       {isEditingGoals && <GoalsDialog summary={summary.value} onClose={() => setEditingGoals(false)} onSaved={summary.reload} />}
-      {followUp && <FollowUpDialog followUp={followUp} postText={strongPost?.text ?? ""} canDraft={canDraft} onClose={() => setFollowUp(null)} />}
+      {openOffer && <FollowUpDialog offer={openOffer} canDraft={canDraft} onClose={closeOffer} />}
     </Page>
   );
 }

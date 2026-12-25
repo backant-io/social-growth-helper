@@ -288,6 +288,14 @@ async function driveDesign(app) {
   const problems = [];
   for (const colorScheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    for (const [keys, name] of [["ControlOrMeta+k", "Go to"], ["?", "Keyboard shortcuts"]]) {
+      await heading(page, await page.locator("main h1").textContent()).click();
+      await page.keyboard.press(keys);
+      await page.getByRole("dialog", { name }).waitFor();
+      await save(`${name.replaceAll(" ", "-")}-${colorScheme}`);
+      problems.push(...(await readLook(page)).map((problem) => `${name}-${colorScheme}: ${problem}`));
+      await page.keyboard.press("Escape");
+    }
     for (const [width, height] of [[1000, 700], [1440, 900]]) {
       await page.setViewportSize({ width, height });
       for (const [section, tabs] of Object.entries(PAGES)) {

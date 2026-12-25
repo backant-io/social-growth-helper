@@ -40,7 +40,7 @@ export function createMockGrowth(): GrowthApi {
       { text: "Posts you replied to in the first hour got more replies.", template_id: null },
     ],
     worked: [
-      { platform_post_id: "1800", text: "Shipping one small improvement every Friday compounds faster and tells you what users care about.", posted_at: daysAgo(3), url: "https://x.com/you/status/1800", template_id: null, template_name: "Contrarian take", template_from: "bob", has_media: true, answered_first_hour: true, impressions: 5100, likes: 120, replies: 38, reposts: 12, bookmarks: 30, mature: true, score: 2.4 },
+      { platform_post_id: "1800", text: "Shipping one small improvement every Friday compounds faster and tells you what users care about.", posted_at: daysAgo(1), url: "https://x.com/you/status/1800", template_id: null, template_name: "Contrarian take", template_from: "bob", has_media: true, answered_first_hour: true, impressions: 5100, likes: 120, replies: 38, reposts: 12, bookmarks: 30, mature: true, score: 2.4 },
     ],
     didnt: [
       { platform_post_id: "1700", text: "Five questions to ask before you build anything.", posted_at: daysAgo(5), url: "https://x.com/you/status/1700", template_id: null, template_name: "Question list", template_from: null, has_media: false, answered_first_hour: false, impressions: 410, likes: 3, replies: 1, reposts: 0, bookmarks: 0, mature: true, score: 0.4 },

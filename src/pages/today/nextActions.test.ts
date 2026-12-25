@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { OwnPost } from "../../lib/growth";
 import type { TodaySummary } from "../../lib/todayApi";
-import { doneLine, nextActions, strongRecentPost, type TodayInput } from "./nextActions";
+import { doneLine, nextActions, recentPosts, type TodayInput } from "./nextActions";
 
 const summary = (over: Partial<TodaySummary> = {}): TodaySummary => ({ replies_today: 4, reply_goal: 10, posts_today: 0, post_goal: 1, streak_days: 2, followers: 100, followers_change_7d: 3, ...over });
-const input = (over: Partial<TodayInput> = {}): TodayInput => ({ summary: summary(), isSetupOpen: false, isSignedIn: true, hasModel: true, waitingReplies: 0, isQueueDue: false, scoutPosts: 0, bestPattern: null, strongPost: null, suggestions: 0, ...over });
+const input = (over: Partial<TodayInput> = {}): TodayInput => ({ summary: summary(), isSetupOpen: false, isSignedIn: true, hasModel: true, waitingReplies: 0, isQueueDue: false, scoutPosts: 0, bestPattern: null, followUpFor: null, suggestions: 0, ...over });
 const ids = (over: Partial<TodayInput> = {}) => nextActions(input(over)).map(({ id }) => id);
 const own = (over: Partial<OwnPost>): OwnPost => ({ platform_post_id: "1", text: "t", posted_at: null, url: "", template_id: null, template_name: null, template_from: null, has_media: null, answered_first_hour: null, impressions: null, likes: 0, replies: 0, reposts: 0, bookmarks: 0, mature: true, score: null, ...over });
 
@@ -38,19 +38,14 @@ describe("the next actions of the day", () => {
   });
 
   it("never shows more than five", () => {
-    expect(ids({ isSignedIn: false, hasModel: false, waitingReplies: 1, isQueueDue: true, strongPost: own({}), suggestions: 3 })).toHaveLength(5);
+    expect(ids({ isSignedIn: false, hasModel: false, waitingReplies: 1, isQueueDue: true, followUpFor: "the post", suggestions: 3 })).toHaveLength(5);
   });
 });
 
-describe("the post for a follow-up", () => {
-  const now = Date.parse("2026-12-20T12:00:00Z");
-
-  it("is the best post of the last three days that did two times better than usual", () => {
-    const posts = [own({ platform_post_id: "old", posted_at: "2026-12-10T12:00:00Z", score: 9 }), own({ platform_post_id: "good", posted_at: "2026-12-19T12:00:00Z", score: 2.4 }), own({ platform_post_id: "best", posted_at: "2026-12-18T12:00:00Z", score: 3.1 })];
-    expect(strongRecentPost(posts, now)?.platform_post_id).toBe("best");
-  });
-
-  it("is nothing when no post did much better", () => {
-    expect(strongRecentPost([own({ posted_at: "2026-12-19T12:00:00Z", score: 1.4 })], now)).toBeNull();
+describe("the posts for a follow-up", () => {
+  it("are the posts of the last three days, the best one first", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const posts = [own({ platform_post_id: "old", posted_at: "2026-12-10T12:00:00Z", score: 9 }), own({ platform_post_id: "good", posted_at: "2026-12-19T12:00:00Z", score: 2.4 }), own({ platform_post_id: "best", posted_at: "2026-12-18T12:00:00Z", score: 3.1 }), own({ platform_post_id: "no date", score: 5 })];
+    expect(recentPosts(posts, now).map((post) => post.platform_post_id)).toEqual(["best", "good"]);
   });
 });

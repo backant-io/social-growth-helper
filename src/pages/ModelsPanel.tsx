@@ -111,7 +111,7 @@ function ProviderRow({
           </span>
           <span className={`block text-xs ${muted}`}>{acct ? `${STATUS[acct.status]}${acct.models.length ? ` / ${acct.models.length} models` : ""}` : def.tagline}</span>
         </span>
-        <span className={`text-xs ${open ? "text-zinc-950 dark:text-zinc-50" : "text-zinc-500"}`}>{open ? "Close" : acct ? "Manage" : "Connect"}</span>
+        <span className={btn}>{open ? "Close" : acct ? "Manage" : "Connect"}</span>
       </button>
       {open && <div className="mt-3 space-y-3 pl-5">{children}</div>}
     </li>

@@ -11,11 +11,11 @@ export interface TodayInput {
   isQueueDue: boolean;
   scoutPosts: number;
   bestPattern: string | null;
-  strongPost: OwnPost | null;
+  followUpFor: string | null;
   suggestions: number;
 }
 
-export type NextStep = { kind: "go"; place: Place } | { kind: "setup" } | { kind: "sign-in" } | { kind: "follow-up"; postId: string };
+export type NextStep = { kind: "go"; place: Place } | { kind: "setup" } | { kind: "sign-in" } | { kind: "follow-up" };
 
 export interface NextAction {
   id: string;
@@ -49,11 +49,11 @@ function replyActions({ summary, waitingReplies, scoutPosts }: TodayInput): Next
   return actions;
 }
 
-function postActions({ summary, isQueueDue, bestPattern, strongPost }: TodayInput): NextAction[] {
+function postActions({ summary, isQueueDue, bestPattern, followUpFor }: TodayInput): NextAction[] {
   const actions: NextAction[] = [];
   if (isQueueDue) actions.push({ id: "queue", title: "A post from your queue is ready", detail: null, button: "Open the queue", step: { kind: "go", place: { section: "write", tab: "queue" } } });
   else if (summary.posts_today < summary.post_goal) actions.push({ id: "write", title: "Write a post", detail: bestPattern, button: "Write", step: { kind: "go", place: { section: "write", tab: "write" } } });
-  if (strongPost) actions.push({ id: "follow-up", title: "Add a reply under your strong post", detail: strongPost.text, button: "Add a reply", step: { kind: "follow-up", postId: strongPost.platform_post_id } });
+  if (followUpFor !== null) actions.push({ id: "follow-up", title: "Add a reply under your strong post", detail: followUpFor, button: "Add a reply", step: { kind: "follow-up" } });
   return actions;
 }
 
@@ -64,9 +64,9 @@ export function nextActions(input: TodayInput): NextAction[] {
   return [...setupActions(input), ...replyActions(input), ...postActions(input), ...learning].slice(0, SHOWN);
 }
 
-export function strongRecentPost(posts: OwnPost[], now: number = Date.now()): OwnPost | null {
+export function recentPosts(posts: OwnPost[], now: number = Date.now()): OwnPost[] {
   const isRecent = ({ posted_at }: OwnPost) => posted_at !== null && now - Date.parse(posted_at) <= FOLLOW_UP_DAYS * 86_400_000;
-  return posts.filter((post) => isRecent(post) && (post.score ?? 0) >= 2).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0] ?? null;
+  return posts.filter(isRecent).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 }
 
 export function doneLine({ replies_today, posts_today }: TodaySummary): string {

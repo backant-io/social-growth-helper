@@ -8,6 +8,7 @@
 
 :root {
   color-scheme: light dark;
+  accent-color: var(--fg);
 
   /* Type */
   --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", ui-sans-serif, sans-serif;

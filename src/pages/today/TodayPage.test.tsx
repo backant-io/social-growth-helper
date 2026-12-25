@@ -4,6 +4,7 @@ import { createMockInbox } from "../../lib/inboxApi";
 import type { Place } from "../../lib/place";
 import * as todayApiModule from "../../lib/todayApi";
 import { createMockToday } from "../../lib/todayApi";
+import { p3 } from "../../phase3/api";
 import { clearScreen, find, press, show, type } from "../../test/screen";
 import { TodayPage } from "./TodayPage";
 
@@ -48,9 +49,31 @@ describe("Today", () => {
     expect(onSetup).toHaveBeenCalledTimes(1);
   });
 
-  it("says why when the day cannot be read", async () => {
+  it("says why when the day cannot be read, and tries again", async () => {
+    const works = api.summary;
     api = { ...api, summary: () => Promise.reject(new Error("The database is locked.")) };
     await open();
     expect(document.body.textContent).toContain("The database is locked.");
+    api.summary = works;
+    await press("button", "Try again");
+    find("region", "Progress");
+  });
+
+  it("offers one reply under a strong post, and sends it only after a click", async () => {
+    vi.spyOn(inboxApiModule, "inboxApi").mockImplementation(() => ({ ...createMockInbox(), list: async () => [] }));
+    const summary = await api.summary();
+    api = { ...api, summary: async () => ({ ...summary, replies_today: 10, posts_today: 1 }) };
+    const send = vi.spyOn(p3, "publishDraft");
+    await open();
+    await press("button", "Add a reply");
+    const dialog = find("dialog", "Reply under your post");
+    expect((find("textbox", "Your reply", dialog) as HTMLTextAreaElement).value).toContain("I wrote the full list down.");
+    expect(send).not.toHaveBeenCalled();
+    await press("button", "Reply", dialog);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(dialog.textContent).toContain("Posted");
+    api.followUp = async () => null;
+    await press("button", "Close", dialog);
+    expect(document.body.textContent).not.toContain("Add a reply under your strong post");
   });
 });

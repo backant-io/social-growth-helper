@@ -1,11 +1,19 @@
 import { useMemo, useState } from "react";
 import { filterCommands, SHORTCUTS, type PaletteCommand } from "./logic";
-import { input, Modal, muted } from "./ui";
+import { btn, input, Modal, muted } from "./ui";
 
 interface Props {
   commands: PaletteCommand[];
   onRun: (id: string) => void;
   onClose: () => void;
+}
+
+function CloseButton({ onClose }: { onClose: () => void }) {
+  return (
+    <button type="button" className={btn} onClick={onClose}>
+      Close
+    </button>
+  );
 }
 
 function showRow(row: HTMLLIElement | null) {
@@ -23,7 +31,7 @@ export function CommandPalette({ commands, onRun, onClose }: Props) {
   };
 
   return (
-    <Modal title="Go to" onClose={onClose}>
+    <Modal title="Go to" onClose={onClose} actions={<CloseButton onClose={onClose} />}>
       <input
         data-autofocus
         value={q}
@@ -71,7 +79,7 @@ export function CommandPalette({ commands, onRun, onClose }: Props) {
 
 export function ShortcutHelp({ onClose }: { onClose: () => void }) {
   return (
-    <Modal title="Keyboard shortcuts" onClose={onClose}>
+    <Modal title="Keyboard shortcuts" onClose={onClose} actions={<CloseButton onClose={onClose} />}>
       <dl className="space-y-2 text-sm">
         {SHORTCUTS.map((s) => (
           <div key={s.keys} className="flex items-baseline justify-between gap-4">
