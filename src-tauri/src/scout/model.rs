@@ -125,6 +125,11 @@ fn multiplier(word: &str) -> Option<u64> {
     }
 }
 
+fn leading_multiplier(word: &str) -> Option<(u64, &str)> {
+    let before_a_counter = word.char_indices().skip(1).map(|(i, _)| i).filter(|i| starts_with_counter(&word[*i..]));
+    before_a_counter.chain([word.len()]).find_map(|end| Some((multiplier(&word[..end])?, &word[end..])))
+}
+
 fn whole_number(digits: &str) -> Option<u64> {
     let mut groups = digits.split([',', '.', ' ']);
     let first = groups.next()?;
@@ -154,8 +159,8 @@ pub fn split_count(text: &str) -> (Option<u64>, &str) {
     let digits: String = digits.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
     let after_space = rest.trim_start();
     let word = after_space.find(|c: char| !c.is_alphabetic()).map_or(after_space, |i| &after_space[..i]);
-    match multiplier(word) {
-        Some(m) => (shortened_number(&digits, m), after_space[word.len()..].trim_start_matches('.')),
+    match leading_multiplier(word) {
+        Some((m, label)) => (shortened_number(&digits, m), after_space[word.len() - label.len()..].trim_start_matches('.')),
         None => (whole_number(&digits), rest),
     }
 }
@@ -176,6 +181,11 @@ const COUNTER_WORDS: [(Counter, &[&str]); 5] = [
     (Counter::Bookmarks, &["bookmark", "lesezeichen", "marcador", "signet", "favori", "segnalibr"]),
     (Counter::Views, &["view", "aufruf", "angezeigt", "impression", "visualiz", "vue", "ansicht"]),
 ];
+
+fn starts_with_counter(label: &str) -> bool {
+    let label = label.to_lowercase();
+    COUNTER_WORDS.iter().any(|(_, words)| words.iter().any(|w| label.starts_with(w)))
+}
 
 fn counter_of(label: &str) -> Option<Counter> {
     let label = label.to_lowercase();
@@ -322,6 +332,11 @@ mod tests {
     fn view_counts_are_read_from_each_text_that_x_shows() {
         for (text, want) in [
             ("1.2K Views", 1_200),
+            ("45.6KViews", 45_600),
+            ("1.2MViews", 1_200_000),
+            ("1.1Bviews", 1_100_000_000),
+            ("1,183Views", 1_183),
+            ("1,2 Mio.Aufrufe", 1_200_000),
             ("1,2 Tsd. Mal angezeigt", 1_200),
             ("2,5 Mio. Mal angezeigt", 2_500_000),
             ("1,1 Mrd. Mal angezeigt", 1_100_000_000),
