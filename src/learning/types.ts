@@ -152,6 +152,7 @@ export interface Signals {
   last_run: ReflectionSummary | null;
   proposed: number;
   missing: string[];
+  examined: string | null;
 }
 
 export interface LearningOverview {

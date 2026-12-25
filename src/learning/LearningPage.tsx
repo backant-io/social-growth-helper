@@ -18,9 +18,10 @@ function fmtDate(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-function emptyText({ missing, last_run }: Signals): string {
-  if (missing.length > 0) return missing.join(" ");
-  return last_run ? `No new pattern in your results. Last checked ${fmtDate(last_run.started_at)}.` : "Press Reflect to look for suggestions.";
+function emptyText({ examined, missing, last_run }: Signals): string {
+  if (!examined) return missing.join(" ");
+  const checked = last_run ? `${examined} Last checked ${fmtDate(last_run.started_at)}.` : "Press Reflect to look for suggestions.";
+  return [checked, ...missing].join(" ");
 }
 
 export function LearningPage({ onProposedChange }: Props) {
@@ -107,8 +108,8 @@ export function LearningPage({ onProposedChange }: Props) {
       {tab === "suggestions" && (
         <div className="space-y-3" role="tabpanel" aria-label="Suggestions">
           {data.proposed.length === 0 ? (
-            <EmptyBlock title={signals.missing.length > 0 ? "Not enough data yet" : "Nothing to review"}>
-              {message ? null : emptyText(signals)}
+            <EmptyBlock title={signals.examined ? "Nothing to review" : "Not enough data yet"}>
+              {message && message.text === signals.last_run?.note ? null : emptyText(signals)}
             </EmptyBlock>
           ) : (
             data.proposed.map((i) => <InsightCard key={i.id} insight={i} busy={busy} onAccept={accept} onReject={reject} />)

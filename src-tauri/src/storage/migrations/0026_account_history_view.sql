@@ -1,5 +1,6 @@
 -- Followers and their change come from the stored readings of the profile page, for 7 and 30 days.
--- The base is the reading nearest to the start of the window. The totals of X fill the other columns.
+-- The base is the reading nearest to the start of the window, but not more than one day before it.
+-- When the history is shorter than the window, the total of X goes first. The totals of X fill the other columns.
 -- Pure view-only DDL so `views::ensure_views` can apply this file too.
 
 DROP VIEW IF EXISTS v_analytics_account_overview;
@@ -9,6 +10,7 @@ WITH windows(period_days) AS (VALUES (7), (30)),
 latest_period AS (
     SELECT
         ps.*,
+        COALESCE(ps.follower_delta, ps.new_follows - COALESCE(ps.unfollows, 0)) AS x_delta,
         ROW_NUMBER() OVER (
             PARTITION BY ps.profile_id, ps.period_days
             ORDER BY ps.captured_at DESC, ps.id DESC
@@ -41,7 +43,9 @@ history AS (
         ) AS rn
     FROM readings last
     JOIN windows w
-    JOIN readings base ON base.profile_id = last.profile_id
+    JOIN readings base
+        ON base.profile_id = last.profile_id
+        AND julianday(base.captured_at) >= julianday(last.captured_at) - w.period_days - 1
     WHERE last.rn = 1
 ),
 change AS (
@@ -51,7 +55,8 @@ change AS (
         followers_total,
         captured_at,
         CASE WHEN base_at < captured_at THEN followers_total - base_total END AS follower_delta,
-        CASE WHEN base_at < captured_at THEN base_at END AS followers_since
+        CASE WHEN base_at < captured_at THEN base_at END AS followers_since,
+        julianday(base_at) <= julianday(captured_at) - period_days + 1 AS covers_window
     FROM history
     WHERE rn = 1
 ),
@@ -74,8 +79,8 @@ SELECT
     END AS engagement_rate,
     lp.profile_visits,
     COALESCE(c.followers_total, lp.followers_total) AS followers_total,
-    COALESCE(c.follower_delta, lp.follower_delta, lp.new_follows - COALESCE(lp.unfollows, 0)) AS follower_delta,
-    c.followers_since,
+    CASE WHEN c.covers_window THEN c.follower_delta ELSE COALESCE(lp.x_delta, c.follower_delta) END AS follower_delta,
+    CASE WHEN c.covers_window OR lp.x_delta IS NULL THEN c.followers_since END AS followers_since,
     lp.new_follows,
     lp.unfollows,
     lp.likes,

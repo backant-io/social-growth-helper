@@ -225,6 +225,7 @@ function signals(s: MockLearning): Signals {
     last_run: s.lastRun,
     proposed,
     missing: [],
+    examined: "No new pattern in the results of 14 replies and 11 changed drafts.",
   };
 }
 

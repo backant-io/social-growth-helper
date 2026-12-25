@@ -54,10 +54,12 @@ SET profile_visits = COALESCE(profile_visits, (
         ORDER BY e.captured_at DESC LIMIT 1))
 WHERE scope = 'post' AND platform_post_id IS NOT NULL;
 
--- The account page of X shows the verified followers. Older versions stored that number as all followers.
+-- The account page of X shows the verified followers. Older versions stored that number as all followers,
+-- but not when the page also had a card with the label `Followers`.
 UPDATE analytics_period_snapshots
 SET followers_total = NULL
-WHERE raw_json LIKE '%verified followers%';
+WHERE raw_json LIKE '%verified followers%'
+  AND COALESCE(CASE WHEN json_valid(raw_json) THEN json_extract(raw_json, '$.labeledMetrics.followers') END, '') NOT GLOB '*[0-9]*';
 
 -- Three missing analytics pages ended the tracking of posts that are on X. The next read decides again.
 UPDATE analytics_sync_state
@@ -69,6 +71,7 @@ CREATE TEMP TABLE new_labels (old_title TEXT PRIMARY KEY, title TEXT NOT NULL, s
 INSERT INTO new_labels (old_title, title, subtitle) VALUES
     ('Follower Delta', 'Follower Change', 'Followers gained or lost in this period'),
     ('OGC Published', 'Posts Published', 'Your own posts'),
+    ('Impressions Trend by Model', 'Impressions Trend by Model', 'Impressions of each day by AI model'),
     ('Claude vs Grok Performance', 'Claude vs Grok Performance', 'Average impressions, engagement and edits'),
     ('Reply Timing × Target Tier', 'Reply Time and Author Size', 'Average impressions by age of the post and followers of its author'),
     ('Reply Timing × Author Tier', 'Reply Time and Author Size', 'Average impressions by age of the post and followers of its author'),

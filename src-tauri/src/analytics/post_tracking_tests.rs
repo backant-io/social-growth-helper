@@ -39,6 +39,27 @@ async fn a_post_that_is_on_x_stays_tracked_when_its_analytics_page_does_not_exis
 }
 
 #[tokio::test]
+async fn each_page_load_counts_and_the_hourly_limit_holds() {
+    let posts = ["11", "12", "13", "14", "15", "16"];
+    let (w, now) = quiet_world(&posts.map(|p| (p, 2)));
+    let f = Fake::new();
+    for post in posts {
+        f.on(&url(post), Ok(gone()));
+        f.on(&status_url(post), Ok(page("9", "450")));
+    }
+    let units = || -> i64 { w.db.lock().unwrap().query_row("SELECT COALESCE(SUM(units), 0) FROM analytics_budget_log", [], |r| r.get(0)).unwrap() };
+    pacing::record_units(&w.db.lock().unwrap(), &w.pid, now, 1, pacing::UnitKind::Dom).unwrap();
+    let sink = CollectSink::default();
+    let mut loads = 0;
+    while run_tick(&env(&w, &f, None, &sink), now + loads).await == TickOutcome::Synced {
+        loads = f.calls().len() as i64;
+        assert_eq!(units(), 1 + loads);
+    }
+    assert_eq!(loads, 6);
+    assert!(units() <= pacing::HOURLY_UNIT_CAP);
+}
+
+#[tokio::test]
 async fn failed_reads_of_the_post_page_never_end_the_tracking() {
     let (w, mut now) = quiet_world(&[("111", 2)]);
     let f = Fake::new();

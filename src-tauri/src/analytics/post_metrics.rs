@@ -31,8 +31,9 @@ pub const POST_ANALYTICS_DOM_JS: &str = r#"(() => {
   else if (/account is locked/i.test(lowerBody)) state = 'locked';
   else if (/account is suspended/i.test(lowerBody)) state = 'suspended';
   const postId = (url.match(/\/status\/(\d+)/) || [])[1] || '';
+  const postPage = postId ? document : null;
   const isOwnLink = (a) => (a.getAttribute('href') || '').split(/[?#]/)[0].split('/').includes(postId);
-  const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+  const articles = Array.from(postPage?.querySelectorAll('article[data-testid="tweet"]') || []);
   const own = articles.find((a) => Array.from(a.querySelectorAll('a[href*="/status/"]')).some(isOwnLink)) || null;
   const grab = (root, sel) => root?.querySelector(sel)?.innerText?.trim() || null;
   const ariaCount = (sel) => {
@@ -41,8 +42,8 @@ pub const POST_ANALYTICS_DOM_JS: &str = r#"(() => {
   };
   const viewLink = own?.querySelector('a[href*="/analytics"]');
   const hasArticle = articles.length > 0;
-  const hasAnalytics = /(impressions|profile visits|engagements|link clicks)/i.test(bodyText)
-    || !!document.querySelector('[data-testid="impressions"], [data-testid="engagements"]');
+  const hasAnalytics = !!postPage && (/(impressions|profile visits|engagements|link clicks)/i.test(bodyText)
+    || !!postPage.querySelector('[data-testid="impressions"], [data-testid="engagements"]'));
   const gone = !hasArticle && !hasAnalytics
     && /(this post doesn.t exist|page doesn.t exist|this post was deleted|account (?:no longer exists|doesn.t exist))/i.test(bodyText);
   const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.innerText || '';
@@ -53,15 +54,15 @@ pub const POST_ANALYTICS_DOM_JS: &str = r#"(() => {
     found: hasArticle || hasAnalytics,
     gone,
     handle: handleMatch ? handleMatch[1] : null,
-    impressions: grab(document, '[data-testid="impressions"]') || (viewLink?.getAttribute('aria-label') || viewLink?.innerText || null),
-    engagements: grab(document, '[data-testid="engagements"]'),
+    impressions: grab(postPage, '[data-testid="impressions"]') || (viewLink?.getAttribute('aria-label') || viewLink?.innerText || null),
+    engagements: grab(postPage, '[data-testid="engagements"]'),
     likes: ariaCount('[data-testid="like"], [data-testid="unlike"]'),
     replies: ariaCount('[data-testid="reply"]'),
     reposts: ariaCount('[data-testid="retweet"], [data-testid="unretweet"]'),
     bookmarks: ariaCount('[data-testid="bookmark"], [data-testid="removeBookmark"]'),
     tweetText: grab(own, '[data-testid="tweetText"]'),
     postedAt: own?.querySelector('time')?.getAttribute('datetime') || null,
-    bodySnippet: bodyText.slice(0, 2500)
+    bodySnippet: postPage ? bodyText.slice(0, 2500) : ''
   };
 })()"#;
 

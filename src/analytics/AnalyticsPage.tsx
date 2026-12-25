@@ -92,7 +92,7 @@ export function followerChangeNote(overview: PeriodOverview): string | null {
   if (overview.follower_delta == null || !overview.followers_since) return null;
   const since = new Date(overview.followers_since);
   const windowStart = new Date(overview.captured_at).getTime() - overview.period_days * DAY_MS;
-  if (since.getTime() - windowStart <= DAY_MS) return null;
+  if (Math.abs(since.getTime() - windowStart) <= DAY_MS) return null;
   return `follower change since ${since.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 

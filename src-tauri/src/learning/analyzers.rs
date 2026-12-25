@@ -606,7 +606,7 @@ fn term_set(text: &str) -> HashSet<String> {
     tokens(text).into_iter().filter(|w| wordlike(w) && w.chars().count() >= 5 && !is_stop(w)).collect()
 }
 
-pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String]) -> Vec<InsightDraft> {
+pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String], raised_topics: &HashSet<String>) -> Vec<InsightDraft> {
     let mut out = vec![];
     let scored: Vec<&OutcomeItem> = items.iter().filter(|i| i.normalized.is_some()).collect();
     if scored.len() < MIN_SCORED {
@@ -633,6 +633,7 @@ pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String
             .collect();
         terms.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         terms.truncate(3);
+        terms.retain(|(t, _)| !raised_topics.contains(*t));
         if !terms.is_empty() {
             let words: Vec<String> = terms.iter().map(|t| t.0.clone()).collect();
             let text = format!("Favor posts about {}", words.join(", "));
@@ -901,7 +902,7 @@ mod tests {
         for i in 0..3 {
             items.push(out_item(&format!("m{i}"), 1000, 30.0, 1.0, "random chatter", false, "m"));
         }
-        let ins = rubric_insights(&items, "base", &[]);
+        let ins = rubric_insights(&items, "base", &[], &HashSet::new());
         let t = ins.iter().find(|i| i.dedupe_key.starts_with("rubric_terms")).expect("term proposal");
         assert!(matches!(&t.patch.ops[0], PatchOp::AddCriterion { text } if text.contains("bootstrapped") && text.contains("startups")));
         assert!(!matches!(&t.patch.ops[0], PatchOp::AddCriterion { text } if text.contains("gossip")));

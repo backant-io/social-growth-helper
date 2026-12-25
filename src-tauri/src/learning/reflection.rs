@@ -76,6 +76,7 @@ pub struct Signals {
     pub last_run: Option<ReflectionSummary>,
     pub proposed: i64,
     pub missing: Vec<String>,
+    pub examined: Option<String>,
 }
 
 fn brief(i: &OutcomeItem) -> OutcomeBrief {
@@ -118,6 +119,7 @@ pub fn compute_signals(conn: &Connection, profile_id: &str) -> AppResult<Signals
     let edit = edit_report(&samples);
     Ok(Signals {
         missing: readiness::missing_data(conn, profile_id, &items, &edit)?,
+        examined: readiness::examined_data(&items, &edit),
         published_items: items.len(),
         mature_items: items.iter().filter(|i| i.mature).count(),
         baseline_impressions: baseline,
@@ -145,6 +147,10 @@ fn existing_examples(conn: &Connection, profile_id: &str) -> AppResult<HashSet<S
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    format!(" {text} ").contains(&format!(" {phrase} "))
+}
+
 pub fn rule_proposals(conn: &Connection, profile_id: &str, items: &[OutcomeItem]) -> AppResult<Vec<InsightDraft>> {
     let style = patch::active_style(conn, profile_id)?;
     let rubric = patch::active_rubric(conn, profile_id)?;
@@ -153,9 +159,13 @@ pub fn rule_proposals(conn: &Connection, profile_id: &str, items: &[OutcomeItem]
     let mut out = edit_insights(&edit_report(&samples), &style);
     out.extend(dismissal_insights(&dismissal_report(&dismissals), &dismissals, &rubric.text));
     out.extend(timing_insights(&timing_report(items), &rubric.text));
-    out.extend(rubric_insights(items, &rubric.text, &niche_topics(conn, profile_id)?));
+    let raised_topics = store::raised_before(conn, profile_id, "rubric_terms:")?.iter().flat_map(|words| words.split(',')).map(String::from).collect();
+    out.extend(rubric_insights(items, &rubric.text, &niche_topics(conn, profile_id)?, &raised_topics));
     out.extend(flop_insights(items, &style));
     out.extend(winner_insights(items, &existing_examples(conn, profile_id)?));
+    let raised_bans = store::raised_before(conn, profile_id, "ban:")?;
+    let was_raised = |phrase: &str| raised_bans.iter().any(|raised| contains_phrase(raised, phrase) || contains_phrase(phrase, raised));
+    out.retain(|p| !p.dedupe_key.strip_prefix("ban:").is_some_and(was_raised));
     Ok(out)
 }
 

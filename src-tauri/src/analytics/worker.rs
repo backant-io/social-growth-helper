@@ -158,7 +158,8 @@ pub fn plan(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Plan> {
         pick_due_post(conn, profile_id, now)?.map(|p| Task::Post(Box::new(p)))
     };
     let Some(task) = task else { return Ok(Plan::Idle) };
-    if !pacing::can_spend_unreserved(conn, profile_id, now, pacing::DOM_UNITS)? {
+    let max_page_loads = if matches!(task, Task::Post(_)) { 2 } else { 1 };
+    if !pacing::can_spend_unreserved(conn, profile_id, now, max_page_loads * pacing::DOM_UNITS)? {
         return Ok(Plan::Throttled);
     }
     Ok(Plan::Work(task))
@@ -432,7 +433,6 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
         let _ = pacing::record_units(&db, pid, now, pacing::DOM_UNITS, UnitKind::Dom);
         ingest::profile_handle(&db, pid).ok().flatten()
     };
-    let status_url = post_url(handle.as_deref(), item);
     let analytics_url = post_analytics_url(handle.as_deref(), item);
     let req = AnalyticsPageRequest {
         url: analytics_url.clone(),
@@ -466,9 +466,9 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
     let mut metrics = parse_post_metrics(post_id, &network, &dom);
     // Managed /analytics can be empty (upsell or layout change); fall back to public status counters.
     if metrics.source == "empty" {
+        let _ = pacing::record_units(&env.db.lock().unwrap(), pid, now, pacing::DOM_UNITS, UnitKind::Dom);
         let fallback = AnalyticsPageRequest {
-            url: status_url.clone(),
-            network_url_filters: vec![],
+            url: post_url(handle.as_deref(), item),
             dom_script: crate::selectors::post_page_js(post_id),
             settle_ms: SETTLE_POST_MS,
             ..Default::default()

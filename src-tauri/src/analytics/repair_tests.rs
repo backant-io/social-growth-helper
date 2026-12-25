@@ -1,5 +1,6 @@
 use super::commands::load_period_overview;
 use super::dashboard;
+use super::starter::starter_widgets;
 use crate::storage::{self, repo, MIGRATIONS};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -134,6 +135,42 @@ fn period(c: &Connection, days: i64, followers: Option<i64>, delta: Option<i64>,
 }
 
 #[test]
+fn each_stored_starter_chart_gets_the_labels_of_the_current_starter() {
+    let old_labels = [
+        ("Impressions", "Account impressions for selected period"),
+        ("Engagement Rate", "Account engagement rate for selected period"),
+        ("Follower Delta", "Net followers gained in selected period"),
+        ("Replies Published", "Tracked replies & quotes"),
+        ("OGC Published", "Original posts tracked"),
+        ("Avg Impressions / Reply", "Average reach per published reply"),
+        ("Impressions Trend by Model", "Daily impressions split by model family"),
+        ("Claude vs Grok Performance", "Avg impressions, engagement & edit distance"),
+        ("Reply Timing × Target Tier", "Avg impressions by reply age and author follower bucket"),
+        ("By Action Bundle & Kind", "Replies vs OGC, like+reply vs reply-only, external"),
+        ("OGC Performance by Viral Format", "Which OGC templates resonate best"),
+        ("Winners & Flops Gallery", "Top 10% and bottom 10% posts with text & context"),
+    ];
+    let starters = starter_widgets();
+    let (_d, c) = upgraded(|old| {
+        old.execute("INSERT INTO dashboard_layouts (id, profile_id, name, version, is_active, is_starter, created_at) VALUES ('l', 'p', 'Mine', 1, 1, 1, 't')", []).unwrap();
+        for (i, ((title, subtitle), starter)) in old_labels.iter().zip(&starters).enumerate() {
+            let mut spec = json!(starter.spec);
+            spec["title"] = json!(title);
+            spec["options"]["subtitle"] = json!(subtitle);
+            old.execute(
+                "INSERT INTO dashboard_widgets (id, layout_id, title, spec_json, position_json, created_at) VALUES (?1, 'l', ?2, ?3, ?4, 't')",
+                params![format!("w{i}"), title, spec.to_string(), json!({ "x": 0, "y": i, "w": 6, "h": 2 }).to_string()],
+            )
+            .unwrap();
+        }
+    });
+    let labels = |title: &str, subtitle: &Option<String>| (title.to_string(), subtitle.clone());
+    let stored: Vec<_> = dashboard::list_widgets(&c, "l").unwrap().iter().map(|w| labels(&w.title, &w.spec.options.subtitle)).collect();
+    let current: Vec<_> = starters.iter().map(|s| labels(s.title, &s.spec.options.subtitle)).collect();
+    assert_eq!(stored, current);
+}
+
+#[test]
 fn the_verified_count_of_old_period_rows_is_removed() {
     let (_d, c) = upgraded(|old| {
         period(old, 7, Some(40), None, r#"{"bodySnippet":"Verified followers\n40"}"#);
@@ -141,6 +178,17 @@ fn the_verified_count_of_old_period_rows_is_removed() {
     });
     assert_eq!(load_period_overview(&c, "p", 7).unwrap().unwrap().followers_total, None);
     assert_eq!(load_period_overview(&c, "p", 30).unwrap().unwrap().followers_total, Some(900));
+}
+
+#[test]
+fn a_count_of_all_followers_stays_when_the_page_also_shows_the_verified_followers() {
+    let raw = |followers: &str| json!({ "labeledMetrics": { "followers": followers }, "bodySnippet": "Verified followers\n527\nFollowers\n2,157" }).to_string();
+    let (_d, c) = upgraded(|old| {
+        period(old, 7, Some(2157), None, &raw("2,157"));
+        period(old, 30, Some(527), None, &raw(""));
+    });
+    assert_eq!(load_period_overview(&c, "p", 7).unwrap().unwrap().followers_total, Some(2157));
+    assert_eq!(load_period_overview(&c, "p", 30).unwrap().unwrap().followers_total, None);
 }
 
 fn fresh() -> (TempDir, Connection) {
@@ -171,6 +219,41 @@ fn a_short_history_gives_the_change_since_the_first_reading() {
         let o = load_period_overview(&c, "p", days).unwrap().unwrap();
         assert_eq!((o.follower_delta, o.followers_since.as_deref()), (Some(-12), Some("2026-03-29T09:00:00Z")));
     }
+}
+
+#[test]
+fn the_total_of_x_goes_before_a_history_that_is_shorter_than_the_window() {
+    let (_d, c) = fresh();
+    account(&c, "2026-03-22T09:00:00Z", 1150);
+    account(&c, "2026-03-31T04:00:00Z", 2154);
+    account(&c, "2026-03-31T09:00:00Z", 2157);
+    period(&c, 30, None, Some(127), "{}");
+    let month = load_period_overview(&c, "p", 30).unwrap().unwrap();
+    assert_eq!((month.followers_total, month.follower_delta, month.followers_since), (Some(2157), Some(127), None));
+
+    c.execute("UPDATE analytics_period_snapshots SET follower_delta = NULL, new_follows = 160, unfollows = 33", []).unwrap();
+    assert_eq!(load_period_overview(&c, "p", 30).unwrap().unwrap().follower_delta, Some(127));
+
+    account(&c, "2026-03-01T20:00:00Z", 2000);
+    let month = load_period_overview(&c, "p", 30).unwrap().unwrap();
+    assert_eq!((month.follower_delta, month.followers_since.as_deref()), (Some(157), Some("2026-03-01T20:00:00Z")));
+}
+
+#[test]
+fn a_reading_from_before_the_window_is_never_the_start_of_the_change() {
+    let (_d, c) = fresh();
+    account(&c, "2026-02-01T09:00:00Z", 700);
+    account(&c, "2026-03-18T09:00:00Z", 2000);
+    account(&c, "2026-03-31T09:00:00Z", 2157);
+    let change = |days: u32| {
+        let o = load_period_overview(&c, "p", days).unwrap().unwrap();
+        (o.follower_delta, o.followers_since)
+    };
+    assert_eq!(change(7), (None, None));
+    assert_eq!(change(30), (Some(157), Some("2026-03-18T09:00:00Z".into())));
+
+    account(&c, "2026-03-29T09:00:00Z", 2140);
+    assert_eq!(change(7), (Some(17), Some("2026-03-29T09:00:00Z".into())));
 }
 
 #[test]

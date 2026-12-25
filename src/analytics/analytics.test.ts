@@ -225,11 +225,12 @@ describe("Phase 4 analytics frontend", () => {
     expect(kpiTitles).toEqual(["Follower Change", "Replies Published", "Posts Published", "Avg Impressions / Reply"]);
   });
 
-  it("says since when followers are counted if the history is shorter than the window", async () => {
+  it("says since when followers are counted if the history does not agree with the window", async () => {
     const month = (await analyticsApi.getDashboard(30)).period_overview;
     if (!month) throw new Error("the preview has no period overview");
     expect(followerChangeNote(month)).toBeNull();
     expect(followerChangeNote({ ...month, followers_since: "2026-11-20T12:00:00Z" })).toBe("follower change since Nov 20");
+    expect(followerChangeNote({ ...month, followers_since: "2026-10-20T12:00:00Z" })).toBe("follower change since Oct 20");
     expect(followerChangeNote({ ...month, follower_delta: null })).toBeNull();
   });
 

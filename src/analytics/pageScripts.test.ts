@@ -41,7 +41,7 @@ describe("scripts that read X pages", () => {
     expect(followers('<a href="/me/verified_followers">Verified Followers</a><a href="/me/followers">Followers</a>')).toBeNull();
   });
 
-  const read = (html: string) => runOnPage(postMetrics, "POST_ANALYTICS_DOM_JS", html, `/me/status/${OWN_POST}/analytics`);
+  const read = (html: string, path = `/me/status/${OWN_POST}/analytics`) => runOnPage(postMetrics, "POST_ANALYTICS_DOM_JS", html, path);
 
   it("read the counters of the reply, not of the post above it", () => {
     const page = read(article("author", "5000", "12000", "900000") + article("me", OWN_POST, "7", "310"));
@@ -51,5 +51,10 @@ describe("scripts that read X pages", () => {
   it("give no counters when only the post above the reply is on the page", () => {
     const page = read(article("author", "5000", "12000", "900000"));
     expect(page).toMatchObject({ likes: null, impressions: null, tweetText: null, gone: false });
+  });
+
+  it("give no counters when X opens a page that is not a post", () => {
+    const page = read(`${article("author", "5000", "12000", "900000")}<p>Impressions 900000</p>`, "/home");
+    expect(page).toMatchObject({ found: false, likes: null, impressions: null, tweetText: null, bodySnippet: "" });
   });
 });

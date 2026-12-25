@@ -1,54 +1,72 @@
 use super::analyzers::{edit_report, load_edit_samples, EditReport, MIN_PHRASE_COUNT, MIN_SCORED};
-use super::outcomes::{self, OutcomeItem, MATURE_AGE_HOURS};
+use super::outcomes::{OutcomeItem, MATURE_AGE_HOURS};
 use super::store;
-use crate::analytics::health;
+use crate::analytics::schedule::{compute_schedule, now_unix_secs, TrackedPostSchedule};
+use crate::analytics::{health, pacing};
 use crate::error::AppResult;
 use rusqlite::Connection;
+use std::collections::HashMap;
 
-struct ReadState {
-    needs_sign_in: bool,
+#[derive(Default)]
+struct WaitingReplies {
+    young: usize,
     without_link: usize,
-    now_unix: i64,
+    too_old: usize,
+    without_views: usize,
+    will_be_read: usize,
 }
 
-impl ReadState {
-    fn load(conn: &Connection, profile_id: &str) -> AppResult<Self> {
-        let without_link: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM reply_drafts WHERE profile_id = ?1 AND status = 'published'
-             AND COALESCE(published_post_id, '') = '' AND COALESCE(published_url, '') = ''",
-            [profile_id],
-            |r| r.get(0),
-        )?;
-        Ok(Self {
-            needs_sign_in: health::load_status(conn).blocked.is_some(),
-            without_link: without_link.max(0) as usize,
-            now_unix: crate::analytics::schedule::now_unix_secs(),
-        })
+impl WaitingReplies {
+    fn load(conn: &Connection, profile_id: &str, items: &[OutcomeItem]) -> AppResult<Self> {
+        let schedule = compute_schedule(conn, profile_id, now_unix_secs())?.items;
+        let posts: HashMap<&str, &TrackedPostSchedule> = schedule.iter().map(|p| (p.draft_id.as_str(), p)).collect();
+        let mut replies = Self::default();
+        for item in items.iter().filter(|i| !i.mature) {
+            let Some(post) = posts.get(item.draft_id.as_str()) else {
+                replies.without_link += 1;
+                continue;
+            };
+            if post.age_hours > pacing::MAX_TRACKED_AGE_HOURS {
+                replies.too_old += 1;
+            } else if pacing::load_state(conn, profile_id, &post.platform_post_id)?.is_some_and(|s| s.retired) {
+                replies.without_views += 1;
+            } else {
+                replies.will_be_read += 1;
+                replies.young += usize::from(post.age_hours < MATURE_AGE_HOURS);
+            }
+        }
+        Ok(replies)
     }
 }
 
-fn missing_results(items: &[OutcomeItem], reads: &ReadState) -> Option<String> {
+fn missing_results(conn: &Connection, profile_id: &str, items: &[OutcomeItem]) -> AppResult<Option<String>> {
     if items.is_empty() {
-        return Some("There are no published replies yet. Learning starts when your first replies are on X.".into());
+        return Ok(Some("There are no published replies yet. Learning starts when your first replies are on X.".into()));
     }
-    let ready = items.iter().filter(|i| i.mature).count();
+    let ready = ready_results(items);
     if ready >= MIN_SCORED {
-        return None;
+        return Ok(None);
     }
-    let is_young = |i: &&OutcomeItem| {
-        let age = i.published_at.as_deref().and_then(outcomes::parse_ts).map(|at| (reads.now_unix - at) as f64 / 3600.0);
-        age.is_some_and(|hours| hours < MATURE_AGE_HOURS)
-    };
-    let young = items.iter().filter(is_young).count();
+    let replies = WaitingReplies::load(conn, profile_id, items)?;
     let mut text = format!("{ready} of {} replies have a view count from 24 hours or more after the reply. Learning needs {MIN_SCORED}.", items.len());
-    if young > 0 {
-        text.push_str(&format!(" {young} are less than 24 hours old."));
-    }
-    if reads.without_link > 0 {
-        text.push_str(&format!(" {} have no link to X, so the app cannot read them.", reads.without_link));
-    }
-    text.push_str(if reads.needs_sign_in { " X asks you to sign in before the app can read more." } else { " The app reads the others by itself." });
-    Some(text)
+    let last_day = pacing::MAX_TRACKED_AGE_HOURS / 24.0;
+    let reasons = [
+        (replies.young, format!(" {} are less than 24 hours old.", replies.young)),
+        (replies.without_link, format!(" {} have no link to X, so the app cannot read them.", replies.without_link)),
+        (replies.too_old, format!(" {} are more than {last_day} days old, so the app does not open them again.", replies.too_old)),
+        (replies.without_views, format!(" X shows no view count for {}.", replies.without_views)),
+    ];
+    text.extend(reasons.into_iter().filter(|(count, _)| *count > 0).map(|(_, reason)| reason));
+    text.push_str(&match replies.will_be_read {
+        _ if health::load_status(conn).blocked.is_some() => " X asks you to sign in before the app can read more.".into(),
+        0 => " New replies give the missing results.".into(),
+        count => format!(" The app reads {count} by itself."),
+    });
+    Ok(Some(text))
+}
+
+fn ready_results(items: &[OutcomeItem]) -> usize {
+    items.iter().filter(|i| i.mature).count()
 }
 
 fn missing_edits(edits: &EditReport) -> Option<String> {
@@ -57,8 +75,17 @@ fn missing_edits(edits: &EditReport) -> Option<String> {
 }
 
 pub fn missing_data(conn: &Connection, profile_id: &str, items: &[OutcomeItem], edits: &EditReport) -> AppResult<Vec<String>> {
-    let reads = ReadState::load(conn, profile_id)?;
-    Ok(missing_results(items, &reads).into_iter().chain(missing_edits(edits)).collect())
+    Ok(missing_results(conn, profile_id, items)?.into_iter().chain(missing_edits(edits)).collect())
+}
+
+pub fn examined_data(items: &[OutcomeItem], edits: &EditReport) -> Option<String> {
+    let (ready, edited) = (ready_results(items), edits.edited_drafts);
+    match (ready >= MIN_SCORED, edited >= MIN_PHRASE_COUNT) {
+        (true, true) => Some(format!("No new pattern in the results of {ready} replies and {edited} changed drafts.")),
+        (true, false) => Some(format!("No new pattern in the results of {ready} replies.")),
+        (false, true) => Some(format!("No new pattern in your {edited} changed drafts.")),
+        (false, false) => None,
+    }
 }
 
 pub fn why_nothing_new(conn: &Connection, profile_id: &str, items: &[OutcomeItem]) -> AppResult<String> {
@@ -68,18 +95,15 @@ pub fn why_nothing_new(conn: &Connection, profile_id: &str, items: &[OutcomeItem
     }
     let edits = edit_report(&load_edit_samples(conn, profile_id, None)?);
     let missing = missing_data(conn, profile_id, items, &edits)?;
-    if missing.is_empty() {
-        let ready = items.iter().filter(|i| i.mature).count();
-        return Ok(format!("No new pattern in the results of {ready} replies and {} changed drafts.", edits.edited_drafts));
-    }
-    Ok(missing.join(" "))
+    Ok(examined_data(items, &edits).into_iter().chain(missing).collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::learning::patch::tests::db;
-    use crate::learning::reflection::{compute_signals, run, Mode};
+    use crate::learning::patch::PatchOp;
+    use crate::learning::reflection::{compute_signals, run, run_if_due, Mode, AUTO_INTERVAL_HOURS};
     use crate::learning::store::list;
     use crate::util::format_unix;
     use rusqlite::params;
@@ -167,7 +191,7 @@ mod tests {
         unedited_replies(&c, &pid, 180, |i| (i < 2).then_some(100), 26.0);
         let note = run(&c, &pid, Mode::Light, vec![], None).unwrap().note;
         assert!(note.starts_with("2 of 180 replies have a view count from 24 hours or more after the reply. Learning needs 10."), "{note}");
-        assert!(note.contains("The app reads the others by itself."), "{note}");
+        assert!(note.contains("The app reads 178 by itself."), "{note}");
         assert!(note.contains("You changed 0 of 180 drafts."), "{note}");
 
         health::set_blocked(&c, "logged_out").unwrap();
@@ -184,7 +208,7 @@ mod tests {
             publish(&c, &pid, i, &reply);
         }
         let missing = compute_signals(&c, &pid).unwrap().missing;
-        assert!(missing[0].contains("0 of 12 replies") && missing[0].contains("12 are less than 24 hours old."), "{missing:?}");
+        assert!(missing[0].contains("0 of 12 replies") && missing[0].contains("12 are less than 24 hours old. The app reads 12 by itself."), "{missing:?}");
     }
 
     #[test]
@@ -197,7 +221,7 @@ mod tests {
             [&pid],
         )
         .unwrap();
-        let (items, _) = outcomes::load(&c, &pid).unwrap();
+        let (items, _) = crate::learning::outcomes::load(&c, &pid).unwrap();
         assert!(items.iter().all(|i| i.mature && i.impressions == Some(100)));
     }
 
@@ -213,5 +237,87 @@ mod tests {
         c.execute("UPDATE analytics_snapshots SET impressions = 900 WHERE id = 'r4'", []).unwrap();
         assert_eq!(run(&c, &pid, Mode::Light, vec![], None).unwrap().insights_created, 1);
         assert!(run(&c, &pid, Mode::Light, vec![], None).unwrap().note.contains("Nothing new. 1 suggestion waits for your decision."));
+    }
+
+    #[test]
+    fn replies_that_the_app_does_not_open_again_are_named_as_the_reason() {
+        let (_d, c, pid) = db();
+        for i in 0..180 {
+            let reply = Reply { views: None, read_after_hours: 26.0, minutes_after_post: 10, hours_ago: 15 * 24 + i, text: format!("Reply {i}") };
+            publish(&c, &pid, i as usize, &reply);
+        }
+        let note = run(&c, &pid, Mode::Light, vec![], None).unwrap().note;
+        assert!(note.contains("180 are more than 14 days old, so the app does not open them again. New replies give the missing results."), "{note}");
+        assert!(!note.contains("by itself"), "{note}");
+
+        let recent = |id: &str| c.execute("UPDATE reply_drafts SET published_at = ?1 WHERE id = ?2", params![format_unix(crate::analytics::schedule::now_unix_secs() - 9 * 24 * 3600), id]).unwrap();
+        for id in ["r1", "r2", "r3"] {
+            recent(id);
+        }
+        crate::analytics::pacing::retire(&c, &pid, "xr1", 0).unwrap();
+        let missing = compute_signals(&c, &pid).unwrap().missing;
+        assert!(missing[0].contains("177 are more than 14 days old") && missing[0].contains("X shows no view count for 1."), "{missing:?}");
+        assert!(missing[0].contains("The app reads 2 by itself."), "{missing:?}");
+    }
+
+    #[test]
+    fn complete_results_are_named_although_no_draft_was_changed() {
+        let (_d, c, pid) = db();
+        unedited_replies(&c, &pid, 180, |_| Some(100), 26.0);
+        let note = run(&c, &pid, Mode::Light, vec![], None).unwrap().note;
+        assert_eq!(note, "No new pattern in the results of 180 replies. You changed 0 of 180 drafts. Learning needs 3 changed drafts to learn from your edits.");
+        let signals = compute_signals(&c, &pid).unwrap();
+        assert_eq!(signals.examined.as_deref(), Some("No new pattern in the results of 180 replies."));
+        assert_eq!(signals.missing.len(), 1);
+    }
+
+    fn proposed_changes(c: &Connection, pid: &str) -> Vec<(String, String)> {
+        let now = crate::analytics::schedule::now_unix_secs();
+        run_if_due(c, pid, now + (AUTO_INTERVAL_HOURS + 1) * 3600).unwrap().unwrap();
+        let change = |i: store::Insight| match &i.patch.ops[0] {
+            PatchOp::AddCriterion { text } | PatchOp::AddBanned { pattern: text } => Some((i.id, text.clone())),
+            _ => None,
+        };
+        let mut changes: Vec<_> = list(c, pid, &["proposed"]).unwrap().into_iter().filter_map(change).collect();
+        changes.sort_by(|a, b| a.1.cmp(&b.1));
+        changes
+    }
+
+    fn texts(changes: &[(String, String)]) -> Vec<&str> {
+        changes.iter().map(|(_, text)| text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_rejected_suggestion_does_not_come_back_in_other_words() {
+        let (_d, c, pid) = db();
+        unedited_replies(&c, &pid, 12, |i| Some([300, 100, 30][i % 3]), 26.0);
+        c.execute("UPDATE observed_posts SET posted_at = NULL", []).unwrap();
+        let topic = |id: &str, text: &str| c.execute("UPDATE observed_posts SET text = ?1 WHERE id = ?2", [text, id]).unwrap();
+        let wrote = |id: &str, text: &str| c.execute("UPDATE reply_drafts SET initial_text = ?1, edited_text = ?1 WHERE id = ?2", [text, id]).unwrap();
+        for id in ["r0", "r3", "r6"] {
+            topic(id, "compilers and databases");
+        }
+        topic("r9", "compilers");
+        for id in ["r2", "r5", "r8"] {
+            wrote(id, "totally agree friend");
+        }
+        let first = proposed_changes(&c, &pid);
+        assert_eq!(texts(&first), ["Favor posts about compilers, databases", "totally agree friend"]);
+        for (id, _) in &first {
+            store::reject(&c, &pid, id).unwrap();
+        }
+
+        for (i, id) in ["r12", "r13"].iter().enumerate() {
+            publish(&c, &pid, 12 + i, &Reply { views: Some(300), read_after_hours: 26.0, minutes_after_post: 240, hours_ago: 40, text: "Another reply with its own words".into() });
+            topic(id, "databases");
+        }
+        c.execute("UPDATE observed_posts SET posted_at = NULL", []).unwrap();
+        wrote("r11", "totally agree here");
+        assert_eq!(proposed_changes(&c, &pid), []);
+
+        for id in ["r0", "r3", "r6"] {
+            topic(id, "compilers and databases and kernels");
+        }
+        assert_eq!(texts(&proposed_changes(&c, &pid)), ["Favor posts about kernels"]);
     }
 }
