@@ -2,15 +2,18 @@
 
 use super::blueprint::FormatBlueprint;
 use super::detect::{PostMetrics, ViralThresholds};
+use super::find::{self, FindSummary};
 use super::pipeline::{self, BatchSummary, Detection, PostInput, PostSource, Processed};
 use super::repo::{self, Candidate, FormatRecord, FormatSort, WatchEntry};
 use super::scan;
 use crate::error::{AppError, AppResult};
+use crate::growth::{library, now_unix, worker};
+use crate::phase3::Phase3;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 
-const MAX_PENDING_PER_RUN: usize = 10;
+const MAX_PENDING_PER_RUN: usize = find::MAX_PENDING_PER_RUN;
 
 #[tauri::command]
 pub fn formats_list(state: State<'_, AppState>, sort: Option<FormatSort>, include_archived: Option<bool>) -> AppResult<Vec<FormatRecord>> {
@@ -184,8 +187,114 @@ pub async fn formats_watch_scan(state: State<'_, AppState>, id: String) -> AppRe
 
     let db = state.db.lock().unwrap();
     if let Some(f) = scan_res.followers {
-        let _ = db.execute("UPDATE creator_watchlist SET followers = ?2 WHERE id = ?1", rusqlite::params![entry.id, f as i64]);
+        db.execute("UPDATE creator_watchlist SET followers = ?2 WHERE id = ?1", rusqlite::params![entry.id, f as i64])?;
     }
+    let mut summary = ScanSummary { handle: entry.handle.clone(), posts_read: scan_res.posts.len(), flagged: 0, new_candidates: 0 };
+    for p in scan_res.posts {
+        let input = PostInput {
+            platform_post_id: p.id,
+            author_handle: p.handle,
+            author_followers: followers,
+            text: p.text,
+            metrics: p.metrics,
+            posted_at: p.posted_at,
+            author_name: p.author_name,
+            avatar_url: p.avatar_url,
+            media: p.media,
+        };
+        if let Ok(d) = pipeline::consider_post(&db, &state.profile_id, &input, PostSource::Watchlist, &thresholds, false) {
+            if d.verdict.flagged {
+                summary.flagged += 1;
+            }
+            if d.candidate.is_some() {
+                summary.new_candidates += 1;
+            }
+        }
+    }
+    repo::touch_watch_scanned(&db, &state.profile_id, &entry.id)?;
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn formats_find_viral(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<FindSummary> {
+    {
+        let db = state.db.lock().unwrap();
+        crate::onboarding::require_acknowledged(&db)?;
+    }
+    let _job = state.jobs.register("Finding viral formats");
+    let mut summary = FindSummary::default();
+
+    {
+        let db = state.db.lock().unwrap();
+        summary.harvested = find::harvest_captured(&db, &state.profile_id)?;
+        summary.new_candidates += summary.harvested;
+    }
+
+    let yield_live = worker::should_yield(&p3);
+    if !yield_live {
+        let queries = {
+            let db = state.db.lock().unwrap();
+            find::niche_queries(&db, &state.profile_id)?
+        };
+        let vision = p3.completion();
+        for query in queries {
+            let allowed = {
+                let db = state.db.lock().unwrap();
+                library::attended_search_allowed(&db, &state.profile_id, now_unix())?
+            };
+            if allowed.is_err() {
+                break;
+            }
+            {
+                let db = state.db.lock().unwrap();
+                library::record_search(&db, &state.profile_id, now_unix(), true, &query)?;
+            }
+            let Ok(kind) = library::parse_query(&query) else { continue };
+            match crate::growth::library_read::search_posts(&app, &state, &p3.kill, Some(&*vision), &kind).await {
+                Ok(posts) => {
+                    summary.searched.push(query);
+                    summary.posts_read += posts.len();
+                    let db = state.db.lock().unwrap();
+                    let thresholds = repo::get_thresholds(&db)?;
+                    summary.new_candidates += find::consider_scanned(&db, &state.profile_id, &posts, PostSource::Manual, &thresholds)?;
+                }
+                Err(e) => log::warn!("find viral could not search {query}: {e}"),
+            }
+        }
+
+        let watch = {
+            let db = state.db.lock().unwrap();
+            repo::list_watch(&db, &state.profile_id)?
+        };
+        for entry in watch {
+            match scan_watch(&state, &entry).await {
+                Ok(scan) => {
+                    summary.posts_read += scan.posts_read;
+                    summary.new_candidates += scan.new_candidates;
+                }
+                Err(e) => log::warn!("find viral could not scan @{}: {e}", entry.handle),
+            }
+        }
+    }
+
+    let batch = find::prepare_templates(&state.db, &state.profile_id, state.llm.as_ref()).await?;
+    let pending = {
+        let db = state.db.lock().unwrap();
+        find::pending_count(&db, &state.profile_id)?
+    };
+    find::apply_batch(&mut summary, batch, pending);
+    Ok(summary)
+}
+
+async fn scan_watch(state: &AppState, entry: &WatchEntry) -> AppResult<ScanSummary> {
+    crate::commands::ensure_publish_browser_ready(state).await?;
+    let scan_res = scan::scan_profile_with_followers(&state.publish_browser, &entry.handle).await?;
+    let followers = scan_res.followers.or(entry.followers);
+    let db = state.db.lock().unwrap();
+    if let Some(f) = scan_res.followers {
+        db.execute("UPDATE creator_watchlist SET followers = ?2 WHERE id = ?1", rusqlite::params![entry.id, f as i64])?;
+    }
+    let thresholds = repo::get_thresholds(&db)?;
     let mut summary = ScanSummary { handle: entry.handle.clone(), posts_read: scan_res.posts.len(), flagged: 0, new_candidates: 0 };
     for p in scan_res.posts {
         let input = PostInput {
