@@ -32,6 +32,7 @@ impl LocalX {
         let path = dir.join("chrome-to-local-x");
         let script = format!(
             "#!/bin/sh\nexec '{CHROME}' --headless=new --use-mock-keychain --ignore-certificate-errors --disable-background-networking --disable-updater-scheduler \
+             --disable-features=MacAppCodeSignClone \
              '--host-resolver-rules=MAP x.com 127.0.0.1:{port}, MAP *.x.com 127.0.0.1:{port}, MAP *.twimg.com 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' \"$@\"\n"
         );
         std::fs::write(&path, script).expect("the start script of Chrome");

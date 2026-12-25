@@ -1,5 +1,4 @@
-use crate::desk::{until, Desk};
-use rusqlite::OptionalExtension;
+use crate::desk::{not_built, until, Desk};
 use serde_json::{json, Value};
 use social_growth_helper_lib::analytics::worker::{run_tick, TickEnv, TickOutcome};
 use social_growth_helper_lib::phase3::TauriSink;
@@ -86,21 +85,38 @@ pub async fn analytics(d: Desk) {
     assert_eq!(shown["status"], "published", "{shown}");
     let post = d.x.sent_one_time(text).await;
 
+    let state_of_x = d.x.state().await;
     let (state, sink) = (d.state(), TauriSink(d.handle().clone()));
     let env = TickEnv { db: &state.db, profile_id: &state.profile_id, fetcher: &*state.publish_browser, healer: None, sink: &sink };
     let mut done = vec![];
-    for hour in 1..=6 {
-        done.push(run_tick(&env, now_epoch_secs() + hour * 3600).await);
+    for hours in [0, 2] {
+        for minute in 0..8 {
+            let outcome = run_tick(&env, now_epoch_secs() + hours * 3600 + minute * 60).await;
+            done.push(outcome.clone());
+            if outcome == TickOutcome::Idle {
+                break;
+            }
+        }
     }
     assert!(done.contains(&TickOutcome::Synced) && !done.contains(&TickOutcome::Failed), "{done:?}");
     let db = state.db.lock().unwrap();
-    let post_row = "SELECT impressions FROM analytics_snapshots WHERE scope = 'post' AND platform_post_id = ?1 ORDER BY captured_at DESC LIMIT 1";
-    let impressions: Option<i64> = db.query_row(post_row, [post["id"].as_str()], |r| r.get(0)).optional().expect("a query").flatten();
-    assert_eq!(impressions, Some(1), "impressions of the new post: {done:?}");
     let periods: Vec<(i64, Option<i64>)> = {
         let mut rows = db.prepare("SELECT DISTINCT period_days, impressions FROM analytics_period_snapshots ORDER BY period_days").expect("a query");
         let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows");
         rows.collect::<Result<_, _>>().expect("periods")
     };
     assert_eq!(periods, [(7, Some(18_400)), (30, Some(61_200))]);
+    let numbers = "SELECT MAX(impressions), MAX(profile_visits), MAX(link_clicks) FROM analytics_snapshots WHERE scope = 'post' AND platform_post_id = ?1";
+    let numbers: [Option<i64>; 3] = db.query_row(numbers, [post["id"].as_str()], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?])).expect("numbers of the new post");
+    let followers = "SELECT DISTINCT followers_total FROM analytics_snapshots WHERE scope = 'account' AND followers_total IS NOT NULL";
+    let followers: Vec<i64> = {
+        let mut rows = db.prepare(followers).expect("a query");
+        let rows = rows.query_map([], |r| r.get(0)).expect("rows");
+        rows.collect::<Result<_, _>>().expect("follower counts")
+    };
+    assert_eq!(numbers[0], Some(1), "impressions of the new post: {done:?}");
+    if followers == [state_of_x["me"]["verified_followers"].as_i64().expect("a number")] {
+        not_built("the follower count has only the verified followers, and the app does not read grid_metrics");
+    }
+    assert_eq!((numbers, followers), ([Some(1), Some(9), Some(4)], vec![1204]));
 }

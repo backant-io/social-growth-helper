@@ -40,7 +40,7 @@ The tests call the real Tauri commands by name, with a temporary data folder and
 
 - `e2e/x.mjs` and `e2e/page.js`: login, home, search, post, composer, reply, quote, thread, mentions, messages, profile, post analytics and account analytics, in English and German. The copy never ignores a second click on Post: two clicks make two posts, so a test can see them.
 - Faults that a test can switch on: `invalid_response`, `bad_worker`, `slow_ms`, `selectors`, `confirm` (`toast` or `none`) and `refuse`.
-- `src-tauri/tests/e2e/parts.rs`: the list of the parts. A part in `NOT_BUILT_YET` waits for a command that does not exist. When the command exists, the run is red until you delete the name from that list.
+- `src-tauri/tests/e2e/parts.rs`: the list of the parts. A part in `NOT_BUILT_YET` waits for work that is not on this branch. When that work arrives, the run is red until you delete the name from that list.
 
 The copy uses the selectors of `src-tauri/src/selectors.rs`. It proves what the app does with these pages. It does not prove that X still has the same pages.
 

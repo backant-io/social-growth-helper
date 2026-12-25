@@ -1,8 +1,7 @@
-use crate::desk::{not_built, seen, until, Desk};
+use crate::desk::{not_built, place, seen, until, Desk};
 use crate::send::{draft, finished, link, own_post};
 use serde_json::{json, Value};
 use social_growth_helper_lib::publish::commands::reconfirm_now;
-use social_growth_helper_lib::selectors::submit_rect_js;
 
 pub async fn bad_answers_of_x(d: Desk) {
     d.log_in().await;
@@ -24,8 +23,9 @@ pub async fn bad_service_worker(d: Desk) {
         assert_eq!(shown["status"], "published", "{shown}");
         d.x.sent_one_time(text).await;
     }
-    let bad = d.x.state().await["bad_answers"].as_u64().unwrap_or(0);
-    assert!((1..=4).contains(&bad), "the worker gave {bad} bad answers for 2 posts");
+    let state = d.x.state().await;
+    assert_eq!(state["bad_workers"], 1, "the browser profile has the broken worker");
+    assert!(state["bad_answers"].as_u64().is_some_and(|n| n <= 4), "the worker gave {} bad answers for 2 posts", state["bad_answers"]);
 }
 
 pub async fn slow_page(d: Desk) {
@@ -101,11 +101,7 @@ pub async fn two_clicks_are_two_posts(d: Desk) {
     let text = "The test clicks two times.";
     until("the focus in the compose box", 10, || async { page.eval_json("document.activeElement.isContentEditable").await.ok().filter(|v| *v == true) }).await;
     page.insert_text(text).await.expect("the text");
-    let button = until("the Post button", 10, || async {
-        let at = page.eval_json(&submit_rect_js()).await.ok()?;
-        Some((at["x"].as_f64()?, at["y"].as_f64()?))
-    })
-    .await;
+    let button = until("the Post button", 10, || async { place(&*page, "tweetButton").await }).await;
     page.click_point(button.0, button.1).await.expect("the first click");
     page.click_point(button.0, button.1).await.expect("the second click");
     until("two posts on the copy", 10, || async { (d.x.posts_and_clicks(text).await.0.len() == 2).then_some(()) }).await;

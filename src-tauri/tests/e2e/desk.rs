@@ -2,6 +2,7 @@ use crate::local_x::LocalX;
 use crate::model::Model;
 use crate::parts::Part;
 use serde_json::{json, Value};
+use social_growth_helper_lib::browser::BrowserDriver;
 use social_growth_helper_lib::phase3::Phase3;
 use social_growth_helper_lib::secrets::{MemoryBackend, Platform, SecretsService};
 use social_growth_helper_lib::state::{AppPaths, AppState};
@@ -17,7 +18,6 @@ use tauri::{Manager, WebviewWindow, WebviewWindowBuilder, Wry};
 
 pub const NOT_BUILT: i32 = 3;
 const LIMIT: Duration = Duration::from_secs(150);
-const LOGIN_BUTTON: &str = "(() => { const b = document.querySelector('[data-testid=\"LoginForm_Login_Button\"]'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + 5, y: r.top + 5 }; })()";
 
 pub fn data_dir(home: &Path) -> PathBuf {
     home.join("data")
@@ -68,6 +68,12 @@ pub async fn seen<T, F: Future<Output = Option<T>>>(seconds: u64, mut look: impl
 
 pub async fn until<T, F: Future<Output = Option<T>>>(what: &str, seconds: u64, look: impl FnMut() -> F) -> T {
     seen(seconds, look).await.unwrap_or_else(|| panic!("not seen in {seconds} s: {what}"))
+}
+
+pub async fn place(page: &dyn BrowserDriver, testid: &str) -> Option<(f64, f64)> {
+    let js = format!("(() => {{ const e = document.querySelector('[data-testid=\"{testid}\"]:not([aria-disabled=true])'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()");
+    let at = page.eval_json(&js).await.ok()?;
+    Some((at[0].as_f64()?, at[1].as_f64()?))
 }
 
 pub fn not_built(why: &str) -> ! {
@@ -125,11 +131,7 @@ impl Desk {
         let refused = self.try_call("browser_launch_x", json!({})).await.expect_err("no login exists");
         assert!(refused.contains("Log in to X"), "{refused}");
         let state = self.state();
-        let button = until("the login button", 20, || async {
-            let at = state.browser.lock().await.eval_json(LOGIN_BUTTON).await.ok()?;
-            Some((at["x"].as_f64()?, at["y"].as_f64()?))
-        })
-        .await;
+        let button = until("the login button", 20, || async { place(&*state.browser.lock().await, "LoginForm_Login_Button").await }).await;
         state.browser.lock().await.click_point(button.0, button.1).await.expect("the click on Log in");
         until("the home page after the login", 20, || async { state.browser.lock().await.current_url().await.ok().filter(|url| url.ends_with("/home")) }).await;
         self.call("browser_close", json!({})).await;

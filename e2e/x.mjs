@@ -13,7 +13,7 @@ const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 const clientScript = readFileSync(new URL("./page.js", import.meta.url));
 const badWorker = `
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (e) => e.waitUntil(Promise.all([self.clients.claim(), fetch("/__test/bad-worker", { method: "POST", body: "{}" })])));
 self.addEventListener("fetch", (e) => {
   if (e.request.mode !== "navigate") return;
   e.waitUntil(fetch("/__test/bad-answer", { method: "POST", body: "{}" }));
@@ -26,6 +26,7 @@ const world = {
   lang: "en",
   clicks: [],
   bad_answers: 0,
+  bad_workers: 0,
   uploads: [],
   following: new Set(["maker_ana"]),
   opened: {},
@@ -65,7 +66,9 @@ function conversation(person) {
 
 const personById = (id) => [...world.people.values()].find((p) => p.id === id);
 
-function look(url) {
+async function look({ url: address }) {
+  await pause(LATENCY_MS + world.faults.slow_ms);
+  const url = new URL(address, "https://x.com");
   const path = url.pathname.replace(/\/$/, "");
   const cursor = url.searchParams.get("cursor");
   const top = visible().filter((p) => !p.reply_to && p.handle !== ME.handle);
@@ -113,6 +116,12 @@ async function create({ text, reply_to, quote, media }) {
   return { id: post.id, handle: ME.handle, confirm: world.faults.confirm };
 }
 
+async function message({ to, text }) {
+  await pause(SENDING_MS);
+  world.dms.push({ with: to, from: ME.handle, text, at: Date.now(), by_test: true });
+  return {};
+}
+
 const COUNT_OF = { like: "likes", repost: "reposts", bookmark: "bookmarks" };
 
 function act({ id, what, on }) {
@@ -142,13 +151,15 @@ function change(patch) {
   return report();
 }
 
-const report = () => ({ me: ME, lang: world.lang, faults: world.faults, clicks: world.clicks, bad_answers: world.bad_answers, sent: world.posts.filter((p) => p.by_test), dms: world.dms.filter((m) => m.by_test), uploads: world.uploads, following: [...world.following], opened: world.opened, eyes: world.eyes, posts: world.posts.map(card) });
+const report = () => ({ me: ME, lang: world.lang, faults: world.faults, clicks: world.clicks, bad_answers: world.bad_answers, bad_workers: world.bad_workers, sent: world.posts.filter((p) => p.by_test), dms: world.dms.filter((m) => m.by_test), uploads: world.uploads, following: [...world.following], opened: world.opened, eyes: world.eyes, posts: world.posts.map(card) });
 
 const ACTIONS = {
+  "/i/api/view": look,
   "/i/api/create": create,
   "/i/api/act": act,
-  "/i/api/dm": ({ to, text }) => (world.dms.push({ with: to, from: ME.handle, text, at: Date.now(), by_test: true }), {}),
+  "/i/api/dm": message,
   "/__test/bad-answer": () => ((world.bad_answers += 1), {}),
+  "/__test/bad-worker": () => ((world.bad_workers += 1), {}),
   "/__test/click": (click) => (world.clicks.push(click), {}),
   "/__test/eyes": (eyes) => ((world.eyes[eyes.path] = eyes), {}),
   "/__test/set": change,
@@ -175,10 +186,6 @@ async function answer(req, res) {
   if (url.pathname === "/sw.js") return send(200, "text/javascript", badWorker);
   if (url.pathname === "/favicon.ico") return send(200, "image/png", PIXEL);
   if (url.pathname === "/__test/state") return json(report());
-  if (url.pathname === "/i/api/view") {
-    await pause(LATENCY_MS + world.faults.slow_ms);
-    return json(look(new URL(url.searchParams.get("url"), "https://x.com")));
-  }
   if (url.pathname.endsWith("/TweetActivityQuery")) return json(activity(url.searchParams.get("id")));
   if (url.pathname === "/i/media/upload") {
     const bytes = await body(req);

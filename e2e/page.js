@@ -42,7 +42,7 @@ async function call(path, value) {
 
 const tell = (path, value) => navigator.sendBeacon(path, JSON.stringify(value));
 
-const load = (url) => call(`/i/api/view?url=${encodeURIComponent(url)}`);
+const load = (url) => call("/i/api/view", { url: String(url) });
 const statusUrl = (p) => `/${p.handle}/status/${p.id}`;
 const age = (at) => {
   const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
@@ -262,7 +262,7 @@ const VIEWS = {
   async activity(view) {
     const { data } = await call(`/i/api/graphql/local/TweetActivityQuery?id=${view.post.id}`);
     const value = (type) => data.tweet_result_by_rest_id.result.grid_metrics.find((m) => m.metric_type === type).metric_value;
-    const cards = [[W.impressions, "Impressions"], [W.engagements, "Engagements"], [W.visits, "ProfileVisits"], [W.clicks, "LinkClicks"]].map(([name, type]) => h("div", {}, h("div", {}, name), h("div", {}, NUMBER.format(value(type)))));
+    const cards = [[W.impressions, "Impressions"], [W.engagements, "Engagements"], [W.visits, "ProfileVisits"], [W.clicks, "LinkClicks"]].map(([name, type]) => h("div", {}, h("div", {}, NUMBER.format(value(type))), h("div", {}, name)));
     return [h("header", {}, W.analytics), h("div", { class: "cards" }, cards)];
   },
   account(view) {
