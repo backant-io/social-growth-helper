@@ -33,7 +33,7 @@ describe("Auto DM queue UI", () => {
     const d = await autoDmApi().suggest({ recipient_handle: "dana", trigger_kind: "prior_ask", trigger_note: "DM first" });
     expect(d.user_approved_at).toBeNull();
     const sent = await autoDmApi().send(d.id, d.edited_text);
-    expect(sent.status).toBe("confirmed");
+    expect(sent.status).toBe("sent");
     expect(sent.user_approved_at).toBeTruthy();
   });
 });

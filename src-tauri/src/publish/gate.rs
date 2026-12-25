@@ -218,7 +218,7 @@ pub fn approve_dm(conn: &Connection, profile_id: &str, draft_id: &str, expected_
     if !settings.enabled {
         return Err(AppError::Validation("Auto DM is off. Turn it on in Settings.".into()));
     }
-    auto_dm::require_under_cap(conn, profile_id)?;
+    auto_dm::require_under_cap(conn, profile_id, draft_id)?;
     let claimed = auto_dm::claim(conn, profile_id, draft_id, expected_text)?;
     Ok(Approval {
         ref_id: new_id(),

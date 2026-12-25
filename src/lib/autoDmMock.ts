@@ -35,7 +35,7 @@ export function createMockAutoDm(): AutoDmApi {
       return {
         settings: { ...settings },
         consent_line: AUTO_DM_CONSENT_LINE,
-        confirmed_today: drafts.filter((d) => d.user_approved_at && ["sending", "confirmed", "sent"].includes(d.status)).length,
+        confirmed_today: drafts.filter((d) => d.user_approved_at && ["sending", "sent"].includes(d.status)).length,
         drafts: drafts.filter((d) => editable(d.status)).map((d) => ({ ...d })),
       };
     },
@@ -83,13 +83,14 @@ export function createMockAutoDm(): AutoDmApi {
       if (d.edited_text !== expectedText) {
         throw new Error("The text changed after the confirmation opened. Review it and confirm again.");
       }
-      const used = drafts.filter((x) => x.user_approved_at && ["sending", "confirmed", "sent"].includes(x.status)).length;
+      const used = drafts.filter((x) => x.user_approved_at && ["sending", "sent"].includes(x.status)).length;
       if (used >= settings.daily_cap) {
         throw new Error(`Daily DM cap reached (${used}/${settings.daily_cap}). Nothing else sends today.`);
       }
       if (!editable(d.status)) throw new Error(`a ${d.status} DM cannot be sent`);
-      d.status = "confirmed";
+      d.status = "sent";
       d.user_approved_at = new Date().toISOString();
+      d.sent_at = d.user_approved_at;
       d.error_message = null;
       return { ...d };
     },

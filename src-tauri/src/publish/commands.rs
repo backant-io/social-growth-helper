@@ -67,6 +67,9 @@ impl JobRunner for AppRunner {
             relaunch: if surface == super::ready::PublishSurface::Publish { Some(&relauncher) } else { None },
             ..env
         };
+        if a.dm().is_some() {
+            return crate::auto_dm::send::execute(&env, a).await;
+        }
         if a.top_level().is_some() {
             return compose::execute_top_level(&env, a, compose::ComposeTiming::default()).await;
         }

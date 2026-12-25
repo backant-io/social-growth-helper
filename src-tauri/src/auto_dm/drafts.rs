@@ -8,6 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 const MAX_CHARS: usize = 1000;
+const NOT_CONFIRMED: &str = "X did not show this message yet. Select Send again: the app looks in the chat first and never sends it two times.";
+const STOPPED: &str = "The app stopped before it sent this message.";
 const DEFAULT_TEMPLATE: &str = "Thanks for writing — happy to continue here.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -137,6 +139,12 @@ pub fn edit(conn: &Connection, profile_id: &str, id: &str, text: &str) -> AppRes
     if text.is_empty() {
         return Err(AppError::Validation("write something before saving".into()));
     }
+    if text == d.edited_text {
+        return Ok(d);
+    }
+    if was_clicked(conn, id)? {
+        return Err(AppError::Validation("This text is possibly on X already. Select Send first: the app looks in the chat.".into()));
+    }
     if text.chars().count() > MAX_CHARS {
         return Err(AppError::Validation(format!("keep the DM under {MAX_CHARS} characters")));
     }
@@ -161,22 +169,26 @@ pub fn discard(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
 
 /// Confirmed sends today (UTC day), for the daily cap.
 pub fn confirmed_today(conn: &Connection, profile_id: &str) -> AppResult<u32> {
+    confirmed_today_without(conn, profile_id, "")
+}
+
+fn confirmed_today_without(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<u32> {
     let now = now_epoch_secs();
     let day_start = now - now.rem_euclid(86_400);
     let start = crate::util::format_unix(day_start);
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM auto_dm_drafts \
-         WHERE profile_id = ?1 AND user_approved_at IS NOT NULL AND user_approved_at >= ?2 \
-           AND status IN ('sending', 'confirmed', 'sent')",
-        params![profile_id, start],
+         WHERE profile_id = ?1 AND id <> ?3 AND user_approved_at >= ?2 \
+           AND (status IN ('sending', 'sent') OR (status = 'failed' AND clicked_at IS NOT NULL))",
+        params![profile_id, start, draft_id],
         |r| r.get(0),
     )?;
     Ok(n as u32)
 }
 
-pub fn require_under_cap(conn: &Connection, profile_id: &str) -> AppResult<()> {
+pub fn require_under_cap(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
     let s = get_settings(conn);
-    let used = confirmed_today(conn, profile_id)?;
+    let used = confirmed_today_without(conn, profile_id, draft_id)?;
     if used >= s.daily_cap {
         return Err(AppError::Validation(format!(
             "Daily DM cap reached ({used}/{}). Nothing else sends today.",
@@ -239,29 +251,51 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
     })
 }
 
-/// PR1: after ownership gate, hold as confirmed. Live Messages delivery is a follow-up.
-pub fn mark_confirmed(conn: &Connection, profile_id: &str, id: &str) -> AppResult<AutoDmDraft> {
+pub fn was_clicked(conn: &Connection, id: &str) -> AppResult<bool> {
+    Ok(conn.query_row("SELECT clicked_at IS NOT NULL FROM auto_dm_drafts WHERE id = ?1", [id], |r| r.get(0))?)
+}
+
+pub(super) fn record_click(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    let written = conn.execute("UPDATE auto_dm_drafts SET clicked_at = ?1 WHERE id = ?2 AND status = 'sending'", params![now_rfc3339(), id]);
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    if written? == 0 {
+        return Err(AppError::Validation("This message is not ready to send.".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn forget_click(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("UPDATE auto_dm_drafts SET clicked_at = NULL WHERE id = ?1 AND status = 'sending'", [id])?;
+    Ok(())
+}
+
+pub(super) fn mark_sent(conn: &Connection, profile_id: &str, id: &str) -> AppResult<AutoDmDraft> {
     conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'confirmed', error_message = NULL WHERE id = ?1 AND profile_id = ?2 AND status = 'sending'",
+        "UPDATE auto_dm_drafts SET status = 'sent', sent_at = clicked_at, error_message = NULL WHERE id = ?1 AND profile_id = ?2 AND status = 'sending'",
         params![id, profile_id],
     )?;
     must_get(conn, profile_id, id)
 }
 
-pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str) -> AppResult<AutoDmDraft> {
+pub fn close(conn: &Connection, profile_id: &str, id: &str, problem: &str) -> AppResult<AutoDmDraft> {
     conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'failed', error_message = ?1, user_approved_at = NULL \
-         WHERE id = ?2 AND profile_id = ?3 AND status = 'sending'",
-        params![message, id, profile_id],
+        "UPDATE auto_dm_drafts SET status = 'failed', \
+             error_message = CASE WHEN clicked_at IS NULL THEN ?1 ELSE ?2 END, \
+             user_approved_at = CASE WHEN clicked_at IS NULL THEN NULL ELSE user_approved_at END \
+         WHERE id = ?3 AND profile_id = ?4 AND status = 'sending'",
+        params![problem, NOT_CONFIRMED, id, profile_id],
     )?;
     must_get(conn, profile_id, id)
 }
 
-pub fn recover_interrupted(conn: &Connection) -> AppResult<usize> {
-    Ok(conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'failed', error_message = NULL, user_approved_at = NULL WHERE status = 'sending'",
-        [],
-    )?)
+pub fn recover_interrupted(conn: &Connection) -> AppResult<()> {
+    let mut st = conn.prepare("SELECT id, profile_id FROM auto_dm_drafts WHERE status = 'sending'")?;
+    let open: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (id, profile_id) in open {
+        close(conn, &profile_id, &id, STOPPED)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -350,7 +384,8 @@ mod tests {
         acknowledge(&conn);
         let a = suggest(&conn, &pid, &input("one")).unwrap();
         gate::approve_dm(&conn, &pid, &a.id, &a.edited_text, false).unwrap();
-        mark_confirmed(&conn, &pid, &a.id).unwrap();
+        record_click(&conn, &a.id).unwrap();
+        assert_eq!(mark_sent(&conn, &pid, &a.id).unwrap().status, "sent");
         let b = suggest(&conn, &pid, &input("two")).unwrap();
         let err = gate::approve_dm(&conn, &pid, &b.id, &b.edited_text, false).unwrap_err().to_string();
         assert!(err.contains("Daily DM cap"), "{err}");
@@ -375,7 +410,7 @@ mod tests {
 
         let listed = list_queue(&conn, &pid).unwrap();
         assert_eq!(listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), [id.as_str()], "the owner sees the message again");
-        assert_eq!(listed[0].status, "failed", "nothing was sent");
+        assert_eq!((listed[0].status.as_str(), listed[0].error_message.as_deref()), ("failed", Some(STOPPED)), "nothing was sent");
         assert_eq!(confirmed_today(&conn, &pid).unwrap(), 0, "a message that was not sent does not use the daily limit");
         discard(&conn, &pid, &id).unwrap();
     }
