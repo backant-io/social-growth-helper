@@ -1,5 +1,6 @@
 //! Tauri commands for the format library, candidates and the creator watchlist.
 
+use super::backlog;
 use super::blueprint::FormatBlueprint;
 use super::detect::{PostMetrics, ViralThresholds};
 use super::find::{self, FindSummary};
@@ -45,7 +46,13 @@ pub fn formats_set_status(state: State<'_, AppState>, id: String, status: String
 #[tauri::command]
 pub fn formats_candidates(state: State<'_, AppState>, status: Option<String>) -> AppResult<Vec<Candidate>> {
     let db = state.db.lock().unwrap();
-    repo::list_candidates(&db, &state.profile_id, status.as_deref().unwrap_or("pending"), 100)
+    match status.as_deref().unwrap_or("pending") {
+        "pending" => {
+            backlog::tidy(&db, &state.profile_id, now_unix())?;
+            backlog::waiting(&db, &state.profile_id)
+        }
+        other => repo::list_candidates(&db, &state.profile_id, other, 100),
+    }
 }
 
 #[tauri::command]
@@ -280,7 +287,7 @@ pub async fn formats_find_viral(app: AppHandle, state: State<'_, AppState>, p3: 
     let batch = find::prepare_templates(&state.db, &state.profile_id, state.llm.as_ref()).await?;
     let pending = {
         let db = state.db.lock().unwrap();
-        find::pending_count(&db, &state.profile_id)?
+        backlog::count(&db, &state.profile_id)?
     };
     find::apply_batch(&mut summary, batch, pending);
     Ok(summary)

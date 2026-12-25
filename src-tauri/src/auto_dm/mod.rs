@@ -1,11 +1,10 @@
-//! Auto DM: drafted review queue only (roadmap P3 PR1).
-//!
 //! Suggests short DM drafts into a review list. Edit and discard stay local.
 //! Nothing talks to X until the user confirms Send, which must pass
 //! [`crate::publish::gate::approve_dm`]. Off by default; daily cap; consent copy.
 
 pub mod commands;
 pub mod drafts;
+pub mod send;
 
 use crate::error::{AppError, AppResult};
 use crate::storage::repo::{get_setting, set_setting};

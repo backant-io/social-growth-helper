@@ -152,10 +152,6 @@ pub async fn prepare_templates(db: &Mutex<Connection>, profile_id: &str, llm: &d
     pipeline::process_pending(db, profile_id, llm, MAX_PENDING_PER_RUN).await
 }
 
-pub fn pending_count(conn: &Connection, profile_id: &str) -> AppResult<usize> {
-    Ok(repo::list_candidates(conn, profile_id, "pending", 100)?.len())
-}
-
 pub fn finish_message(summary: &FindSummary) -> String {
     if let Some(reason) = &summary.stopped_reason {
         if summary.pending > 0 {

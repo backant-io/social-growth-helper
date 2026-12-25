@@ -254,7 +254,7 @@ export interface GrowthApi {
   librarySave(item: LibrarySaveInput): Promise<LibraryItem>;
   libraryUnsave(id: string): Promise<void>;
   librarySearch(query: string, exclude?: string[]): Promise<LibrarySearchResult>;
-  libraryPicked(): Promise<PickedResult>;
+  libraryPicked(refresh?: boolean): Promise<PickedResult>;
   /** Force-store a format candidate for Rewrite → Compose. Never posts. */
   libraryCandidate(item: LibraryCandidateInput): Promise<string>;
   whatWorked(): Promise<WhatWorked>;

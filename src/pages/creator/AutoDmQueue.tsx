@@ -186,9 +186,9 @@ export function AutoDmQueue({ locked, onGoToSettings }: { locked: boolean; onGoT
                   void run(confirming.id, async () => {
                     const target = confirming;
                     setConfirming(null);
-                    await api.send(target.id, target.edited_text);
+                    const result = await api.send(target.id, target.edited_text);
                     await load();
-                    setStatus("Confirmed.");
+                    if (result.status === "sent") setStatus(`Sent to @${result.recipient_handle}.`);
                   })
                 }
               >
