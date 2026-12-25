@@ -19,23 +19,18 @@ pub struct FollowUp {
     pub text: String,
 }
 
-fn beats_the_usual(post: &OwnPost, others: &[&OwnPost], at_least: f64, value: impl Fn(&OwnPost) -> Option<f64>) -> Option<bool> {
-    let reached = value(post)?;
+fn beats_the_usual(post: &OwnPost, others: &[&OwnPost], at_least: f64, value: impl Fn(&OwnPost) -> Option<f64>) -> bool {
     let mut usual: Vec<f64> = others.iter().filter_map(|p| value(p)).collect();
     if usual.len() < MIN_BASELINE_ITEMS {
-        return None;
+        return false;
     }
-    let usual = median(&mut usual)?;
-    Some(reached >= at_least && reached >= MUCH_BETTER * usual)
+    value(post).zip(median(&mut usual)).is_some_and(|(reached, usual)| reached >= at_least && reached >= MUCH_BETTER * usual)
 }
 
 fn does_much_better(post: &OwnPost, posts: &[OwnPost]) -> bool {
-    if post.score.is_some_and(|score| score >= MUCH_BETTER) {
-        return true;
-    }
     let others: Vec<&OwnPost> = posts.iter().filter(|p| p.mature && p.platform_post_id != post.platform_post_id).collect();
-    let views = beats_the_usual(post, &others, MIN_VIEWS, |p| p.impressions.filter(|v| *v > 0).map(|v| v as f64));
-    views.or_else(|| beats_the_usual(post, &others, MIN_DEPTH, |p| Some(what_worked::depth_weighted(p)))).unwrap_or(false)
+    beats_the_usual(post, &others, MIN_VIEWS, |p| p.impressions.filter(|v| *v > 0).map(|v| v as f64))
+        || beats_the_usual(post, &others, MIN_DEPTH, |p| Some(what_worked::depth_weighted(p)))
 }
 
 fn last_link(conn: &Connection, profile_id: &str) -> AppResult<Option<String>> {
@@ -176,7 +171,6 @@ mod tests {
         for (id, likes, hours) in [("1", 10, 200), ("2", 11, 150), ("3", 9, 100), ("4", 60, 30)] {
             own(&conn, &profile, id, Some(1_000), likes, hours);
         }
-        assert!(what_worked::view(&conn, &profile).unwrap().worked[0].score.unwrap() >= MUCH_BETTER);
         assert!(offer(&conn, &profile, "4", NOW).unwrap().is_some());
     }
 
@@ -187,5 +181,16 @@ mod tests {
             own(&conn, &profile, id, Some(views), 0, hours);
         }
         assert_eq!(offer(&conn, &profile, "4", NOW).unwrap(), None);
+    }
+
+    #[test]
+    fn one_like_on_a_post_that_nobody_saw_is_not_a_success() {
+        let (conn, profile) = account();
+        for (id, views, likes, hours) in [("1", 1_000, 10, 200), ("2", 1_100, 11, 150), ("3", 900, 9, 100), ("4", 30, 1, 30), ("5", 250, 9, 30)] {
+            own(&conn, &profile, id, Some(views), likes, hours);
+        }
+        for id in ["4", "5"] {
+            assert_eq!(offer(&conn, &profile, id, NOW).unwrap(), None, "post {id} did worse than usual");
+        }
     }
 }
