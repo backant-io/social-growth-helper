@@ -12,6 +12,8 @@ use crate::storage::repo::{get_setting, set_setting};
 use crate::util::{format_unix, now_rfc3339};
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::future::Future;
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const FEED_SOURCE: &str = "mentions";
@@ -144,13 +146,18 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
     Ok(waiting)
 }
 
-pub fn start_check(conn: &Connection, now: i64) -> AppResult<bool> {
-    let last = get_setting(conn, CHECKED_KEY)?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if (0..CHECK_GAP_SECS).contains(&(now - last)) {
-        return Ok(false);
+pub async fn check(db: &Mutex<Connection>, profile_id: &str, now: i64, read: impl Future<Output = AppResult<FeedRead>>) -> AppResult<usize> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let last = get_setting(&db.lock().unwrap(), CHECKED_KEY)?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    if (now - last).abs() < CHECK_GAP_SECS {
+        return Ok(0);
     }
-    set_setting(conn, CHECKED_KEY, &now.to_string())?;
-    Ok(true)
+    let feed = read.await?;
+    let conn = db.lock().unwrap();
+    let new = store(&conn, profile_id, feed.me.as_deref(), &feed.posts, now)?;
+    set_setting(&conn, CHECKED_KEY, &now.to_string())?;
+    Ok(new)
 }
 
 pub async fn read_mentions(browser: &BrowserService, kill: &KillSwitch, relaunch: Option<&dyn BrowserRelauncher>, wait: Duration) -> AppResult<FeedRead> {

@@ -5,6 +5,7 @@ use crate::drafts::repo as drepo;
 use crate::drafts::repo::testutil::{db, post};
 use crate::growth::first_hour;
 use serde_json::json;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -71,18 +72,55 @@ fn replies_under_own_posts_are_in_the_inbox_and_a_mention_of_the_same_post_is_no
     assert_eq!(list(&conn, &profile, NOW).unwrap()[0].status, InboxStatus::Dismissed);
 }
 
-#[test]
-fn a_page_that_opens_again_and_again_reads_x_one_time_a_minute() {
-    let (conn, _) = db();
-    let reads = (0..180).filter(|s| start_check(&conn, NOW + s).unwrap()).count();
-    assert_eq!(reads, 3);
+fn feed(posts: Vec<ScrapedPost>) -> AppResult<FeedRead> {
+    Ok(FeedRead { state: "ok".into(), me: Some("me".into()), posts, empty: false })
+}
+
+#[tokio::test]
+async fn a_page_that_opens_again_and_again_reads_x_one_time_a_minute() {
+    let (conn, profile) = db();
+    let db = Mutex::new(conn);
+    let reads = AtomicU32::new(0);
+    for second in 0..180 {
+        let read = async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            feed(vec![])
+        };
+        assert_eq!(check(&db, &profile, NOW + second, read).await.unwrap(), 0);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_check_that_failed_does_not_look_like_an_empty_inbox() {
+    let (conn, profile) = db();
+    let db = Mutex::new(conn);
+    let logged_out = || async { Err(AppError::Validation(BrowserState::LoggedOut.message().into())) };
+    for second in 0..3 {
+        let why = check(&db, &profile, NOW + second, logged_out()).await.unwrap_err().to_string();
+        assert_eq!(why, BrowserState::LoggedOut.message(), "each check that did not read X says so");
+    }
+    let after_login = async { feed(vec![mention("101", "sara", "@me hello", Some("me"), 5)]) };
+    assert_eq!(check(&db, &profile, NOW + 10, after_login).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_second_check_waits_for_the_first_one_and_does_not_hide_its_failure() {
+    let (conn, profile) = db();
+    let db = Mutex::new(conn);
+    let slow_failure = async {
+        tokio::task::yield_now().await;
+        Err(AppError::Other("X did not show your mentions.".into()))
+    };
+    let (first, second) = tokio::join!(check(&db, &profile, NOW, slow_failure), check(&db, &profile, NOW, async { feed(vec![mention("101", "sara", "@me hello", Some("me"), 5)]) }));
+    assert_eq!((first.is_err(), second.unwrap()), (true, 1));
 }
 
 async fn browser(page: impl Fn(u32) -> serde_json::Value + Send + Sync + 'static) -> (BrowserService, MockDriver) {
-    let looks = std::sync::atomic::AtomicU32::new(0);
+    let looks = AtomicU32::new(0);
     let mut m = MockDriver::new().with_eval_fn(move |js| {
         assert!(js.contains("posts.push"), "the Inbox only reads");
-        let mut read = page(looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let mut read = page(looks.fetch_add(1, Ordering::SeqCst));
         if read.get("url").is_none() {
             read["url"] = json!(MENTIONS_URL);
         }
