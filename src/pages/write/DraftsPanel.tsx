@@ -5,6 +5,7 @@ import { creatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
 import { ago } from "../../lib/growth";
 import type { OgcDraft, SavedComposeDraft } from "../../lib/types";
+import { discardLoose } from "./compose";
 
 interface Props {
   items: SavedComposeDraft[] | null;
@@ -22,7 +23,8 @@ export function DraftsPanel({ items, onChanged, onEdit, onWrite }: Props) {
     void work().catch((e) => setError(errorText(e)));
   };
   const remove = async (entry: SavedComposeDraft[]) => {
-    for (const { draft_id } of entry) await creatorApi().discard(draft_id);
+    for (const { id } of entry) await creatorApi().draftSaveDelete(id);
+    await discardLoose(creatorApi(), entry.map(({ draft }) => draft));
     await onChanged();
   };
 

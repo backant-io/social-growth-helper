@@ -532,6 +532,7 @@ export interface PostQueueItem {
   /** 0-based index inside the thread. */
   thread_index: number | null;
   draft: OgcDraft;
+  earlier_parts: OgcDraft[];
 }
 
 /** A Creator draft pinned to resume later. Never auto-posts. */

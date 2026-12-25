@@ -11,10 +11,11 @@ export interface PublishOutcome {
 }
 
 function send(api: Publisher, drafts: OgcDraft[]): Promise<OgcDraft[]> {
-  if (drafts.length === 1) return api.publish(drafts[0].id, drafts[0].edited_text).then((draft) => [draft]);
+  if (drafts.length === 1) return api.publish(drafts[0].id, drafts[0].edited_text, drafts[0].media_paths).then((draft) => [draft]);
   return api.publishThread(
     drafts.map((draft) => draft.id),
     drafts.map((draft) => draft.edited_text),
+    drafts.map((draft) => draft.media_paths),
   );
 }
 

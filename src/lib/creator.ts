@@ -1,4 +1,4 @@
-import type { DraftStatus, FormatBlueprint, FormatCandidate, PostQueueItem, SavedComposeDraft } from "./types";
+import type { DraftStatus, FormatBlueprint, FormatCandidate, OgcDraft, PostQueueItem, SavedComposeDraft } from "./types";
 
 const URL_RE = /https?:\/\/\S+/g;
 const LINK_WEIGHT = 23;
@@ -183,6 +183,10 @@ export function clockTime(date: Date): string {
 export interface QueueEntry {
   id: string;
   items: PostQueueItem[];
+}
+
+export function entryDrafts({ items }: QueueEntry): OgcDraft[] {
+  return [...items[0].earlier_parts, ...items.map(({ draft }) => draft)];
 }
 
 export interface QueueDay {

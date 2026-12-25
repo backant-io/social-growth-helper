@@ -13,12 +13,13 @@ function SourceQuote({ source }: { source: Source }) {
 }
 
 export function VersionsList({ go }: { go: Go }) {
-  const { versions, parts } = useCompose();
+  const { versions, parts, job } = useCompose();
   const store = compose();
   if (versions.kind === "none") return null;
   const { start } = versions;
   const failure = versions.kind === "failed" ? parseLlmError(versions.reason) : null;
   const usedId = parts[0].draft?.id;
+  const drafts = versions.kind === "ready" ? versions.drafts : [];
 
   return (
     <section aria-label={start.label} className="space-y-3">
@@ -51,23 +52,23 @@ export function VersionsList({ go }: { go: Go }) {
           )}
         </p>
       )}
-      {versions.kind === "ready" && (
+      {versions.mine.length + drafts.length > 0 && (
         <ul className={list}>
-          {versions.mine.length > 0 && (
-            <li className="flex items-start justify-between gap-4 py-3.5">
+          {versions.mine.map((text) => (
+            <li key={text[0].key} className="flex items-start justify-between gap-4 py-3.5">
               <div className="min-w-0">
                 <p className={`text-xs ${muted}`}>Your text</p>
-                <p className="line-clamp-3 text-[15px] leading-[1.45] whitespace-pre-wrap">{versions.mine.map((part) => part.text).join("\n\n")}</p>
+                <p className="line-clamp-3 text-[15px] leading-[1.45] whitespace-pre-wrap">{text.map((part) => part.text).join("\n\n")}</p>
               </div>
-              <button type="button" className={btn} onClick={store.pickOwnText}>
-                Use
+              <button type="button" className={btn} disabled={job !== null || text[0].key === parts[0].key} onClick={() => store.pickOwnText(text)}>
+                {text[0].key === parts[0].key ? "In use" : "Use"}
               </button>
             </li>
-          )}
-          {versions.drafts.map((draft, index) => (
+          ))}
+          {drafts.map((draft, index) => (
             <li key={draft.id} className="flex items-start justify-between gap-4 py-3.5">
               <p className="min-w-0 text-[15px] leading-[1.45] break-words whitespace-pre-wrap">{draft.edited_text}</p>
-              <button type="button" className={btn} aria-label={`Use version ${index + 1}`} disabled={usedId === draft.id} onClick={() => store.pick(draft)}>
+              <button type="button" className={btn} aria-label={`Use version ${index + 1}`} disabled={job !== null || usedId === draft.id} onClick={() => store.pick(draft)}>
                 {usedId === draft.id ? "In use" : "Use"}
               </button>
             </li>

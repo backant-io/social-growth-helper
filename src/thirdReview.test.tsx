@@ -48,7 +48,7 @@ it("an own post from the queue that did not post stays visible", async () => {
     if (cmd === "formats_list") return [{ id: "f1", name: "F", hook_formula: "h", skeleton: "s", status: "active", observation_count: 1, recent_sightings: 0, personal_win_rate: null, observed_win_rate: null }];
     if (cmd === "creator_drafts") return [{ ...d }];
     if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 };
-    if (cmd === "creator_queue_list") return [{ id: "q1", draft_id: "d1", scheduled_for: null, position: 1, created_at: "", thread_id: null, thread_index: null, draft: { ...d } }];
+    if (cmd === "creator_queue_list") return [{ id: "q1", draft_id: "d1", scheduled_for: null, position: 1, created_at: "", thread_id: null, thread_index: null, earlier_parts: [], draft: { ...d } }];
     if (cmd === "creator_publish") { d.status = "failed"; d.error_message = "The X window is not open."; return { ...d }; }
     if (cmd === "creator_best_time") throw new Error("none");
     return [];

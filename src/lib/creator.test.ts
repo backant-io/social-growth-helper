@@ -133,7 +133,7 @@ describe("statusLabel", () => {
 describe("post queue helpers", () => {
   const now = new Date(2026, 11, 20, 12, 0);
   const at = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
-  const queued = (id: string, scheduled_for: string | null, thread: [string, number] | null = null): PostQueueItem => ({ id, draft_id: `d-${id}`, scheduled_for, position: 1, created_at: "", thread_id: thread?.[0] ?? null, thread_index: thread?.[1] ?? null, draft: { edited_text: id } as OgcDraft });
+  const queued = (id: string, scheduled_for: string | null, thread: [string, number] | null = null): PostQueueItem => ({ id, draft_id: `d-${id}`, scheduled_for, position: 1, created_at: "", thread_id: thread?.[0] ?? null, thread_index: thread?.[1] ?? null, earlier_parts: [], draft: { edited_text: id } as OgcDraft });
 
   it("groups the queue by day and keeps a thread as one entry in its order", () => {
     const days = queueDays([queued("none", null), queued("late", at(20, 9)), queued("b", at(20, 18), ["t", 1]), queued("a", at(20, 18), ["t", 0]), queued("next", at(21, 10)), queued("far", at(25, 10))], now);

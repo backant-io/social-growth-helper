@@ -41,14 +41,14 @@ describe("publishing an own post", () => {
     expect(result).toEqual({ drafts: [posted], error: null });
   });
 
-  it("sends a thread one time, with the exact text of each part", async () => {
+  it("sends a thread one time, with the exact text and media of each part", async () => {
     const calls: unknown[] = [];
-    const parts = [draft, { ...draft, id: "d2", edited_text: "part two" }];
-    const publishThread = async (ids: string[], texts: string[]) => {
-      calls.push([ids, texts]);
+    const parts = [draft, { ...draft, id: "d2", edited_text: "part two", media_paths: ["/tmp/a.png"] }];
+    const publishThread = async (ids: string[], texts: string[], media: string[][]) => {
+      calls.push([ids, texts, media]);
       return parts;
     };
     await publishOwnPost({ publish: refuse, publishThread, drafts: async () => [] }, parts);
-    expect(calls).toEqual([[["d1", "d2"], ["hello", "part two"]]]);
+    expect(calls).toEqual([[["d1", "d2"], ["hello", "part two"], [[], ["/tmp/a.png"]]]]);
   });
 });

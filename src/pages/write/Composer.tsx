@@ -8,10 +8,15 @@ import { pickComposeMediaFiles } from "../../lib/pickComposeMedia";
 import type { Go } from "../../lib/place";
 import type { CreatorSettings, OgcDraft } from "../../lib/types";
 import { useLoaded } from "../../lib/useLoaded";
+import { isDialogOpen } from "../../phase3/logic";
 import { compose, isPosted, useCompose, type Done } from "./compose";
 import { ComposerPart } from "./ComposerPart";
 import { askForHooks, askForOutline, askForRewrite } from "./help";
 import { PostDialog } from "./PostDialog";
+
+function attach(key: number, paths: string[]) {
+  if (!isDialogOpen()) void compose().attach(key, paths);
+}
 
 function useMediaDrop() {
   useEffect(() => {
@@ -21,8 +26,7 @@ function useMediaDrop() {
         if (payload.type !== "drop") return;
         const ratio = window.devicePixelRatio || 1;
         const target = document.elementFromPoint(payload.position.x / ratio, payload.position.y / ratio)?.closest("[data-part]");
-        const key = Number(target?.getAttribute("data-part") ?? compose().get().parts[0].key);
-        void compose().attach(key, payload.paths);
+        if (target) attach(Number(target.getAttribute("data-part")), payload.paths);
       }),
     );
     return () => void listener.then((stop) => stop());
@@ -119,7 +123,7 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
               count={parts.length}
               maxChars={settings.max_chars}
               similarityLimit={settings.similarity_threshold}
-              isBusy={job === "posting"}
+              isBusy={job !== null}
               onFocus={() => setActiveKey(part.key)}
               onText={(text) => store.write(part.key, text)}
               onKeyDown={onKeyDown}
@@ -140,13 +144,13 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
         )}
         <div className="-mx-2 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
           <div className="flex flex-wrap items-center">
-            <button type="button" className={btnGhost} disabled={job !== null} title="Images, a GIF or a video. You can also drop files on the text." onClick={() => void pickComposeMediaFiles().then((paths) => store.attach(active.key, paths))}>
+            <button type="button" className={btnGhost} disabled={job !== null} title="Images, a GIF or a video. You can also drop files on the text." onClick={() => void pickComposeMediaFiles().then((paths) => attach(active.key, paths))}>
               Media
             </button>
             <button type="button" className={btnGhost} aria-expanded={isEmojiOpen} onClick={() => setEmojiOpen((open) => !open)}>
               Emoji
             </button>
-            <button type="button" className={btnGhost} disabled={job !== null} title="Make a thread" onClick={() => setActiveKey(store.addPart())}>
+            <button type="button" className={btnGhost} disabled={job !== null || isWaiting} title="Make a thread" onClick={() => setActiveKey(store.addPart())}>
               Add part
             </button>
           </div>

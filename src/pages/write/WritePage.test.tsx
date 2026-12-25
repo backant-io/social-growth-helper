@@ -214,13 +214,13 @@ describe("queue and drafts", () => {
     expect([...document.querySelectorAll("textarea")].map((area) => area.value)).toEqual(["one", "two"]);
   });
 
-  it("asks the user when the result of a queued post is not known, and does not offer Post", async () => {
+  it("asks about the same text that is not confirmed in an other place, and does not offer Post", async () => {
     const draft = await api.createBlank(null, "my own post");
     await api.queueAdd(draft.id, null);
     const [item] = await api.queueList();
-    vi.spyOn(api, "queueList").mockResolvedValue([{ ...item, draft: { ...item.draft, status: "unconfirmed", unknown_result: { draft_id: draft.id, what: "your own post", look_url: "https://x.com/me", text_known: false, can_deny: false } } }]);
+    vi.spyOn(api, "queueList").mockResolvedValue([{ ...item, draft: { ...item.draft, unknown_result: { draft_id: "d9", what: "your reply to @bob", look_url: "https://x.com/me", text_known: true, can_deny: true } } }]);
     await open("queue");
-    for (const part of ["The text can be different from the text on X.", "Look on X", "It is on X"]) expect(text()).toContain(part);
+    for (const part of ["The same text in your reply to @bob is not confirmed yet.", "Look on X", "It is on X"]) expect(text()).toContain(part);
     expect(text()).not.toContain("post again");
     expect(find("button", "Post").matches(":disabled")).toBe(true);
   });

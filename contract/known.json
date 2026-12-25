@@ -6,5 +6,6 @@
   "inbox_check": "A different branch adds this command to src-tauri. Delete this line after the merge.",
   "inbox_dismiss": "A different branch adds this command to src-tauri. Delete this line after the merge.",
   "growth_follow_up": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "creator_publish(args).expectedMedia": "A different branch adds this argument to src-tauri. Delete this line after the merge.",
   "creator_publish_thread": "A different branch adds this command to src-tauri. Delete this line after the merge."
 }
