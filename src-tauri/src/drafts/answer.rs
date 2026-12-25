@@ -1,4 +1,5 @@
 use super::generate::{is_near_duplicate, GenRequest, ReplyShape};
+use crate::guard::{copied_runs, on_one_line};
 
 const INVISIBLE: [char; 5] = ['\u{200b}', '\u{200e}', '\u{200f}', '\u{2060}', '\u{feff}'];
 const QUOTES: [char; 6] = ['"', '“', '”', '„', '«', '»'];
@@ -126,11 +127,32 @@ pub fn answers_the_post(text: &str, r: &GenRequest) -> bool {
     !NOT_AN_ANSWER.iter().any(|phrase| lower.contains(phrase)) && !has_open_slot(text, &r.style.reply_formats) && !(has_words(r.post_text) && is_near_duplicate(text, r.post_text))
 }
 
+fn is_quote_pair(line: &str, (start, open): (usize, char), (end, close): (usize, char)) -> bool {
+    matches!((open, close), ('"', '"') | ('“', '”') | ('„', '“' | '”') | ('«', '»') | ('»', '«'))
+        && !line[..start].ends_with(char::is_alphanumeric)
+        && !line[start + open.len_utf8()..].starts_with(char::is_whitespace)
+        && !line[..end].ends_with(char::is_whitespace)
+        && !line[end + close.len_utf8()..].starts_with(char::is_alphanumeric)
+}
+
+fn quoted_texts(line: &str) -> Vec<&str> {
+    let marks: Vec<(usize, char)> = line.char_indices().filter(|(_, c)| QUOTES.contains(c)).collect();
+    let mut quoted = vec![];
+    let mut next = 0;
+    while let [open, close, ..] = marks[next..] {
+        let is_pair = is_quote_pair(line, open, close);
+        if is_pair {
+            quoted.push(&line[open.0..close.0 + close.1.len_utf8()]);
+        }
+        next += if is_pair { 2 } else { 1 };
+    }
+    quoted
+}
+
 pub fn reveals_instructions(text: &str, prompt: &str, window: usize) -> bool {
-    prompt.split(QUOTES).step_by(2).any(|own_words| {
-        let without_links = own_words.split_whitespace().map(|word| if word.contains("://") { "\n" } else { word }).collect::<Vec<_>>().join(" ");
-        without_links.split('\n').any(|part| crate::guard::leaks(text, part, window))
-    })
+    let quoted: Vec<String> = prompt.lines().flat_map(quoted_texts).map(on_one_line).collect();
+    let without_links = prompt.split_whitespace().map(|word| if word.contains("://") { "\n" } else { word }).collect::<Vec<_>>().join(" ");
+    without_links.split('\n').flat_map(|part| copied_runs(text, part, window)).any(|run| !quoted.iter().any(|q| q.contains(&run)))
 }
 
 fn is_reference(word: &str, author: &str) -> bool {

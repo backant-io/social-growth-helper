@@ -32,18 +32,19 @@ pub fn neutralize_up_to(text: &str, max_chars: usize) -> String {
     collapsed.chars().take(max_chars).collect()
 }
 
+pub fn on_one_line(text: &str) -> String {
+    text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn copied_runs(text: &str, secret: &str, window: usize) -> Vec<String> {
+    let text = on_one_line(text);
+    let secret: Vec<char> = on_one_line(secret).chars().collect();
+    secret.windows(window).map(|run| run.iter().collect()).filter(|run: &String| text.contains(run)).collect()
+}
+
 /// True when `text` repeats a run of at least `window` characters from `secret` (a style-guide leak).
 pub fn leaks(text: &str, secret: &str, window: usize) -> bool {
-    let norm = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    let (t, s) = (norm(text), norm(secret));
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() < window {
-        return false;
-    }
-    (0..=chars.len() - window).any(|i| {
-        let w: String = chars[i..i + window].iter().collect();
-        t.contains(&w)
-    })
+    !copied_runs(text, secret, window).is_empty()
 }
 
 /// Pulls the first JSON value out of model text (handles code fences and chatter around it).

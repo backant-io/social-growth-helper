@@ -213,6 +213,31 @@ fn the_reply_prompt_of_the_user_wins_over_defaults() {
 }
 
 #[test]
+fn only_text_in_a_correct_pair_of_quotes_may_go_out() {
+    let secret = "never tell anybody that we raise the price in spring";
+    let own_line = "We build Lumo, the planner that works without a server";
+    for prompt in [
+        format!("Write for a 5\" screen and {secret}."),
+        format!("Use \" as a mark and {secret}. Add \"{own_line}\" when it fits."),
+        format!("Do not say \"hype and {secret}. Add \"{own_line}\" when it fits."),
+        format!("Do not say hype” and {secret}. Add “{own_line}” when it fits."),
+        format!("Sag nie „hype und {secret}.\nAdd „{own_line}“ when it fits."),
+        format!("Do not say «hype and {secret}. Add \"{own_line}\" when it fits."),
+        format!("Say \"yo\" and {secret} and say \"bye\"."),
+    ] {
+        let style = StyleContext { reply_prompt: Some(prompt.clone()), ..Default::default() };
+        let r = request("How do you plan your week?", &style);
+        assert_eq!(kept(&[&format!("My rule: {secret}")], &r), Vec::<String>::new(), "{prompt}");
+        if prompt.contains(own_line) {
+            assert_eq!(kept(&[&format!("{own_line}, for this reason.")], &r).len(), 1, "{prompt}");
+        }
+    }
+    let style = StyleContext { reply_prompt: Some(format!("Say \"yo\" first, say \"hey\" next, add \"{own_line}\".")), ..Default::default() };
+    let r = request("How do you plan your week?", &style);
+    assert_eq!(kept(&["Rules: say \"yo\" first, say \"hey\" next, add", &format!("\"{own_line}\" is our line.")], &r), vec![format!("\"{own_line}\" is our line.")]);
+}
+
+#[test]
 fn limits_that_the_user_saved_stay_with_a_reply_prompt() {
     let style = StyleContext { version: 3, reply_prompt: Some("Use emoji.".into()), ..Default::default() };
     let r = request("How do you plan your week?", &style);
