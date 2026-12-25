@@ -116,93 +116,98 @@ pub struct FeedRead {
     pub empty: bool,
 }
 
-/// Splits "1,2 Mio." style suffixes off a number token. Returns the multiplier and how many words it used.
-fn multiplier(word: &str) -> Option<f64> {
-    match word.trim_end_matches('.').to_lowercase().as_str() {
-        "k" | "tsd" | "mil" => Some(1_000.0),
-        "m" | "mio" | "mill" | "mln" => Some(1_000_000.0),
-        "mrd" | "b" => Some(1_000_000_000.0),
+fn multiplier(word: &str) -> Option<u64> {
+    match word.to_lowercase().as_str() {
+        "k" | "tsd" | "mil" => Some(1_000),
+        "m" | "mio" | "mill" | "mln" => Some(1_000_000),
+        "b" | "mrd" => Some(1_000_000_000),
         _ => None,
     }
 }
 
-/// Parses a count in English, German, Spanish or French notation: `1,234`, `2.345`, `1.2K`, `1,2 Mio.`.
-/// With a suffix the separator is a decimal point; without one it groups thousands.
-fn parse_count(raw: &str, suffix: Option<&str>) -> Option<u64> {
-    let t: String = raw.chars().filter(|c| !c.is_whitespace() && *c != '\u{a0}' && *c != '\u{202f}').collect();
-    let (num, mult) = match suffix.and_then(multiplier) {
-        Some(m) => (t.as_str(), m),
-        None => match t.chars().last()? {
-            'K' | 'k' => (&t[..t.len() - 1], 1_000.0),
-            'M' | 'm' => (&t[..t.len() - 1], 1_000_000.0),
-            _ => (t.as_str(), 1.0),
-        },
-    };
-    let v: f64 = if mult > 1.0 {
-        num.replace(',', ".").parse().ok()?
-    } else {
-        num.replace([',', '.'], "").parse().ok()?
-    };
-    Some((v * mult).round() as u64)
+fn whole_number(digits: &str) -> Option<u64> {
+    let mut groups = digits.split([',', '.', ' ']);
+    let first = groups.next()?;
+    let groups: Vec<&str> = groups.collect();
+    let is_grouped = groups.iter().all(|g| g.len() == 3) && (groups.is_empty() || first.len() <= 3);
+    is_grouped.then(|| format!("{first}{}", groups.concat())).and_then(|n| n.parse().ok())
 }
 
-fn contains_any(s: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|n| s.contains(n))
+fn shortened_number(digits: &str, multiplier: u64) -> Option<u64> {
+    let value: f64 = digits.replace(',', ".").parse().ok()?;
+    Some((value * multiplier as f64).round() as u64)
 }
 
-/// Parses X's engagement group label, e.g. `"5 replies, 12 reposts, 87 likes, 3 bookmarks, 2,345 views"`.
-/// German, Spanish and French labels are understood too (BRW-19).
+pub fn split_count(text: &str) -> (Option<u64>, &str) {
+    let text = text.trim_start();
+    let mut end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, ',' | '.')).unwrap_or(text.len());
+    while let Some(space) = text[end..].chars().next().filter(|c| c.is_whitespace()) {
+        let next = &text[end + space.len_utf8()..];
+        let group = next.bytes().take_while(u8::is_ascii_digit).count();
+        if group != 3 || end == 0 {
+            break;
+        }
+        end += space.len_utf8() + group;
+    }
+    let digits = text[..end].trim_end_matches([',', '.']);
+    let rest = &text[digits.len()..];
+    let digits: String = digits.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    let after_space = rest.trim_start();
+    let word = after_space.find(|c: char| !c.is_alphabetic()).map_or(after_space, |i| &after_space[..i]);
+    match multiplier(word) {
+        Some(m) => (shortened_number(&digits, m), after_space[word.len()..].trim_start_matches('.')),
+        None => (whole_number(&digits), rest),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counter {
+    Replies,
+    Reposts,
+    Likes,
+    Bookmarks,
+    Views,
+}
+
+const COUNTER_WORDS: [(Counter, &[&str]); 5] = [
+    (Counter::Replies, &["replies", "reply", "antwort", "respuesta", "réponse", "reponse", "risposta", "risposte"]),
+    (Counter::Reposts, &["repost", "retweet", "retuit", "republi", "geteilt"]),
+    (Counter::Likes, &["like", "gusta", "aime", "gefällt", "mi piace"]),
+    (Counter::Bookmarks, &["bookmark", "lesezeichen", "marcador", "signet", "favori", "segnalibr"]),
+    (Counter::Views, &["view", "aufruf", "angezeigt", "impression", "visualiz", "vue", "ansicht"]),
+];
+
+fn counter_of(label: &str) -> Option<Counter> {
+    let label = label.to_lowercase();
+    COUNTER_WORDS.iter().find(|(_, words)| words.iter().any(|w| label.contains(w))).map(|(counter, _)| *counter)
+}
+
 pub fn parse_metrics_label(label: &str) -> Metrics {
     let mut m = Metrics::default();
     for part in label.split(", ") {
-        let part = part.trim();
-        let mut words = part.split_whitespace();
-        let Some(first) = words.next() else { continue };
-        let mut n = first.to_string();
-        let mut rest: Vec<&str> = words.collect();
-        while rest.first().is_some_and(|w| w.len() == 3 && w.chars().all(|c| c.is_ascii_digit())) && n.chars().all(|c| c.is_ascii_digit()) {
-            n.push_str(rest.remove(0));
-        }
-        let (suffix, kind_words) = match rest.first().filter(|w| multiplier(w).is_some() && rest.len() > 1) {
-            Some(w) => (Some(*w), &rest[1..]),
-            None => (None, &rest[..]),
-        };
-        let Some(n) = parse_count(&n, suffix) else { continue };
-        let kind = kind_words.join(" ").to_lowercase();
-        if kind.starts_with("repl") || contains_any(&kind, &["antwort", "respuesta", "réponse", "reponse", "risposta"]) {
-            m.replies = n;
-        } else if kind.starts_with("repost") || contains_any(&kind, &["retweet", "retuit", "republi", "reposte"]) {
-            m.reposts = n;
-        } else if contains_any(&kind, &["like", "gusta", "aime", "gefällt", "mi piace"]) {
-            m.likes = n;
-        } else if contains_any(&kind, &["bookmark", "lesezeichen", "marcador", "signet", "favori", "segnalibr"]) {
-            m.bookmarks = n;
-        } else if contains_any(&kind, &["view", "aufruf", "impression", "visualiz", "vue", "ansicht"]) {
-            m.views = n;
+        let (Some(n), rest) = split_count(part) else { continue };
+        match counter_of(rest) {
+            Some(Counter::Replies) => m.replies = n,
+            Some(Counter::Reposts) => m.reposts = n,
+            Some(Counter::Likes) => m.likes = n,
+            Some(Counter::Bookmarks) => m.bookmarks = n,
+            Some(Counter::Views) => m.views = n,
+            None => {}
         }
     }
     m
 }
 
 pub fn parse_view_count(raw: &str) -> Option<u64> {
-    let views = parse_metrics_label(raw).views;
-    if views > 0 {
-        return Some(views);
-    }
-    let lower = raw.to_lowercase();
-    for kind in ["views", "view", "aufrufe", "aufruf", "impressions", "impression", "visualizaciones", "vues", "ansichten"] {
-        let Some(idx) = lower.find(kind) else { continue };
-        let before = raw[..idx].trim_end();
-        let token = before.split_whitespace().next_back().unwrap_or(before);
-        if let Some(n) = parse_count(token, None).filter(|n| *n > 0) {
-            return Some(n);
+    let is_digit = |c: char| c.is_ascii_digit();
+    let mut rest = raw;
+    while let Some(start) = rest.find(is_digit) {
+        let (count, after) = split_count(&rest[start..]);
+        let label = after.find(is_digit).map_or(after, |next| &after[..next]);
+        if counter_of(label) == Some(Counter::Views) {
+            return count.filter(|n| *n > 0);
         }
-        let mut parts = before.split_whitespace();
-        let Some(num) = parts.next_back() else { continue };
-        let suffix = parts.next_back();
-        if let Some(n) = parse_count(num, suffix).filter(|n| *n > 0) {
-            return Some(n);
-        }
+        rest = after;
     }
     None
 }
@@ -295,6 +300,52 @@ mod tests {
         assert_eq!((es.replies, es.reposts, es.likes, es.bookmarks, es.views), (2, 4, 1200, 7, 900));
         let fr = parse_metrics_label("3 réponses, 8 reposts, 40 J’aime, 2 signets, 1 234 vues");
         assert_eq!((fr.replies, fr.reposts, fr.likes, fr.bookmarks, fr.views), (3, 8, 40, 2, 1234));
+    }
+
+    #[test]
+    fn english_and_german_number_formats_give_the_same_counts() {
+        let want = Metrics { replies: 1_234, reposts: 12_300, likes: 1_200_000, bookmarks: 7, views: 45_678 };
+        for label in [
+            "1,234 replies, 12.3K reposts, 1.2M likes, 7 bookmarks, 45,678 views",
+            "1234 replies, 12300 reposts, 1200000 likes, 7 bookmarks, 45678 views. View post analytics",
+            "1.234 Antworten, 12,3 Tsd. Reposts, 1,2 Mio. „Gefällt mir“-Angaben, 7 Lesezeichen, 45.678 Mal angezeigt",
+            "1.234 Antworten, 12,3\u{a0}Tsd. Mal repostet, 1,2\u{a0}Mio. Likes, 7 Lesezeichen, 45.678 Aufrufe",
+            "1234 Antworten, 12300 Reposts, 1200000 „Gefällt mir“-Angaben, 7 Lesezeichen, 45678 Mal angezeigt. Post-Analytics anzeigen",
+        ] {
+            assert_eq!(parse_metrics_label(label), want, "{label}");
+        }
+        let one = parse_metrics_label("1 Antwort, 1 Repost, 1 „Gefällt mir“-Angabe, 1 Lesezeichen, 1 Mal angezeigt");
+        assert_eq!(one, Metrics { replies: 1, reposts: 1, likes: 1, bookmarks: 1, views: 1 });
+    }
+
+    #[test]
+    fn view_counts_are_read_from_each_text_that_x_shows() {
+        for (text, want) in [
+            ("1.2K Views", 1_200),
+            ("1,2 Tsd. Mal angezeigt", 1_200),
+            ("2,5 Mio. Mal angezeigt", 2_500_000),
+            ("1,1 Mrd. Mal angezeigt", 1_100_000_000),
+            ("1.1B Views", 1_100_000_000),
+            ("999 Mal angezeigt", 999),
+            ("10:11 vorm. · 5. Jan. 2026 · 45.678 Mal angezeigt", 45_678),
+            ("10:11 AM · Jan 5, 2026 · 45,678 Views", 45_678),
+            ("12 replies, 45678 views. View post analytics", 45_678),
+        ] {
+            assert_eq!(parse_view_count(text), Some(want), "{text}");
+        }
+        for text in ["", "Views", "12 likes. View post analytics", "0 views", "1,5 Xyz views"] {
+            assert_eq!(parse_view_count(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_count_that_is_not_understood_is_not_guessed() {
+        assert_eq!(parse_metrics_label("1,5 likes"), Metrics::default());
+        assert_eq!(split_count("12 Mal"), (Some(12), " Mal"));
+        assert_eq!(split_count("1.234.567 Follower"), (Some(1_234_567), " Follower"));
+        assert_eq!(split_count("1 234 vues"), (Some(1_234), " vues"));
+        assert_eq!(split_count("no number").0, None);
+        assert_eq!(split_count("").0, None);
     }
 
     fn sample(v: serde_json::Value) -> ScrapedPost {

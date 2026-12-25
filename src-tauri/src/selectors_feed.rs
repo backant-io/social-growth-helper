@@ -22,8 +22,8 @@ const avatarUrl = (a) => {{
   return u.replace(/_(normal|mini|bigger|x96|400x400)\./, '_bigger.');
 }};
 // Prefer the engagement group (digits + reply/like/repost/bookmark/view). Skip media chrome like "Video".
-const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
-const VIEW_KIND = /view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
+const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht|angezeigt/i;
+const VIEW_KIND = /view|aufruf|impression|visualiz|\bvues?\b|ansicht|angezeigt/i;
 const metricsLabel = (root) => {{
   const groups = [...root.querySelectorAll({metrics}[0])];
   const hit = groups.find(g => {{
@@ -55,7 +55,8 @@ const metricsLabel = (root) => {{
   }}
   if (label) return label;
   const lines = (root.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-  const metricLines = lines.filter(line => /\d/.test(line) && ENGAGE_KIND.test(line) && line.length < 80);
+  const written = [...root.querySelectorAll('[data-testid="tweetText"]')].map(el => el.innerText || '').join('\n');
+  const metricLines = lines.filter(line => /\d/.test(line) && ENGAGE_KIND.test(line) && line.length < 80 && !written.includes(line));
   return metricLines.length ? metricLines.join(', ') : null;
 }};
 const posts = [];
