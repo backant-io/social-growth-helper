@@ -44,7 +44,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const [startError, setStartError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
-  const [completion, setCompletion] = useState<CompletionStatus>({ scoring: true, drafting: true, browser_navigation: true, problem: null });
+  const [completion, setCompletion] = useState<CompletionStatus>({ scoring: true, drafting: true, browser_navigation: true, drafting_problem: null, scoring_problem: null });
   const [last, setLast] = useState<SessionView>();
   const [helping, setHelping] = useState(false);
   const [draftRound, setDraftRound] = useState(0);
@@ -59,7 +59,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
 
   const refreshQueue = useCallback(() => void p3.scoutQueue().then(setQueue).catch(() => undefined), []);
   const refreshCompletion = useCallback(() => void p3.completionStatus().then(setCompletion).catch(() => undefined), []);
-  const showModelProblem = useCallback((problem: ModelProblem) => setCompletion((c) => ({ ...c, problem })), []);
+  const showModelProblem = useCallback((problem: ModelProblem) => setCompletion((c) => ({ ...c, drafting_problem: problem })), []);
   const visible = queue.filter((item) => item.draft_status !== "published" && !replyInFlight(item.draft_status));
 
   const reload = useCallback(async () => {
@@ -257,8 +257,8 @@ export function ScoutPage({ onGoToSettings }: Props) {
     }
   };
 
-  const help = completion.problem ? modelHelp(completion.problem) : running ? null : emptySessionHelp(last, queue);
-  const canDraft = completion.drafting && !completion.problem;
+  const modelProblem = completion.drafting_problem ?? completion.scoring_problem;
+  const help = modelProblem ? modelHelp(modelProblem) : running ? null : emptySessionHelp(last, queue);
   const guardHasTheSameFix = !completion.drafting && help?.step.kind === "open_models";
 
   const { found, goal } = sessionCounts(progress, queue, sessionId, sessionTarget);
@@ -380,7 +380,8 @@ export function ScoutPage({ onGoToSettings }: Props) {
                 <ReplyBox
                   key={`${quoteTurns[item.evaluation_id] ?? 0}-${draftRound}`}
                   item={item}
-                  canDraft={canDraft}
+                  canDraft={completion.drafting}
+                  autoDraft={!completion.drafting_problem}
                   onModelProblem={showModelProblem}
                   onDismiss={(reason) => void dismiss(item, reason)}
                   onChanged={refreshQueue}

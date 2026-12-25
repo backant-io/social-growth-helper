@@ -223,7 +223,8 @@ export interface CompletionStatus {
   scoring: boolean;
   drafting: boolean;
   browser_navigation: boolean;
-  problem: ModelProblem | null;
+  drafting_problem: ModelProblem | null;
+  scoring_problem: ModelProblem | null;
 }
 
 export interface ModelProblem {

@@ -66,7 +66,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
         dirty.current = false;
         setWarnings([]);
       } catch (e) {
-        const problem = await p3.completionStatus().then((c) => c.problem, () => null);
+        const problem = await p3.completionStatus().then((c) => c.drafting_problem, () => null);
         if (problem && onModelProblem) onModelProblem(problem);
         else setError(problem?.message ?? message(e));
       } finally {

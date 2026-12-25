@@ -334,7 +334,7 @@ export const p3 = {
     return settings;
   },
   async completionStatus(): Promise<CompletionStatus> {
-    return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false, problem: null };
+    return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false, drafting_problem: null, scoring_problem: null };
   },
   async retentionDays(): Promise<number> {
     return inTauri() ? call("retention_get") : mem.retention;

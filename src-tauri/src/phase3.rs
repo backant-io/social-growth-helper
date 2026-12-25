@@ -250,7 +250,8 @@ pub struct CompletionStatus {
     pub scoring: bool,
     pub drafting: bool,
     pub browser_navigation: bool,
-    pub problem: Option<ModelProblem>,
+    pub drafting_problem: Option<ModelProblem>,
+    pub scoring_problem: Option<ModelProblem>,
 }
 
 #[tauri::command]
@@ -261,7 +262,8 @@ pub fn completion_status(p3: State<'_, Phase3>) -> CompletionStatus {
         scoring: c.is_configured(TaskSlot::PostScoring),
         drafting: c.is_configured(TaskSlot::ReplyDrafting),
         browser_navigation: c.is_configured(TaskSlot::BrowserNavigation),
-        problem: c.problem(TaskSlot::ReplyDrafting).or_else(|| c.problem(TaskSlot::PostScoring)),
+        drafting_problem: c.problem(TaskSlot::ReplyDrafting),
+        scoring_problem: c.problem(TaskSlot::PostScoring),
     }
 }
 
