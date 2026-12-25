@@ -38,4 +38,4 @@ pub const PARTS: &[Part] = parts![
     faults::only_the_copy_answers,
 ];
 
-pub const NOT_BUILT_YET: &[&str] = &["analytics", "mentions", "direct_message"];
+pub const NOT_BUILT_YET: &[&str] = &["mentions", "direct_message"];

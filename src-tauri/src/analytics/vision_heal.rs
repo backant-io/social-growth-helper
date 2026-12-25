@@ -84,7 +84,8 @@ fn account_period_system_prompt(period_days: u32) -> String {
          Reply with only one JSON object: {{\"action\":\"extract\",\"period_label\":\"7D|4W|30D\",\"metrics\":{{\"impressions\":<int|null>,\"engagements\":<int|null>,\
          \"engagement_rate\":<float|null>,\"profile_visits\":<int|null>,\"followers_total\":<int|null>,\"follower_delta\":<int|null>,\
          \"new_follows\":<int|null>,\"unfollows\":<int|null>,\"likes\":<int|null>,\"replies\":<int|null>,\"reposts\":<int|null>,\"bookmarks\":<int|null>}}}} \
-         using null for anything not visible and plain numbers only (turn 142.3K into 142300, turn 4.2% into 4.2), \
+         using null for anything not visible (followers_total counts all followers: use null when only verified followers are visible) \
+         and plain numbers only (turn 142.3K into 142300, turn 4.2% into 4.2), \
          or {{\"action\":\"give_up\",\"reason\":\"...\"}} when metrics are not visible."
     )
 }
@@ -311,6 +312,7 @@ mod tests {
             assert!(p.contains("never click, type"));
             assert!(!p.contains("\"action\":\"click\""), "no click action is offered to the model");
         }
+        assert!(account_period_system_prompt(7).contains("use null when only verified followers are visible"));
     }
 
     #[test]

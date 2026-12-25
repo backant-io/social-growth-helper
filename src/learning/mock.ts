@@ -82,10 +82,10 @@ function seed(): MockLearning {
       id: "i2",
       cycle_date: "2026-11-26",
       category: "scout_timing",
-      hypothesis: "Replies sent 15 to 60 minutes after the original averaged 1.9x your baseline (6 replies, overall 1.1x).",
+      hypothesis: "Replies sent 15 to 60 minutes after the post typically get 1.9x your usual views (6 replies, all replies 1.1x).",
       evidence: { support: 6, total: 16, items: [{ label: "15 to 60 minutes", draft_id: null, detail: "1.92x over 6 replies" }] },
       confidence: 0.5,
-      patch: { target: "rubric", ops: [{ op: "add_criterion", text: "Prefer posts you can answer within 15 to 60 minutes of when they were posted" }] },
+      patch: { target: "rubric", ops: [{ op: "add_criterion", text: "Prefer posts that are 15 to 60 minutes old" }] },
       original_patch: null,
       edited: false,
       status: "proposed",
@@ -97,7 +97,7 @@ function seed(): MockLearning {
       source: "rules",
       diff: [
         { kind: "same", text: "Niche topics: rust, local-first" },
-        { kind: "add", text: "- Prefer posts you can answer within 15 to 60 minutes of when they were posted" },
+        { kind: "add", text: "- Prefer posts that are 15 to 60 minutes old" },
       ],
       stale: false,
     },
@@ -206,17 +206,17 @@ function signals(s: MockLearning): Signals {
     ],
     timing: {
       age: [
-        { label: "under 15 minutes", n: 4, mean_normalized: 1.3 },
-        { label: "15 to 60 minutes", n: 6, mean_normalized: 1.9 },
-        { label: "1 to 3 hours", n: 4, mean_normalized: 0.8 },
-        { label: "over 3 hours", n: 2, mean_normalized: 0.5 },
+        { label: "under 15 minutes", n: 4, typical_normalized: 1.3 },
+        { label: "15 to 60 minutes", n: 6, typical_normalized: 1.9 },
+        { label: "1 to 3 hours", n: 4, typical_normalized: 0.8 },
+        { label: "over 3 hours", n: 2, typical_normalized: 0.5 },
       ],
       tier: [
-        { label: "under 1k", n: 3, mean_normalized: 0.9 },
-        { label: "1k to 10k", n: 8, mean_normalized: 1.4 },
-        { label: "10k to 100k", n: 5, mean_normalized: 1.0 },
+        { label: "under 1k", n: 3, typical_normalized: 0.9 },
+        { label: "1k to 10k", n: 8, typical_normalized: 1.4 },
+        { label: "10k to 100k", n: 5, typical_normalized: 1.0 },
       ],
-      overall_mean: 1.1,
+      overall_typical: 1.1,
       scored_items: 16,
     },
     rubric_correlation: 0.18,
@@ -224,6 +224,8 @@ function signals(s: MockLearning): Signals {
     weakest: [{ draft_id: "d-061", text: "Totally agree, this is the way.", normalized: 0.31, impressions: 240, mature: true }],
     last_run: s.lastRun,
     proposed,
+    missing: [],
+    examined: "No new pattern in the results of 14 replies and 11 changed drafts.",
   };
 }
 
@@ -327,7 +329,7 @@ export const learningMock = {
   },
   reflect(mode: "light" | "deep"): ReflectionSummary {
     const s = load();
-    const run: ReflectionSummary = { run_id: `r-${Date.now()}`, mode, published_items: 18, min_sample: s.minSample, low_confidence: 18 < s.minSample, insights_created: 0, used_llm: false, note: "Nothing new to suggest.", started_at: new Date().toISOString() };
+    const run: ReflectionSummary = { run_id: `r-${Date.now()}`, mode, published_items: 18, min_sample: s.minSample, low_confidence: 18 < s.minSample, insights_created: 0, used_llm: false, note: "No new pattern in the results of 14 replies and 11 changed drafts.", started_at: new Date().toISOString() };
     s.lastRun = run;
     save(s);
     return run;

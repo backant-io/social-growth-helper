@@ -77,7 +77,7 @@ pub fn get_builder_route_status(conn: &Connection) -> AppResult<BuilderRouteStat
                 provider_type: Some(provider_type),
                 provider_label,
                 model_id: Some(model_id.clone()),
-                note: format!("Using configured dashboard_builder model ({model_id})."),
+                note: format!("Charts use {model_id}."),
             })
         }
         _ => Ok(BuilderRouteStatus {
@@ -85,7 +85,7 @@ pub fn get_builder_route_status(conn: &Connection) -> AppResult<BuilderRouteStat
             provider_type: None,
             provider_label: None,
             model_id: None,
-            note: "No model is assigned to dashboard_builder yet (Settings → Model Routing). Using built-in deterministic widget planner.".into(),
+            note: "No AI model for charts yet (Settings → AI models). The built-in rules make the chart.".into(),
         }),
     }
 }
@@ -102,7 +102,8 @@ pub fn builder_system_prompt() -> String {
          Allowed agg values: sum, avg, count, min, max.\n\
          Allowed filter op values: eq, neq, gt, gte, lt, lte, contains, in.\n\
          Allowed views and columns (NEVER reference any other table or raw SQL):\n{}\n\
-         Limits: limit <= 500, window_days <= 365.",
+         Limits: limit <= 500, window_days <= 365.\n\
+         Write title and subtitle in everyday words: post, template, post type, author size. Never write OGC, tier, bundle, delta or edit distance.",
         views.join("\n")
     )
 }
@@ -208,11 +209,11 @@ pub async fn reprompt_widget_with_completer(
                         source_prompt: trimmed.to_string(),
                         generated_by: "dashboard_builder_llm".to_string(),
                         route_status,
-                        summary: "Generated via configured dashboard_builder model and verified by sandbox.".into(),
+                        summary: "The AI model made this chart.".into(),
                     });
                 }
                 Err(e) => {
-                    fallback_note = Some(format!("dashboard_builder model unavailable ({e}); used built-in planner."))
+                    fallback_note = Some(format!("The AI model did not answer ({e}). The built-in rules made this chart."))
                 }
             }
         }
@@ -337,7 +338,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
         }
     } else if lower.contains("funnel") {
         WidgetSpec {
-            title: "Engagement Funnel by Action".into(),
+            title: "Impressions by Post Type".into(),
             view: AllowedView::VAnalyticsByAction,
             chart_type: ChartType::Funnel,
             group_by: vec!["actions_bundle".into()],
@@ -352,7 +353,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             limit: 10,
             window_days,
             options: WidgetOptions {
-                subtitle: Some("Impression funnel across action bundles".into()),
+                subtitle: Some("Impressions of replies, quotes and posts".into()),
                 x_field: Some("actions_bundle".into()),
                 y_field: Some("impressions".into()),
                 value_field: Some("impressions".into()),
@@ -362,7 +363,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
         }
     } else if lower.contains("scatter") || (lower.contains("edit distance") && lower.contains("impressions")) {
         WidgetSpec {
-            title: "Edit Distance vs Impressions".into(),
+            title: "Your Edits and Impressions".into(),
             view: AllowedView::VAnalyticsPostPerformance,
             chart_type: ChartType::Scatter,
             group_by: vec![],
@@ -379,7 +380,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             limit: limit.min(100),
             window_days,
             options: WidgetOptions {
-                subtitle: Some("Each dot is a published post".into()),
+                subtitle: Some("Each dot is one post".into()),
                 x_field: Some("edit_distance".into()),
                 y_field: Some("impressions".into()),
                 series_field: Some("model_family".into()),
@@ -388,7 +389,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
         }
     } else if lower.contains("timing") || lower.contains("tier") || lower.contains("follower") || lower.contains("heatmap") {
         WidgetSpec {
-            title: "Reply Timing × Author Tier".into(),
+            title: "Reply Time and Author Size".into(),
             view: AllowedView::VAnalyticsTimingTier,
             chart_type: detect_chart_type(&lower).unwrap_or(ChartType::Heatmap),
             group_by: vec!["timing_bucket".into(), "follower_tier".into()],
@@ -403,7 +404,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             limit: 40,
             window_days,
             options: WidgetOptions {
-                subtitle: Some("Avg impressions by reply age and target author tier".into()),
+                subtitle: Some("Average impressions by age of the post and followers of its author".into()),
                 x_field: Some("timing_bucket".into()),
                 y_field: Some("follower_tier".into()),
                 value_field: Some("avg_impressions".into()),
@@ -411,9 +412,9 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
                 ..Default::default()
             },
         }
-    } else if lower.contains("format") || lower.contains("viral") {
+    } else if lower.contains("format") || lower.contains("viral") || lower.contains("template") {
         WidgetSpec {
-            title: "Performance by Viral Format".into(),
+            title: "Posts by Template".into(),
             view: AllowedView::VAnalyticsByFormat,
             chart_type: detect_chart_type(&lower).unwrap_or(ChartType::Bar),
             group_by: vec!["viral_format_name".into()],
@@ -428,15 +429,15 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             limit: 20,
             window_days,
             options: WidgetOptions {
-                subtitle: Some("OGC templates ranked by average impressions".into()),
+                subtitle: Some("Which templates work best".into()),
                 x_field: Some("viral_format_name".into()),
                 y_field: Some("avg_impressions".into()),
                 ..Default::default()
             },
         }
-    } else if lower.contains("action") || lower.contains("bundle") || lower.contains("like+reply") {
+    } else if lower.contains("action") || lower.contains("bundle") || lower.contains("post type") || lower.contains("like+reply") {
         WidgetSpec {
-            title: "Performance by Action Bundle".into(),
+            title: "Results by Post Type".into(),
             view: AllowedView::VAnalyticsByAction,
             chart_type: detect_chart_type(&lower).unwrap_or(ChartType::Bar),
             group_by: vec!["actions_bundle".into()],
@@ -450,7 +451,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             limit: 12,
             window_days,
             options: WidgetOptions {
-                subtitle: Some("Comparison across post actions".into()),
+                subtitle: Some("Average impressions of replies, quotes and posts".into()),
                 x_field: Some("actions_bundle".into()),
                 y_field: Some("avg_impressions".into()),
                 ..Default::default()
@@ -560,7 +561,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             limit: 10,
             window_days,
             options: WidgetOptions {
-                subtitle: Some("Breakdown by model family".into()),
+                subtitle: Some("Results of each AI model".into()),
                 x_field: Some("model_family".into()),
                 y_field: Some(alias),
                 format: Some(if col == "engagement_rate" { "percent" } else { "number" }.into()),
@@ -576,9 +577,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
     }
 
     let summary = format!(
-        "Built {:?} widget over {} (window: {}d{}).",
-        spec.chart_type,
-        spec.view.sql_name(),
+        "Data of the last {} days{}.",
         spec.window_days,
         if applied.is_empty() { String::new() } else { format!(", {}", applied.join(", ")) }
     );
@@ -681,8 +680,8 @@ fn apply_prompt_filters(lower: &str, spec: &mut WidgetSpec, changes: &mut Vec<St
                     value: serde_json::json!("reply"),
                 },
             );
-            changes.push("filter draft_kind = reply".into());
-        } else if lower.contains("only ogc") || lower.contains("ogc only") {
+            changes.push("only replies".into());
+        } else if lower.contains("only ogc") || lower.contains("ogc only") || lower.contains("only posts") || lower.contains("posts only") {
             upsert_filter(
                 spec,
                 WidgetFilter {
@@ -691,7 +690,7 @@ fn apply_prompt_filters(lower: &str, spec: &mut WidgetSpec, changes: &mut Vec<St
                     value: serde_json::json!("ogc"),
                 },
             );
-            changes.push("filter draft_kind = ogc".into());
+            changes.push("only posts".into());
         }
     }
     if cols.contains(&"model_family") {
@@ -704,7 +703,7 @@ fn apply_prompt_filters(lower: &str, spec: &mut WidgetSpec, changes: &mut Vec<St
                     value: serde_json::json!("Claude"),
                 },
             );
-            changes.push("filter model = Claude".into());
+            changes.push("only Claude".into());
         } else if lower.contains("grok only") || lower.contains("filter to grok") {
             upsert_filter(
                 spec,
@@ -714,7 +713,7 @@ fn apply_prompt_filters(lower: &str, spec: &mut WidgetSpec, changes: &mut Vec<St
                     value: serde_json::json!("Grok"),
                 },
             );
-            changes.push("filter model = Grok".into());
+            changes.push("only Grok".into());
         }
     }
 }
@@ -1008,7 +1007,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(res.generated_by, "local_planner");
-            assert!(res.summary.contains("dashboard_builder model unavailable"), "{}", res.summary);
+            assert!(res.summary.contains("The AI model did not answer"), "{}", res.summary);
         }
 
         #[tokio::test]

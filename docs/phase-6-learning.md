@@ -7,9 +7,11 @@ Covers LRN-01 to LRN-14, SHL-12 (export/import) and SHL-13 (wipe). STY-07 style 
 - Compares what the app drafted with what you posted (edits), what you skipped (dismissals) and how replies performed (impressions normalized by author reach and your own median).
 - Turns repeated patterns into insight cards. Each card carries a structured patch (scout rubric, style guide or example promotion), evidence and a confidence.
 - Nothing changes until you press Apply. You can edit the text first. Every rubric apply creates an immutable new version, and Roll back restores an older one. Style changes create a new `style_guides` version that is managed on the Style page.
+- When a pass finds nothing new, it says what it examined and what is missing: view counts from 24 hours or more after the reply (10 are necessary) or changed drafts (3 are necessary).
+- Each topic and each phrase is suggested one time. A rejected one does not come back in a different order or as a part of a longer phrase.
 - Below the minimum sample (default 30 published replies, adjustable) cards are marked low confidence.
 - Learning never writes to X. Passes run on app open (at most every 12 hours) or when you press Quick or Deep reflect. There is no background daemon.
-- Deep reflect also asks an analysis model: `RouterLlm` sends the prompt through `LlmRouter::complete_json_for_task("learning_analysis")`. Its proposals are parsed, validated, capped at 0.8 confidence and limited to rubric and style patches. If the route is unset or the call fails, the pass still lands the rule-based suggestions and says why in the run note. Quick reflect never calls a model.
+- Deep reflect also asks an analysis model: `RouterLlm` sends the prompt through `LlmRouter::complete_json_for_task("learning_analysis")`. Its proposals are parsed, validated, capped at 0.8 confidence and limited to rubric and style patches. If the route is unset or the call fails, the pass still lands the rule-based suggestions and says why in the run note. Quick reflect uses the same rules on edits, dismissals and results, and never calls a model.
 
 ## Data
 

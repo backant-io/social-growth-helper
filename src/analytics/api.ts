@@ -2,6 +2,7 @@ import { inTauri } from "../lib/api";
 import { serializeWidgetCsv } from "./csv";
 import type {
   AllowedView,
+  BuilderRouteStatus,
   ChartType,
   DashboardLayout,
   DashboardSnapshot,
@@ -26,7 +27,15 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
   }
 }
 
-const PREVIEW_STORAGE_KEY = "sgh-analytics-preview-v2";
+const PREVIEW_STORAGE_KEY = "sgh-analytics-preview-v3";
+
+const PREVIEW_BUILDER_ROUTE: BuilderRouteStatus = {
+  configured: false,
+  provider_type: null,
+  provider_label: null,
+  model_id: null,
+  note: "No AI model for charts yet (Settings → AI models). The built-in rules make the chart.",
+};
 
 const PREVIEW_PERIOD_OVERVIEWS: Record<7 | 30, PeriodOverview> = {
   7: {
@@ -39,6 +48,7 @@ const PREVIEW_PERIOD_OVERVIEWS: Record<7 | 30, PeriodOverview> = {
     profile_visits: 420,
     followers_total: 4465,
     follower_delta: 25,
+    followers_since: "2026-11-20T10:00:00Z",
     new_follows: 29,
     unfollows: 4,
     likes: 810,
@@ -57,6 +67,7 @@ const PREVIEW_PERIOD_OVERVIEWS: Record<7 | 30, PeriodOverview> = {
     profile_visits: 1800,
     followers_total: 4465,
     follower_delta: 127,
+    followers_since: "2026-10-28T10:00:00Z",
     new_follows: 160,
     unfollows: 33,
     likes: 3120,
@@ -341,10 +352,10 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
       },
     },
     {
-      title: "Follower Delta",
+      title: "Follower Change",
       position: { x: 8, y: 0, w: 4, h: 1 },
       spec: {
-        title: "Follower Delta",
+        title: "Follower Change",
         view: "v_analytics_account_overview",
         chart_type: "kpi",
         group_by: [],
@@ -354,7 +365,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: null,
         limit: 1,
         window_days: 30,
-        options: { subtitle: "Net followers gained in selected period", value_field: "net_followers", format: "signed" },
+        options: { subtitle: "Followers gained or lost in this period", value_field: "net_followers", format: "signed" },
       },
     },
     {
@@ -375,10 +386,10 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
       },
     },
     {
-      title: "OGC Published",
+      title: "Posts Published",
       position: { x: 4, y: 1, w: 4, h: 1 },
       spec: {
-        title: "OGC Published",
+        title: "Posts Published",
         view: "v_analytics_post_performance",
         chart_type: "kpi",
         group_by: [],
@@ -388,7 +399,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: null,
         limit: 1,
         window_days: 30,
-        options: { subtitle: "Original posts tracked", value_field: "ogc_count", format: "number" },
+        options: { subtitle: "Your own posts", value_field: "ogc_count", format: "number" },
       },
     },
     {
@@ -422,7 +433,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: { column: "day", dir: "asc" },
         limit: 120,
         window_days: 30,
-        options: { subtitle: "Daily impressions split by model family", x_field: "day", y_field: "impressions", series_field: "model_family", format: "number" },
+        options: { subtitle: "Impressions of each day by AI model", x_field: "day", y_field: "impressions", series_field: "model_family", format: "number" },
       },
     },
     {
@@ -444,14 +455,14 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 10,
         window_days: 30,
-        options: { subtitle: "Avg impressions, engagement & edit distance", x_field: "model_family", y_field: "avg_impressions", format: "number" },
+        options: { subtitle: "Average impressions, engagement and edits", x_field: "model_family", y_field: "avg_impressions", format: "number" },
       },
     },
     {
-      title: "Reply Timing × Target Tier",
+      title: "Reply Time and Author Size",
       position: { x: 0, y: 4, w: 6, h: 2 },
       spec: {
-        title: "Reply Timing × Target Tier",
+        title: "Reply Time and Author Size",
         view: "v_analytics_timing_tier",
         chart_type: "heatmap",
         group_by: ["timing_bucket", "follower_tier"],
@@ -464,14 +475,14 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 40,
         window_days: 30,
-        options: { subtitle: "Avg impressions by reply age and author follower bucket", x_field: "timing_bucket", y_field: "follower_tier", value_field: "avg_impressions", format: "number" },
+        options: { subtitle: "Average impressions by age of the post and followers of its author", x_field: "timing_bucket", y_field: "follower_tier", value_field: "avg_impressions", format: "number" },
       },
     },
     {
-      title: "By Action Bundle & Kind",
+      title: "Results by Post Type",
       position: { x: 6, y: 4, w: 6, h: 2 },
       spec: {
-        title: "By Action Bundle & Kind",
+        title: "Results by Post Type",
         view: "v_analytics_by_action",
         chart_type: "bar",
         group_by: ["actions_bundle"],
@@ -485,14 +496,14 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 12,
         window_days: 30,
-        options: { subtitle: "Replies vs OGC, like+reply vs reply-only, external", x_field: "actions_bundle", y_field: "avg_impressions", format: "number" },
+        options: { subtitle: "Average impressions of replies, quotes and posts", x_field: "actions_bundle", y_field: "avg_impressions", format: "number" },
       },
     },
     {
-      title: "OGC Performance by Viral Format",
+      title: "Posts by Template",
       position: { x: 0, y: 6, w: 12, h: 2 },
       spec: {
-        title: "OGC Performance by Viral Format",
+        title: "Posts by Template",
         view: "v_analytics_by_format",
         chart_type: "table",
         group_by: ["viral_format_name", "archetype"],
@@ -507,7 +518,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 20,
         window_days: 30,
-        options: { subtitle: "Which OGC templates resonate best" },
+        options: { subtitle: "Which templates work best" },
       },
     },
     {
@@ -806,7 +817,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
     }
   } else if (lower.includes("scatter")) {
     spec = {
-      title: "Edit Distance vs Impressions",
+      title: "Your Edits and Impressions",
       view: "v_analytics_post_performance",
       chart_type: "scatter",
       group_by: [],
@@ -816,11 +827,11 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
       sort: { column: "impressions", dir: "desc" },
       limit: 50,
       window_days: windowDays ?? 30,
-      options: { x_field: "edit_distance", y_field: "impressions", series_field: "model_family", subtitle: "Each dot is a published post" },
+      options: { x_field: "edit_distance", y_field: "impressions", series_field: "model_family", subtitle: "Each dot is one post" },
     };
   } else if (lower.includes("funnel")) {
     spec = {
-      title: "Action Bundle Funnel",
+      title: "Impressions by Post Type",
       view: "v_analytics_by_action",
       chart_type: "funnel",
       group_by: ["actions_bundle"],
@@ -871,14 +882,8 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
     preview: evaluatePreviewSpec(spec, windowDays),
     source_prompt: trimmed,
     generated_by: "local_planner",
-    route_status: {
-      configured: false,
-      provider_type: null,
-      provider_label: null,
-      model_id: null,
-      note: "No model is assigned to dashboard_builder yet (Settings → AI models). Using built-in deterministic widget planner.",
-    },
-    summary: `Preview ready (${spec.chart_type} over ${spec.view}).`,
+    route_status: PREVIEW_BUILDER_ROUTE,
+    summary: `Data of the last ${spec.window_days} days.`,
   };
 }
 
@@ -945,13 +950,7 @@ export const analyticsApi = {
         ],
       },
       sync_status: store.syncStatus ?? { last_update_at: null, blocked: null },
-      builder_route: {
-        configured: false,
-        provider_type: null,
-        provider_label: null,
-        model_id: null,
-        note: "No model is assigned to dashboard_builder yet (Settings → AI models). Using built-in deterministic widget planner.",
-      },
+      builder_route: PREVIEW_BUILDER_ROUTE,
       window_days: windowDays,
       period_overview: PREVIEW_PERIOD_OVERVIEWS[windowDays <= 7 ? 7 : 30],
       activity_summary: {

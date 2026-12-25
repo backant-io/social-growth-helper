@@ -135,7 +135,7 @@ pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OutcomeItem>,
                 "SELECT impressions, engagement_rate, age_hours FROM analytics_snapshots
                  WHERE profile_id=?1 AND scope='post'
                    AND ((draft_kind='reply' AND draft_id=?2) OR (?3 IS NOT NULL AND platform_post_id=?3))
-                 ORDER BY (COALESCE(age_hours,0) >= ?4) DESC, captured_at DESC LIMIT 1",
+                 ORDER BY impressions IS NULL, (COALESCE(age_hours,0) >= ?4) DESC, captured_at DESC LIMIT 1",
                 params![profile_id, id, post_id, MATURE_AGE_HOURS],
                 |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, Option<f64>>(2)?)),
             )

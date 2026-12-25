@@ -63,8 +63,8 @@ impl AllowedView {
             AllowedView::VAnalyticsTimeSeries => "Daily and weekly post metrics grouped by day/week, post kind and model family",
             AllowedView::VAnalyticsByModel => "Post metrics attributed to Claude, Grok, External or Other including user edit distance",
             AllowedView::VAnalyticsTimingTier => "Reply impressions and engagement by reply delay bucket and target author follower tier",
-            AllowedView::VAnalyticsByAction => "Performance split by post kind (reply/quote/ogc/external) and action bundle (like+reply vs reply-only)",
-            AllowedView::VAnalyticsByFormat => "OGC performance by viral format blueprint and archetype",
+            AllowedView::VAnalyticsByAction => "Results by post type; draft_kind: reply, quote, ogc (own post), external (posted outside the app)",
+            AllowedView::VAnalyticsByFormat => "Results of own posts by template and style",
             AllowedView::VAnalyticsWinnersFlops => "Top 10% winners and bottom 10% flops with reply text, source post context, model and metrics",
             AllowedView::VAnalyticsSnapshotHistory => "Time-series age checkpoints (1h, 6h, 24h, 72h, 7d) per published post",
         }

@@ -65,7 +65,7 @@ impl TaskType {
             TaskType::BrowserNavigation => "Browser Navigation",
             TaskType::PostScoring => "Post Scoring",
             TaskType::ReplyDrafting => "Reply Drafting",
-            TaskType::OgcGeneration => "OGC Generation",
+            TaskType::OgcGeneration => "Post Writing",
             TaskType::FormatExtraction => "Format Extraction",
             TaskType::LearningAnalysis => "Learning Analysis",
             TaskType::DashboardBuilder => "Dashboard Builder",

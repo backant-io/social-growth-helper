@@ -267,7 +267,7 @@ fn g2_hold_backup_one_time_and_old_app_refuses() {
     }
     let n = |c: &Connection| c.query_row("SELECT COUNT(*) FROM publish_attempts", [], |r| r.get::<_, i64>(0)).unwrap();
     let (c, r) = crate::storage::open(&p, &b).unwrap();
-    assert_eq!(r.applied, [24]);
+    assert_eq!(r.applied, (24..=crate::storage::latest_version()).collect::<Vec<_>>());
     assert!(r.backup_path.unwrap().exists());
     let first = n(&c);
     drop(c);

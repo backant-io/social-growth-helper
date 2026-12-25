@@ -86,6 +86,16 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
   );
 }
 
+const DAY_MS = 86_400_000;
+
+export function followerChangeNote(overview: PeriodOverview): string | null {
+  if (overview.follower_delta == null || !overview.followers_since) return null;
+  const since = new Date(overview.followers_since);
+  const windowStart = new Date(overview.captured_at).getTime() - overview.period_days * DAY_MS;
+  if (Math.abs(since.getTime() - windowStart) <= DAY_MS) return null;
+  return `follower change since ${since.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+}
+
 /** One quiet line under the title: X period totals, then when the numbers last refreshed. */
 export function headerLine(
   overview: PeriodOverview | null | undefined,
@@ -94,8 +104,10 @@ export function headerLine(
 ): string {
   const parts: Array<string | null> = [];
   if (hasData && overview) {
+    if (overview.followers_total != null) parts.push(`${formatCompact(overview.followers_total)} followers`);
     if (overview.engagements != null) parts.push(`${formatCompact(overview.engagements)} engagements`);
     if (overview.profile_visits != null) parts.push(`${formatCompact(overview.profile_visits)} profile visits`);
+    parts.push(followerChangeNote(overview));
   }
   parts.push(syncLine);
   return parts.filter(Boolean).join(" · ");
@@ -111,6 +123,11 @@ export function isPeriodTotalKpi(item: EvaluatedWidget): boolean {
   return item.widget.spec.chart_type === "kpi" && item.widget.spec.view === "v_analytics_account_overview";
 }
 
+function hasStoredFollowerChange(item: EvaluatedWidget): boolean {
+  const metric = item.widget.spec.metrics[0];
+  return metric?.column === "follower_delta" && item.data?.rows[0]?.[metric.alias] != null;
+}
+
 /**
  * Groups consecutive KPI widgets so they read as one row of numbers, keeping the saved order.
  * Without a period snapshot for the window, the period-total KPIs collapse into one waiting run.
@@ -119,7 +136,7 @@ export function groupWidgets(widgets: EvaluatedWidget[], hasPeriodSnapshot = tru
   const runs: WidgetRun[] = [];
   let waitingAdded = false;
   widgets.forEach((item, index) => {
-    if (!hasPeriodSnapshot && isPeriodTotalKpi(item)) {
+    if (!hasPeriodSnapshot && isPeriodTotalKpi(item) && !hasStoredFollowerChange(item)) {
       if (!waitingAdded) {
         runs.push({ kind: "waiting", key: item.widget.id });
         waitingAdded = true;
@@ -355,7 +372,7 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
   const hasData = hasPerformanceData(snapshot);
   const localActivity = hasLocalActivity(snapshot.activity_summary);
   const showGettingStarted = !hasData && !customizeMode && !showEmptyWidgets;
-  const hasPeriodSnapshot = snapshot.period_overview != null;
+  const hasPeriodSnapshot = snapshot.period_overview != null && snapshot.period_overview.source !== "profile_header";
   const syncBlocked = Boolean(snapshot.sync_status?.blocked);
   const description = headerLine(
     snapshot.period_overview,

@@ -12,11 +12,11 @@ interface RepromptBuilderModalProps {
 }
 
 const PROMPT_SUGGESTIONS = [
-  "Weekly reply impressions stacked by model",
-  "Scatter of edit distance vs impressions by model",
-  "Reply timing × author tier heatmap",
-  "Funnel of impressions by action bundle",
-  "Top OGC viral formats table",
+  "Weekly reply impressions stacked by AI model",
+  "Scatter of my edits and impressions",
+  "Heatmap of reply time and author size",
+  "Funnel of impressions by post type",
+  "Table of my best templates",
 ];
 
 export function RepromptBuilderModal({
@@ -62,7 +62,7 @@ export function RepromptBuilderModal({
       const [spec, data] = await analyticsApi.previewSpecJson(rawJson, windowDays);
       setDraftSpec(spec);
       setPreviewData(data);
-      setSummary(`Sandboxed spec validated (${spec.chart_type} on ${spec.view}).`);
+      setSummary(null);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -90,10 +90,10 @@ export function RepromptBuilderModal({
         <header className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-5 py-3.5">
           <div>
             <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              {existingWidget ? `Reprompt: ${existingWidget.title}` : "Reprompt a New Widget"}
+              {existingWidget ? `Change: ${existingWidget.title}` : "Add a chart"}
             </h2>
             <p className="text-xs text-zinc-500">
-              Describe what you want to see or tweak the current chart. All queries run inside the read-only analytics sandbox.
+              {existingWidget ? "Describe what you want to change." : "Describe what you want to see."}
             </p>
           </div>
           <button
@@ -114,10 +114,9 @@ export function RepromptBuilderModal({
                 }`}
               />
               <span className="font-medium text-zinc-700 dark:text-zinc-200">
-                dashboard_builder:{" "}
                 {builderRoute.configured
                   ? `${builderRoute.provider_label ?? builderRoute.provider_type} · ${builderRoute.model_id}`
-                  : "Unset (using built-in deterministic planner)"}
+                  : "No AI model for charts. Simple requests work."}
               </span>
             </div>
             <button
@@ -125,7 +124,7 @@ export function RepromptBuilderModal({
               onClick={() => setRawMode((v) => !v)}
               className="text-sky-600 dark:text-sky-400 hover:underline"
             >
-              {rawMode ? "Hide Spec JSON" : "Edit Spec JSON"}
+              {rawMode ? "Hide JSON" : "Edit as JSON"}
             </button>
           </div>
 
@@ -143,7 +142,7 @@ export function RepromptBuilderModal({
               placeholder={
                 existingWidget
                   ? 'Follow-up edit (e.g. "switch to stacked bar", "filter to claude only", "last 7d")'
-                  : 'Ask for a chart (e.g. "Weekly reply impressions stacked by model")'
+                  : 'Ask for a chart (e.g. "Weekly reply impressions stacked by AI model")'
               }
               className="flex-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100 focus:border-sky-500 focus:outline-none"
             />
@@ -190,7 +189,7 @@ export function RepromptBuilderModal({
                   onClick={() => void runRawPreview()}
                   className="rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40"
                 >
-                  Validate & Preview JSON
+                  Preview
                 </button>
               </div>
             </div>
@@ -220,7 +219,7 @@ export function RepromptBuilderModal({
 
         <footer className="flex items-center justify-between border-t border-zinc-200 dark:border-zinc-800 px-5 py-3">
           <span className="text-[11px] text-zinc-500">
-            Read-only views only · max 500 rows · no network or write access
+            Charts only read your data.
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -236,7 +235,7 @@ export function RepromptBuilderModal({
               onClick={() => void handleAccept()}
               className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
             >
-              {existingWidget ? "Update Widget" : "Add to Dashboard"}
+              {existingWidget ? "Save" : "Add"}
             </button>
           </div>
         </footer>
