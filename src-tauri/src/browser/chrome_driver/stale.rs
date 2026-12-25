@@ -14,11 +14,16 @@ pub(super) fn is_stale_page_session(err: &BrowserError) -> bool {
     }
 }
 
+fn can_run_again(method: &str, err: &BrowserError) -> bool {
+    let maybe_done_already = matches!(err, BrowserError::PageSessionLost(_));
+    is_stale_page_session(err) || (maybe_done_already && !method.starts_with("Input."))
+}
+
 impl ChromeCdpDriver {
     pub(super) async fn page_call(&self, method: &str, params: Value) -> Result<Value, BrowserError> {
         match self.page_call_once(method, params.clone()).await {
             Ok(v) => Ok(v),
-            Err(e) if is_stale_page_session(&e) => {
+            Err(e) if can_run_again(method, &e) => {
                 log::warn!("CDP page session stale on {method} ({e}); reattaching");
                 self.reattach_page_session().await?;
                 self.page_call_once(method, params).await
@@ -35,7 +40,7 @@ impl ChromeCdpDriver {
     ) -> Result<Value, BrowserError> {
         match self.page_call_once_with_timeout(method, params.clone(), timeout).await {
             Ok(v) => Ok(v),
-            Err(e) if is_stale_page_session(&e) => {
+            Err(e) if can_run_again(method, &e) => {
                 log::warn!("CDP page session stale on {method} ({e}); reattaching");
                 self.reattach_page_session().await?;
                 self.page_call_once_with_timeout(method, params, timeout).await
@@ -114,6 +119,13 @@ mod tests {
             message: "Target window is not focused".into(),
         }));
         assert!(!is_stale_page_session(&BrowserError::Disconnected));
+    }
+
+    #[test]
+    fn a_click_that_chrome_maybe_did_is_never_done_again() {
+        let lost = |method: &str| super::can_run_again(method, &BrowserError::PageSessionLost(method.into()));
+        assert!(lost("Page.navigate") && lost("Runtime.evaluate") && lost("Emulation.setUserAgentOverride"));
+        assert!(!lost("Input.dispatchMouseEvent") && !lost("Input.insertText"));
     }
 
     async fn attached_driver(

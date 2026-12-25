@@ -112,6 +112,37 @@ fn chrome_without_keychain(dir: &std::path::Path) -> std::path::PathBuf {
 
 #[tokio::test]
 #[ignore = "starts a real headless Chrome with an empty profile"]
+async fn a_closed_page_does_not_stop_the_background_browser() {
+    use social_growth_helper_lib::browser::{cdp::CleanCdpSession, http::get_json, launcher::read_record};
+    let on_the_internal_disk = "/tmp";
+    let dir = tempfile::tempdir_in(on_the_internal_disk).unwrap();
+    let origin = local_site_with_a_bad_service_worker().await;
+    let profile_dir = dir.path().join("x-test");
+    let cfg = ChromeLaunchConfig { binary_path: chrome_without_keychain(dir.path()), profile_dir: profile_dir.clone(), start_url: "about:blank".into(), width: 1280, height: 900, invisible: true };
+    let mut driver = ChromeCdpDriver::new();
+    driver.launch(cfg).await.expect("launch");
+    driver.navigate(&format!("{origin}/seed")).await.unwrap();
+    driver.eval_json(INSTALL_WORKER).await.unwrap();
+
+    let port = read_record(&profile_dir).unwrap().port;
+    let version = get_json(port, "/json/version", std::time::Duration::from_secs(2)).await.unwrap();
+    let other = CleanCdpSession::connect(version["webSocketDebuggerUrl"].as_str().unwrap()).await.unwrap();
+    let pages = other.send("Target.getTargets", serde_json::json!({}), None).await.unwrap()["targetInfos"].as_array().unwrap().clone();
+    other.send("Target.createTarget", serde_json::json!({ "url": "about:blank" }), None).await.unwrap();
+    for page in pages.iter().filter(|t| t["type"] == "page") {
+        other.send("Target.closeTarget", serde_json::json!({ "targetId": page["targetId"] }), None).await.unwrap();
+    }
+
+    let opens = |d: &ChromeCdpDriver| d.protocol_log().iter().filter(|m| *m == "Page.navigate").count();
+    let before = opens(&driver);
+    driver.navigate(&format!("{origin}/home")).await.unwrap();
+    assert_eq!(driver.eval_json("document.title").await.unwrap(), "/home");
+    assert_eq!(opens(&driver) - before, 1, "one new session, and the bad worker does not answer in it");
+    driver.close_gracefully().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "starts a real headless Chrome with an empty profile"]
 async fn a_bad_service_worker_does_not_stop_the_background_browser() {
     let on_the_internal_disk = "/tmp";
     let dir = tempfile::tempdir_in(on_the_internal_disk).unwrap();

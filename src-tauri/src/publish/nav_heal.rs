@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_lost_cdp_session_and_a_hanging_open_are_not_final() {
-        for e in ["cdp error -32001: Session with given id not found.", "browser not connected", "timed out: CDP Page.navigate", "timed out: page load"] {
+        for e in ["cdp error -32001: Session with given id not found.", "browser not connected", "page session closed while Chrome worked on Page.navigate", "timed out: CDP Page.navigate", "timed out: page load"] {
             assert!(ride_out(e), "{e}");
         }
         assert!(!ride_out("selector missing"));
