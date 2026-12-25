@@ -71,8 +71,9 @@ fn all_filtered(read: i64, f: &FilterCounts) -> EmptyReason {
         (f.sensitive, "X marks them as sensitive", NextStep::StartAgain),
         (f.invalid, "they have no text", NextStep::StartAgain),
     ];
+    let is_each_post_filtered = i64::from(f.total()) >= read;
     let first_of_the_largest = causes.iter().rev().max_by_key(|(count, ..)| *count);
-    let Some((count, cause, next)) = first_of_the_largest.filter(|(count, ..)| *count > 0) else {
+    let Some((count, cause, next)) = first_of_the_largest.filter(|_| is_each_post_filtered) else {
         return EmptyReason::new("Scout stopped before it could score a post.", NextStep::StartAgain);
     };
     EmptyReason::new(format!("Scout skipped {count} of {read} posts because {cause}."), *next)

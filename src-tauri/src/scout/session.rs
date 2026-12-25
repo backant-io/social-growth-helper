@@ -468,11 +468,9 @@ async fn recover_stall(env: &ScoutEnv<'_>, session_id: &str, target: &str, follo
 }
 
 /// Switches to the 12h age window and lets posts dropped as stale be read again.
-fn widen_age(max_age_secs: &mut i64, seen: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
+fn widen_age(max_age_secs: &mut i64, second_look: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
     *max_age_secs = WIDE_MAX_AGE_SECS;
-    for id in stale_ids.drain(..) {
-        seen.remove(&id);
-    }
+    second_look.extend(stale_ids.drain(..));
 }
 
 /// Whether the target is an endless home timeline (For You / Following) rather than a finite profile page.
@@ -676,6 +674,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let mut ran_dry: Option<&'static str> = None;
     let mut switched_source = false;
     let mut stale_ids: Vec<String> = vec![];
+    let mut second_look: HashSet<String> = HashSet::new();
     let (mut target_idx, mut target_new) = (0usize, 0usize);
     let mut target_queued_start = 0i64;
     let mut reloaded_this_target = false;
@@ -723,7 +722,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
             let fallback = fallback_targets(if search_mode { "for_you" } else { &params.feed_source }, &watchlist);
             let step = if max_age_secs < WIDE_MAX_AGE_SECS {
-                widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+                widen_age(&mut max_age_secs, &mut second_look, &mut stale_ids);
                 "widen_age"
             } else if !switched_source && fallback != targets {
                 switched_source = true;
@@ -808,16 +807,15 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         let mut new_ids = 0;
         let mut candidates: Vec<Candidate> = vec![];
         for post in read.posts {
-            let Some(id) = post.id.clone() else {
-                filtered.invalid += 1;
-                continue;
-            };
-            if seen_in_session.contains(&id) {
+            let Some(id) = post.id.clone() else { continue };
+            let is_second_look = second_look.remove(&id);
+            if seen_in_session.contains(&id) && !is_second_look {
                 continue;
             }
             if fresh_evaluated >= params.max_posts || seen_in_session.len() as i64 >= scanned_ceiling {
                 break;
             }
+            filtered.stale -= u32::from(is_second_look);
             seen_in_session.insert(id.clone());
             new_ids += 1;
             target_new += 1;
@@ -854,7 +852,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
         }
         if max_age_secs == DEFAULT_MAX_AGE_SECS && queued == 0 && filtered.stale >= WIDEN_AGE_AFTER_STALE {
-            widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+            widen_age(&mut max_age_secs, &mut second_look, &mut stale_ids);
             log::info!("scout {session_id}: most posts were older than 6h and nothing is queued; widening to 12h");
         }
         let Some(no_views) = super::views::fill_missing_views(env, session_id, &mut candidates).await else { continue 'main };
@@ -1771,7 +1769,7 @@ mod tests {
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
         assert_eq!(s.reason, "queue_goal", "the same 9h-old posts queue once the window is 12h");
-        assert_eq!((s.filtered.stale, s.queued), (4, 4));
+        assert_eq!((s.filtered.stale, s.queued), (0, 4));
         assert_eq!(fallback_steps(&f), vec!["widen_age"]);
     }
 

@@ -130,6 +130,65 @@ async fn posts_whose_views_x_hides_are_counted_and_explained() {
 }
 
 #[tokio::test]
+async fn a_status_page_without_a_space_after_the_number_gives_the_views() {
+    let r = run(0.0, 2, Arc::new(UnconfiguredProvider), |js| {
+        if js.contains("posts.push") {
+            page((0..2).map(|i| { let mut p = post(i); p["metrics_label"] = json!("1 like"); p }).collect())
+        } else if js.contains("statusViews") {
+            json!({ "views": "45.6KViews" })
+        } else {
+            json!(null)
+        }
+    })
+    .await;
+    assert_eq!((r.summary.scored, r.summary.filtered.no_views), (2, 0));
+}
+
+fn aged(i: usize, hours: i64) -> Value {
+    let mut p = post(i);
+    p["time"] = json!(crate::util::format_unix(crate::util::now_epoch_secs() - hours * 3600));
+    p
+}
+
+#[tokio::test]
+async fn a_post_that_scout_reads_again_is_counted_one_time() {
+    let old = run(0.0, 200, Arc::new(UnconfiguredProvider), |js| if js.contains("posts.push") { page((0..35).map(|i| aged(i, 20)).collect()) } else { json!(null) }).await;
+    assert_eq!((old.summary.scanned, old.summary.filtered.stale), (35, 35));
+    assert_eq!(old.summary.why.unwrap().message, "Scout skipped 35 of 35 posts because they are too old for a good reply.");
+
+    let recent = run(0.0, 200, Arc::new(UnconfiguredProvider), |js| if js.contains("posts.push") { page((0..35).map(|i| aged(i, 9)).collect()) } else { json!(null) }).await;
+    assert_eq!((recent.summary.scanned, recent.summary.scored, recent.summary.filtered.stale), (35, 35, 0), "9 h is not too old after the change to 12 h");
+}
+
+#[tokio::test]
+async fn old_posts_that_x_does_not_show_again_stay_in_the_count() {
+    let reads = AtomicUsize::new(0);
+    let r = run(0.0, 200, Arc::new(UnconfiguredProvider), move |js| {
+        if !js.contains("posts.push") {
+            return json!(null);
+        }
+        page(if reads.fetch_add(1, Ordering::SeqCst) == 0 { (0..35).map(|i| aged(i, 20)).collect() } else { vec![] })
+    })
+    .await;
+    assert_eq!((r.summary.scanned, r.summary.filtered.stale), (35, 35));
+}
+
+#[tokio::test]
+async fn cards_without_an_id_do_not_make_an_impossible_number() {
+    let r = run(0.0, 20, Arc::new(UnconfiguredProvider), |js| {
+        if !js.contains("posts.push") {
+            return json!(null);
+        }
+        let mut cards: Vec<Value> = (0..3).map(|i| aged(i, 20)).collect();
+        cards.push(json!({ "text": "a card without a link" }));
+        page(cards)
+    })
+    .await;
+    assert_eq!(r.summary.filtered.total() as i64, r.summary.scanned);
+    assert_eq!(r.summary.why.unwrap().message, "Scout skipped 3 of 3 posts because they are too old for a good reply.");
+}
+
+#[tokio::test]
 async fn german_posts_are_scored_and_not_lost() {
     let r = run(0.0, 2, Arc::new(UnconfiguredProvider), |js| {
         if js.contains("posts.push") {

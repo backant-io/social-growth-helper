@@ -47,6 +47,12 @@ fn the_most_frequent_filter_is_the_reason() {
 }
 
 #[test]
+fn a_stop_before_the_first_score_is_not_explained_by_the_filter() {
+    let waiting = session("stopped", 8, 0, FilterCounts { promoted: 1, ..Default::default() });
+    assert_eq!(why(&waiting, &scoring(0.0)).message, "Scout stopped before it could score a post.");
+}
+
+#[test]
 fn a_near_miss_offers_a_limit_that_shows_the_best_post() {
     let s = session("duration", 40, 25, FilterCounts::default());
     let near = why(&s, &scoring(71.6));
