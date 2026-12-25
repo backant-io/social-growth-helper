@@ -1,4 +1,5 @@
-use super::repo::{self, QueueItem, SessionParams, SessionView};
+use super::history::{self, SessionView};
+use super::repo::{self, QueueItem, SessionParams};
 use super::session::{run_session, ActivityPause, ScoutEnv};
 use crate::control::{EventSink, StopSignal};
 use crate::error::{AppError, AppResult};
@@ -29,7 +30,7 @@ fn now_unix() -> i64 {
 pub fn scout_status(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<ScoutStatus> {
     let db = state.db.lock().unwrap();
     let running = p3.scout.lock().unwrap().as_ref().map(|s| s.session_id.clone());
-    Ok(ScoutStatus { running: running.is_some(), session_id: running, threshold: repo::get_threshold(&db)?, last_params: repo::last_params(&db)?, recent: repo::recent_sessions(&db, &state.profile_id, 5)? })
+    Ok(ScoutStatus { running: running.is_some(), session_id: running, threshold: repo::get_threshold(&db)?, last_params: repo::last_params(&db)?, recent: history::recent_sessions(&db, &state.profile_id, 5)? })
 }
 
 #[tauri::command]

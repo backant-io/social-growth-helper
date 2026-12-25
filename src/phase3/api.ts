@@ -8,6 +8,7 @@ import type {
   ChecklistReport,
   CompletionStatus,
   DraftView,
+  EmptyReason,
   JobResult,
   NotificationSettings,
   PacingConfig,
@@ -19,6 +20,7 @@ import type {
   ReplyVoice,
   ScoutStatus,
   SessionParams,
+  SessionView,
 } from "./types";
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -167,10 +169,21 @@ function put(d: DraftView): DraftView {
   return { ...d };
 }
 
+let previewSessions: SessionView[] = [];
+
+function previewEmptySession() {
+  const id = "s-live";
+  const sample = mem.queue.find((q) => q.session_id !== id);
+  mem.queue = mem.queue.filter((q) => q.session_id !== id);
+  if (sample) mem.queue.push({ ...sample, evaluation_id: "e-live", session_id: id, score: 68 });
+  const why: EmptyReason = { message: "Scout found no good post, because the best of 40 has a score of 68 and your limit is 72.", next: { kind: "lower_limit", limit: 65 } };
+  previewSessions = [{ id, started_at: now(), ended_at: now(), ended_reason: "stopped", max_duration_sec: 3600, max_posts: 200, stop_after_queued: 10, threshold: mem.threshold, posts_scanned: 40, posts_queued: 0, summary: null, why }];
+}
+
 export const p3 = {
   async scoutStatus(): Promise<ScoutStatus> {
     if (inTauri()) return call("scout_status");
-    return { running: mem.running, session_id: mem.running ? "s-live" : null, threshold: mem.threshold, last_params: null, recent: [] };
+    return { running: mem.running, session_id: mem.running ? "s-live" : null, threshold: mem.threshold, last_params: null, recent: previewSessions };
   },
   async scoutStart(params: SessionParams): Promise<string> {
     if (inTauri()) return call("scout_start", { params });
@@ -181,6 +194,7 @@ export const p3 = {
     if (inTauri()) return call("scout_stop");
     const wasRunning = mem.running;
     mem.running = false;
+    if (wasRunning) previewEmptySession();
     return wasRunning;
   },
   async scoutPause(paused: boolean): Promise<boolean> {
@@ -321,7 +335,7 @@ export const p3 = {
     return settings;
   },
   async completionStatus(): Promise<CompletionStatus> {
-    return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false };
+    return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false, drafting_problem: null, scoring_problem: null };
   },
   async retentionDays(): Promise<number> {
     return inTauri() ? call("retention_get") : mem.retention;

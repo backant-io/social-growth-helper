@@ -1,5 +1,7 @@
 //! The scout loop: scroll the feed, read cards, filter locally, score in batches, fill the queue.
 
+use super::drafting::{draft_queued, QueuedPost};
+use super::empty::{explain, EmptyReason, Scoring};
 use super::filter::{classify, FilterConfig, FilterCounts, DEFAULT_MAX_AGE_SECS};
 use super::hold::wait_until_clear;
 pub use super::hold::ActivityPause;
@@ -8,13 +10,11 @@ use super::model::{parse_metrics_label, parse_rfc3339_unix, velocity, FeedRead, 
 use super::outlier::{evaluate_outlier, OutlierSignals};
 use super::repo::{self, SessionParams};
 use super::search::{self, Lane};
-use super::score::{apply_outlier_and_preferences, build_scoring_prompt, calibration_note, heuristic_score, parse_scores, rubric_with_preferences, Candidate, Score, BATCH_SIZE};
-use crate::drafts::edit::DEFAULT_MAX_CHARS;
-use crate::drafts::generate::{self as draft_gen, GenRequest, Instruction};
-use crate::drafts::repo as draft_repo;
+use super::score::{calibration_note, rubric_with_preferences, Candidate, BATCH_SIZE};
+use super::scoring::{score_batch, ModelUse};
 use crate::browser::health::{report_halt, BrowserState};
 use crate::browser::service::{BrowserService, X_FOLLOWING_URL, X_HOME_URL};
-use crate::completion::{CompletionProvider, CompletionRequest, TaskSlot};
+use crate::completion::{CompletionProvider, TaskSlot};
 use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::formats::detect::{PostMetrics, ViralThresholds};
 use crate::formats::pipeline::{self, PostInput, PostSource};
@@ -135,6 +135,7 @@ pub struct SessionSummary {
     /// Per-keyword results of a keyword session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<KeywordStat>,
+    pub why: Option<EmptyReason>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -183,43 +184,6 @@ fn jitter(range: (u64, u64)) -> u64 {
     }
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0);
     range.0 + nanos % (range.1 - range.0 + 1)
-}
-
-async fn score_batch(env: &ScoutEnv<'_>, rubric: &str, batch: &[Candidate], prefs: &crate::storage::repo::Preferences, heuristic_count: &mut i64, model_name: &mut String) -> Option<Vec<(Candidate, Score, String)>> {
-    if env.should_stop() {
-        return None;
-    }
-    let ids: Vec<String> = batch.iter().filter_map(|c| c.post.id.clone()).collect();
-    let mut model = String::from("heuristic");
-    let mut by_id: Vec<Score> = vec![];
-    if env.completion.is_configured(TaskSlot::PostScoring) {
-        let (system, user) = build_scoring_prompt(rubric, batch);
-        let req = CompletionRequest::new(TaskSlot::PostScoring, system, user, true).with_slots(super::score::scoring_slots(rubric, batch)).with_images(super::score::batch_images(batch));
-        let res = env.cancellable(env.completion.complete(req)).await?;
-        if let Ok(c) = res {
-            by_id = parse_scores(&c.text, &ids);
-            model = c.model;
-        }
-    }
-    if env.should_stop() {
-        return None;
-    }
-    let mut out = vec![];
-    for c in batch {
-        let id = c.post.id.clone().unwrap_or_default();
-        let (s, m) = match by_id.iter().find(|s| s.id == id) {
-            Some(s) => (s.clone(), model.clone()),
-            None => {
-                *heuristic_count += 1;
-                (heuristic_score(c, prefs), "heuristic".to_string())
-            }
-        };
-        if m != "heuristic" {
-            *model_name = m.clone();
-        }
-        out.push((c.clone(), apply_outlier_and_preferences(s, c, prefs), m));
-    }
-    Some(out)
 }
 
 pub(crate) fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>, reply_authors: &[String]) -> super::outlier::OutlierReport {
@@ -324,7 +288,7 @@ async fn attach_thumbnails(env: &ScoutEnv<'_>, candidates: &mut [Candidate], bud
     }
 }
 
-fn record_activity(env: &ScoutEnv<'_>, kind: &str, title: &str, detail: Option<&str>, ok: Option<bool>) {
+pub(super) fn record_activity(env: &ScoutEnv<'_>, kind: &str, title: &str, detail: Option<&str>, ok: Option<bool>) {
     let db = env.db.lock().unwrap();
     crate::activity::record(&db, env.profile_id, kind, title, detail, ok, None);
 }
@@ -504,11 +468,9 @@ async fn recover_stall(env: &ScoutEnv<'_>, session_id: &str, target: &str, follo
 }
 
 /// Switches to the 12h age window and lets posts dropped as stale be read again.
-fn widen_age(max_age_secs: &mut i64, seen: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
+fn widen_age(max_age_secs: &mut i64, second_look: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
     *max_age_secs = WIDE_MAX_AGE_SECS;
-    for id in stale_ids.drain(..) {
-        seen.remove(&id);
-    }
+    second_look.extend(stale_ids.drain(..));
 }
 
 /// Whether the target is an endless home timeline (For You / Following) rather than a finite profile page.
@@ -664,8 +626,8 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let max_duration = Duration::from_secs(params.max_duration_sec.max(0) as u64);
     let mut seen_in_session: HashSet<String> = HashSet::new();
     let mut filtered = FilterCounts::default();
-    let (mut scored, mut queued, mut heuristic_scored) = (0i64, 0i64, 0i64);
-    let mut model_name = String::from("heuristic");
+    let (mut scored, mut queued, mut best_score) = (0i64, 0i64, 0f64);
+    let mut usage = ModelUse::default();
     let mut empty_scrolls = 0u32;
     let mut soft_errors = Strikes::default();
     let mut format_candidates = 0i64;
@@ -712,6 +674,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let mut ran_dry: Option<&'static str> = None;
     let mut switched_source = false;
     let mut stale_ids: Vec<String> = vec![];
+    let mut second_look: HashSet<String> = HashSet::new();
     let (mut target_idx, mut target_new) = (0usize, 0usize);
     let mut target_queued_start = 0i64;
     let mut reloaded_this_target = false;
@@ -759,7 +722,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
             let fallback = fallback_targets(if search_mode { "for_you" } else { &params.feed_source }, &watchlist);
             let step = if max_age_secs < WIDE_MAX_AGE_SECS {
-                widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+                widen_age(&mut max_age_secs, &mut second_look, &mut stale_ids);
                 "widen_age"
             } else if !switched_source && fallback != targets {
                 switched_source = true;
@@ -844,16 +807,15 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         let mut new_ids = 0;
         let mut candidates: Vec<Candidate> = vec![];
         for post in read.posts {
-            let Some(id) = post.id.clone() else {
-                filtered.invalid += 1;
-                continue;
-            };
-            if seen_in_session.contains(&id) {
+            let Some(id) = post.id.clone() else { continue };
+            let is_second_look = second_look.remove(&id);
+            if seen_in_session.contains(&id) && !is_second_look {
                 continue;
             }
             if fresh_evaluated >= params.max_posts || seen_in_session.len() as i64 >= scanned_ceiling {
                 break;
             }
+            filtered.stale -= u32::from(is_second_look);
             seen_in_session.insert(id.clone());
             new_ids += 1;
             target_new += 1;
@@ -890,10 +852,11 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
         }
         if max_age_secs == DEFAULT_MAX_AGE_SECS && queued == 0 && filtered.stale >= WIDEN_AGE_AFTER_STALE {
-            widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+            widen_age(&mut max_age_secs, &mut second_look, &mut stale_ids);
             log::info!("scout {session_id}: most posts were older than 6h and nothing is queued; widening to 12h");
         }
-        if !super::views::fill_missing_views(env, session_id, &mut candidates).await { continue 'main; }
+        let Some(no_views) = super::views::fill_missing_views(env, session_id, &mut candidates).await else { continue 'main };
+        filtered.no_views += no_views;
         read_reply_concentration(env, session_id, &mut candidates, &mut reply_budget).await;
         attach_thumbnails(env, &mut candidates, &mut thumb_budget).await;
         if env.should_stop() {
@@ -904,13 +867,13 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             if env.should_stop() {
                 continue 'main;
             }
-            let Some(results) = score_batch(env, &rubric, batch, &prefs, &mut heuristic_scored, &mut model_name).await else {
+            let Some(results) = score_batch(env, session_id, &rubric, batch, &prefs, &mut usage).await else {
                 continue 'main;
             };
             if env.should_stop() {
                 continue 'main;
             }
-            let mut to_draft: Vec<(String, String, String)> = vec![];
+            let mut to_draft: Vec<QueuedPost> = vec![];
             {
                 let db = env.db.lock().unwrap();
                 for (c, s, model) in results {
@@ -929,52 +892,15 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                         &c.outlier.breakout_flags,
                     ) {
                         scored += 1;
+                        best_score = best_score.max(s.score);
                         if s.score >= params.threshold {
                             queued += 1;
-                            to_draft.push((eval_id, s.angle, s.reasoning));
+                            to_draft.push(QueuedPost { evaluation_id: eval_id, angle: s.angle, reasoning: s.reasoning, is_cut_off: c.post.truncated, image: c.image });
                         }
                     }
                 }
             }
-            if env.completion.is_configured(TaskSlot::ReplyDrafting) && !to_draft.is_empty() {
-                for (eval_id, angle, reasoning) in to_draft {
-                    if env.should_stop() {
-                        continue 'main;
-                    }
-                    let prep = {
-                        let db = env.db.lock().unwrap();
-                        let Ok(draft_id) = draft_repo::create_for_evaluation(&db, env.profile_id, &eval_id) else { continue };
-                        let Ok(view) = draft_repo::get_view(&db, &draft_id) else { continue };
-                        if !view.edited_text.trim().is_empty() || !view.variants.is_empty() {
-                            continue;
-                        }
-                        let Ok(style) = draft_repo::load_style_for_generation(&db, env.profile_id, &view.post.text) else { continue };
-                        let context = draft_repo::post_context(&db, &view.post.observed_id).ok().flatten();
-                        Some((draft_id, view, style, context))
-                    };
-                    let Some((draft_id, view, style, context)) = prep else { continue };
-                    let req = GenRequest {
-                        quote: view.kind == "quote",
-                        handle: &view.post.handle,
-                        post_text: &view.post.text,
-                        max_chars: DEFAULT_MAX_CHARS,
-                        style: &style,
-                        instruction: Instruction::Fresh,
-                        current: None,
-                        angle: (!angle.trim().is_empty()).then_some(angle.as_str()),
-                        model_hint: None,
-                        context: context.as_deref(),
-                        why_working: (!reasoning.trim().is_empty()).then_some(reasoning.as_str()),
-                    };
-                    let Some(res) = env.cancellable(draft_gen::generate(&*env.completion, &req)).await else {
-                        continue 'main;
-                    };
-                    if let Ok(gen) = res {
-                        let db = env.db.lock().unwrap();
-                        let _ = draft_repo::add_variants(&db, &draft_id, &gen.variants, &gen.model);
-                    }
-                }
-            }
+            draft_queued(env, session_id, &to_draft, &mut usage).await;
         }
         if env.should_stop() {
             continue 'main;
@@ -1198,7 +1124,9 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     };
 
     let scanned = seen_in_session.len() as i64;
-    let summary = SessionSummary { reason: reason.clone(), scanned, scored, queued, filtered, model: model_name, heuristic_scored, format_candidates, keywords: keyword_stats };
+    let mut summary = SessionSummary { reason: reason.clone(), scanned, scored, queued, filtered, model: usage.model, heuristic_scored: usage.heuristic_scored, format_candidates, keywords: keyword_stats, why: None };
+    let has_model = env.completion.is_configured(TaskSlot::PostScoring);
+    summary.why = explain(&summary, &Scoring { limit: params.threshold, best: best_score, has_model, problem: usage.problem.as_deref() });
     {
         let db = env.db.lock().unwrap();
         let _ = repo::update_progress(&db, session_id, scanned, queued);
@@ -1208,7 +1136,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         env,
         "scout",
         &format!("Scout finished ({reason})"),
-        Some(&format!("{scanned} scanned, {scored} scored, {queued} queued, {format_candidates} viral format candidates")),
+        Some(&summary.why.as_ref().map_or_else(|| format!("{scanned} scanned, {scored} scored, {queued} queued, {format_candidates} viral format candidates"), |why| why.message.clone())),
         Some(!matches!(reason.as_str(), "browser_error" | "logged_out" | "challenge" | "suspended" | "locked")),
     );
     env.sink.emit("scout:finished", json!({ "session_id": session_id, "summary": summary }));
@@ -1221,7 +1149,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use crate::browser::mock::MockDriver;
     use crate::browser::ChromeLaunchConfig;
-    use crate::completion::{ScriptedProvider, UnconfiguredProvider};
+    use crate::completion::{CompletionRequest, ScriptedProvider, UnconfiguredProvider};
     use crate::control::CollectSink;
     use crate::drafts::repo::testutil::db;
     use serde_json::{json, Value};
@@ -1841,7 +1769,7 @@ mod tests {
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
         assert_eq!(s.reason, "queue_goal", "the same 9h-old posts queue once the window is 12h");
-        assert_eq!((s.filtered.stale, s.queued), (4, 4));
+        assert_eq!((s.filtered.stale, s.queued), (0, 4));
         assert_eq!(fallback_steps(&f), vec!["widen_age"]);
     }
 

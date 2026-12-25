@@ -7,7 +7,7 @@
 //! - Marked personal single-user only (`SEC-12`).
 
 use crate::llm::{
-    LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest, LlmRole, LlmUsage,
+    kind_of_cli_failure, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest, LlmRole, LlmUsage,
     ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
 };
 use crate::util::now_rfc3339;
@@ -251,7 +251,7 @@ pub fn build_vision_stream_payload(req: &LlmRequest) -> String {
         };
         for part in &msg.parts {
             match part {
-                LlmContentPart::Text { text } => {
+                LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => {
                     let full = match role_prefix {
                         Some(p) => format!("{p}{text}"),
                         None => text.clone(),
@@ -354,7 +354,7 @@ pub fn classify_cli_failure(stderr: &str, stdout: &str) -> LlmError {
         );
     }
     LlmError::new(
-        LlmErrorKind::ProviderDown,
+        kind_of_cli_failure(&combined),
         format!("Claude CLI failed: {}", combined.trim().chars().take(280).collect::<String>()),
     )
 }
@@ -529,7 +529,7 @@ impl LlmProvider for ClaudeCliProvider {
             parse_json_output(&stdout)
         };
 
-        let (text, structured_json, usage) = parsed.map_err(|e| LlmError::new(LlmErrorKind::ProviderDown, e))?;
+        let (text, structured_json, usage) = parsed.map_err(|e| classify_cli_failure(&e, ""))?;
         Ok(LlmRawResponse {
             text,
             structured_json,

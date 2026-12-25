@@ -425,7 +425,7 @@ function AdvancedRoutes({ routes, providers, onChanged }: { routes: TaskModelRou
   return (
     <details className="mt-4">
       <summary className="cursor-pointer text-xs text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-50">Advanced: fallbacks, reasoning, temperature, call limits</summary>
-      <p className={`mt-2 text-xs ${muted}`}>A fallback only runs when you set one here. Nothing falls back silently.</p>
+      <p className={`mt-2 text-xs ${muted}`}>When a model fails, the next connected model does the work. A subscription changes to an API key, which costs money for each request, only if you set it as the fallback here.</p>
       {msg && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{msg}</p>}
       <ul className="mt-2 space-y-4">
         {TASK_METAS.map((meta) => {
@@ -459,7 +459,7 @@ function AdvancedRoutes({ routes, providers, onChanged }: { routes: TaskModelRou
                   providers={providers}
                   value={{ providerAccountId: r.fallback_account_id, modelId: r.fallback_model_id }}
                   requireVision={meta.requiresVision}
-                  unsetLabel="No fallback (stop on failure)"
+                  unsetLabel="Next connected model"
                   compact
                   ariaLabel={`Fallback model for ${meta.label}`}
                   onChange={(sel) => upd(meta.id, { fallback_account_id: sel.providerAccountId, fallback_model_id: sel.modelId })}

@@ -44,7 +44,7 @@ pub const READ_POSTS_WITH_METRICS_JS: &str = r#"(() => {
       text: a.querySelector('[data-testid="tweetText"]')?.innerText || a.querySelector('div[lang][dir="auto"]')?.innerText || '',
       promoted: !!a.querySelector('[data-testid="placementTracking"]'),
       repost: !!a.querySelector('[data-testid="socialContext"]'),
-      metrics: a.querySelector('[role="group"][aria-label]')?.getAttribute('aria-label') || '',
+      metrics: ['[role="group"][aria-label]', 'a[href*="/analytics"][aria-label]'].map(sel => a.querySelector(sel)?.getAttribute('aria-label')).filter(Boolean).join(', '),
       time: a.querySelector('time')?.getAttribute('datetime') || null,
       name: (a.querySelector('[data-testid="User-Name"]')?.innerText || '').split('\n')[0],
       avatar: (() => {
@@ -102,34 +102,9 @@ pub struct RawPost {
     pub media: Vec<MediaItem>,
 }
 
-fn parse_count(raw: &str) -> Option<u64> {
-    let t = raw.trim().replace(',', "");
-    let (num, mult) = match t.chars().last()? {
-        'K' | 'k' => (&t[..t.len() - 1], 1_000.0),
-        'M' | 'm' => (&t[..t.len() - 1], 1_000_000.0),
-        'B' | 'b' => (&t[..t.len() - 1], 1_000_000_000.0),
-        _ => (t.as_str(), 1.0),
-    };
-    num.trim().parse::<f64>().ok().filter(|v| *v >= 0.0).map(|v| (v * mult).round() as u64)
-}
-
-/// Parses X's action-bar label, e.g. `"12 replies, 5 reposts, 1.2K likes, 3 bookmarks, 20K views"`.
 pub fn parse_metrics_label(label: &str) -> PostMetrics {
-    let mut m = PostMetrics::default();
-    for part in label.split(", ") {
-        let part = part.trim().to_lowercase();
-        let Some((count, kind)) = part.split_once(' ') else { continue };
-        let Some(n) = parse_count(count) else { continue };
-        match kind.trim_end_matches('.').trim() {
-            k if k.starts_with("repl") => m.replies = n,
-            k if k.starts_with("repost") || k.starts_with("retweet") => m.reposts = n,
-            k if k.starts_with("like") => m.likes = n,
-            k if k.starts_with("bookmark") => m.bookmarks = n,
-            k if k.starts_with("view") => m.views = Some(n),
-            _ => {}
-        }
-    }
-    m
+    let m = crate::scout::model::parse_metrics_label(label);
+    PostMetrics { likes: m.likes, reposts: m.reposts, replies: m.replies, bookmarks: m.bookmarks, views: (m.views > 0).then_some(m.views) }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,10 +170,8 @@ pub const READ_PROFILE_FOLLOWERS_JS: &str = r#"(() => {
 })()"#;
 
 pub fn parse_followers_label(label: &str) -> Option<u64> {
-    let token = label
-        .split_whitespace()
-        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
-    parse_count(token)
+    let start = label.find(|c: char| c.is_ascii_digit())?;
+    crate::scout::model::split_count(&label[start..]).0
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +230,17 @@ mod tests {
     fn parses_singular_labels_commas_and_millions() {
         let m = parse_metrics_label("1 reply, 1 repost, 1,234 likes, 2.5M views");
         assert_eq!((m.replies, m.reposts, m.likes, m.views), (1, 1, 1_234, Some(2_500_000)));
+    }
+
+    #[test]
+    fn german_labels_give_the_same_counts_as_english_labels() {
+        let en = parse_metrics_label("12 replies, 5 reposts, 1.2K likes, 3 bookmarks, 12,345 views");
+        let de = parse_metrics_label("12 Antworten, 5 Reposts, 1,2 Tsd. „Gefällt mir“-Angaben, 3 Lesezeichen, 12.345 Mal angezeigt");
+        assert_eq!(en, de);
+        assert_eq!(de.views, Some(12_345));
+        for (label, want) in [("1,234 Followers", 1_234), ("42.1K Followers", 42_100), ("1.234 Follower", 1_234), ("42,1 Tsd. Follower", 42_100), ("1,2 Mio. Follower", 1_200_000)] {
+            assert_eq!(parse_followers_label(label), Some(want), "{label}");
+        }
     }
 
     #[test]

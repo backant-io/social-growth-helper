@@ -1,6 +1,7 @@
 //! LLM Router, multi-lane providers, task routing, schema validation, and usage accounting (LLM-01..21).
 
 pub mod catalog;
+pub mod fallback;
 pub mod phase3_bridge;
 pub mod prompts;
 pub mod providers;
@@ -171,6 +172,7 @@ pub enum LlmRole {
 pub enum LlmContentPart {
     Text { text: String },
     ImageBase64 { media_type: String, data_base64: String },
+    AboutTheImages { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,7 +194,7 @@ impl LlmMessage {
         self.parts
             .iter()
             .filter_map(|p| match p {
-                LlmContentPart::Text { text } => Some(text.as_str()),
+                LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => Some(text.as_str()),
                 LlmContentPart::ImageBase64 { .. } => None,
             })
             .collect::<Vec<_>>()
@@ -226,6 +228,15 @@ pub struct LlmRequest {
 impl LlmRequest {
     pub fn has_images(&self) -> bool {
         self.messages.iter().any(LlmMessage::has_images)
+    }
+
+    pub fn without_optional_images(&self) -> Option<Self> {
+        let mut text_only = self.clone();
+        for message in &mut text_only.messages {
+            message.parts.retain(|p| matches!(p, LlmContentPart::Text { .. }));
+        }
+        let has_text = text_only.messages.iter().any(|m| !m.text_content().trim().is_empty());
+        (has_text && !self.task_type.requires_vision()).then_some(text_only)
     }
 }
 
@@ -283,6 +294,7 @@ pub struct ProviderStatus {
 pub enum LlmErrorKind {
     Offline,
     ProviderDown,
+    RequestRejected,
     AuthExpired,
     NotLoggedIn,
     RateLimited,
@@ -317,10 +329,13 @@ impl LlmError {
             self.kind,
             LlmErrorKind::Offline
                 | LlmErrorKind::ProviderDown
+                | LlmErrorKind::RequestRejected
                 | LlmErrorKind::RateLimited
                 | LlmErrorKind::AuthExpired
                 | LlmErrorKind::NotLoggedIn
                 | LlmErrorKind::BrowserNotRunning
+                | LlmErrorKind::InvalidConfig
+                | LlmErrorKind::UnsupportedCapability
         )
     }
 
@@ -328,6 +343,7 @@ impl LlmError {
         match self.kind {
             LlmErrorKind::Offline => "offline",
             LlmErrorKind::ProviderDown => "provider_down",
+            LlmErrorKind::RequestRejected => "request_rejected",
             LlmErrorKind::AuthExpired => "auth_expired",
             LlmErrorKind::NotLoggedIn => "not_logged_in",
             LlmErrorKind::RateLimited => "rate_limited",
@@ -340,6 +356,23 @@ impl LlmError {
             LlmErrorKind::Other => "other",
         }
     }
+}
+
+const OUT_OF_CREDIT: [&str; 3] = ["credit balance", "usage limit", "spend limit"];
+
+pub fn kind_of_http_failure(status: u16, detail: &str) -> LlmErrorKind {
+    let detail = detail.to_lowercase();
+    if status == 402 || OUT_OF_CREDIT.iter().any(|sign| detail.contains(sign)) {
+        return LlmErrorKind::RateLimited;
+    }
+    let is_about_this_request = matches!(status, 400 | 413 | 422) && !detail.contains("model not found");
+    if is_about_this_request { LlmErrorKind::RequestRejected } else { LlmErrorKind::ProviderDown }
+}
+
+pub fn kind_of_cli_failure(output: &str) -> LlmErrorKind {
+    let lower = output.to_lowercase();
+    let is_rejected = ["api error: 400", "api error: 413", "prompt is too long"].iter().any(|sign| lower.contains(sign));
+    kind_of_http_failure(if is_rejected { 400 } else { 500 }, &lower)
 }
 
 pub fn classify_reqwest_error(provider: &str, err: &reqwest::Error) -> LlmError {

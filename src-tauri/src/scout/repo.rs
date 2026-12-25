@@ -170,6 +170,11 @@ pub fn upsert_observed(
     Ok(id)
 }
 
+pub fn complete_post_text(conn: &Connection, observed_id: &str, text: &str) -> AppResult<()> {
+    conn.execute("UPDATE observed_posts SET text = ?2 WHERE id = ?1", params![observed_id, text])?;
+    Ok(())
+}
+
 pub fn has_evaluation(conn: &Connection, profile_id: &str, platform_post_id: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM scout_evaluations e JOIN observed_posts o ON o.id = e.observed_post_id
@@ -278,45 +283,6 @@ pub fn finish_session(conn: &Connection, id: &str, reason: &str, summary_json: &
 /// Closes sessions left open by a crash or force-quit so the UI never shows a ghost run.
 pub fn close_orphans(conn: &Connection) -> AppResult<usize> {
     Ok(conn.execute("UPDATE scout_sessions SET ended_at = ?1, ended_reason = 'interrupted' WHERE ended_at IS NULL", [now_rfc3339()])?)
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SessionView {
-    pub id: String,
-    pub started_at: String,
-    pub ended_at: Option<String>,
-    pub ended_reason: Option<String>,
-    pub max_duration_sec: i64,
-    pub max_posts: i64,
-    pub stop_after_queued: Option<i64>,
-    pub threshold: f64,
-    pub posts_scanned: i64,
-    pub posts_queued: i64,
-    pub summary: Option<serde_json::Value>,
-}
-
-pub fn recent_sessions(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<SessionView>> {
-    let mut st = conn.prepare(
-        "SELECT id, started_at, ended_at, ended_reason, max_duration_sec, max_posts, stop_after_queued, threshold, posts_scanned, posts_queued, summary_json
-         FROM scout_sessions WHERE profile_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2",
-    )?;
-    let rows = st.query_map(params![profile_id, limit], |r| {
-        let summary: Option<String> = r.get(10)?;
-        Ok(SessionView {
-            id: r.get(0)?,
-            started_at: r.get(1)?,
-            ended_at: r.get(2)?,
-            ended_reason: r.get(3)?,
-            max_duration_sec: r.get(4)?,
-            max_posts: r.get(5)?,
-            stop_after_queued: r.get(6)?,
-            threshold: r.get(7)?,
-            posts_scanned: r.get(8)?,
-            posts_queued: r.get(9)?,
-            summary: summary.and_then(|s| serde_json::from_str(&s).ok()),
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -612,6 +578,6 @@ mod tests {
         let (conn, profile) = db();
         create_session(&conn, &profile, &params_ok()).unwrap();
         assert_eq!(close_orphans(&conn).unwrap(), 1);
-        assert_eq!(recent_sessions(&conn, &profile, 5).unwrap()[0].ended_reason.as_deref(), Some("interrupted"));
+        assert_eq!(super::super::history::recent_sessions(&conn, &profile, 5).unwrap()[0].ended_reason.as_deref(), Some("interrupted"));
     }
 }
