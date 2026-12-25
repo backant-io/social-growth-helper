@@ -59,10 +59,32 @@ describe("Today", () => {
     find("region", "Progress");
   });
 
-  it("offers one reply under a strong post, and sends it only after a click", async () => {
+  async function reachGoals() {
     vi.spyOn(inboxApiModule, "inboxApi").mockImplementation(() => ({ ...createMockInbox(), list: async () => [] }));
     const summary = await api.summary();
     api = { ...api, summary: async () => ({ ...summary, replies_today: 10, posts_today: 1 }) };
+  }
+
+  it("does not offer the reply again after the user skipped it", async () => {
+    await reachGoals();
+    await open();
+    await press("button", "Add a reply");
+    await press("button", "Skip this post", find("dialog", "Reply under your post"));
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.body.textContent).not.toContain("Add a reply under your strong post");
+  });
+
+  it("keeps the dialog and says why when the skip fails", async () => {
+    await reachGoals();
+    api = { ...api, skipFollowUp: () => Promise.reject(new Error("The database is locked.")) };
+    await open();
+    await press("button", "Add a reply");
+    await press("button", "Skip this post", find("dialog", "Reply under your post"));
+    expect(find("dialog", "Reply under your post").textContent).toContain("The database is locked.");
+  });
+
+  it("offers one reply under a strong post, and sends it only after a click", async () => {
+    await reachGoals();
     const send = vi.spyOn(p3, "publishDraft");
     await open();
     await press("button", "Add a reply");
@@ -75,5 +97,13 @@ describe("Today", () => {
     api.followUp = async () => null;
     await press("button", "Close", dialog);
     expect(document.body.textContent).not.toContain("Add a reply under your strong post");
+  });
+
+  it("opens the session that runs in place of a second one", async () => {
+    vi.spyOn(p3, "scoutQueue").mockResolvedValue([]);
+    vi.spyOn(p3, "scoutStatus").mockResolvedValue({ running: true, session_id: "s1", threshold: 72, last_params: null, recent: [] });
+    await open();
+    await press("button", "Open Scout");
+    expect(visited).toEqual([{ section: "scout", setup: false }]);
   });
 });

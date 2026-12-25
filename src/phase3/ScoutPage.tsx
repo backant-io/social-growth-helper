@@ -58,6 +58,7 @@ export function ScoutPage({ startOpen, go }: Props) {
     setRunning(status.running);
     setSessionId(status.running ? status.session_id : null);
     if (status.running) {
+      setSetup(false);
       const n = status.last_params?.stop_after_queued;
       if (n) setSessionTarget(n);
     } else {
@@ -259,7 +260,7 @@ export function ScoutPage({ startOpen, go }: Props) {
         </p>
       )}
 
-      {setup && (
+      {setup && (loaded || error) && (
         <Modal
           title="Start scouting"
           onClose={() => !busy && setSetup(false)}

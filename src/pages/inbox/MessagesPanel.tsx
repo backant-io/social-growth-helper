@@ -7,12 +7,13 @@ import { useLoaded } from "../../lib/useLoaded";
 
 const loadQueue = () => autoDmApi().queue();
 
-function NewMessage({ isBusy, onAdd }: { isBusy: boolean; onAdd: (handle: string, reason: string) => Promise<void> }) {
+function NewMessage({ isBusy, onAdd }: { isBusy: boolean; onAdd: (handle: string, reason: string) => Promise<boolean> }) {
   const [handle, setHandle] = useState("");
   const [reason, setReason] = useState("");
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void onAdd(handle, reason).then(() => {
+    void onAdd(handle, reason).then((isAdded) => {
+      if (!isAdded) return;
       setHandle("");
       setReason("");
     });
@@ -37,7 +38,7 @@ function NewMessage({ isBusy, onAdd }: { isBusy: boolean; onAdd: (handle: string
   );
 }
 
-function MessageRow({ draft, isBusy, onSend, onDiscard }: { draft: AutoDmDraft; isBusy: boolean; onSend: (text: string) => void; onDiscard: () => void }) {
+function MessageRow({ draft, isBusy, onText, onSend, onDiscard }: { draft: AutoDmDraft; isBusy: boolean; onText: (text: string) => void; onSend: (text: string) => void; onDiscard: () => void }) {
   const online = useOnlineStatus();
   const [text, setText] = useState(draft.edited_text);
   const line = dmStatusLine(draft);
@@ -52,7 +53,10 @@ function MessageRow({ draft, isBusy, onSend, onDiscard }: { draft: AutoDmDraft; 
         style={{ fieldSizing: "content", minHeight: "3.5rem" } as CSSProperties}
         value={text}
         readOnly={isBusy}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          onText(e.target.value);
+        }}
       />
       <div className="flex items-center justify-between gap-2">
         <p aria-live="polite" className={`text-sm ${draft.status === "failed" ? danger : muted}`}>
@@ -86,8 +90,10 @@ export function MessagesPanel() {
     try {
       setResult(await work());
       await queue.reload();
+      return true;
     } catch (e) {
       setError(errorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -102,10 +108,13 @@ export function MessagesPanel() {
       await api.suggest({ recipient_handle: handle, trigger_kind: "prior_ask", trigger_note: reason });
       return null;
     });
+  const keepText = (draft: AutoDmDraft, text: string) => {
+    if (text.trim()) void api.edit(draft.id, text).then(() => setError(null), (e) => setError(errorText(e)));
+  };
   const send = ({ draft, text }: { draft: AutoDmDraft; text: string }) => {
     setConfirming(null);
     void run(async () => {
-      if (text !== draft.edited_text) await api.edit(draft.id, text);
+      await api.edit(draft.id, text);
       const sent = await api.send(draft.id, text);
       return sent.status === "failed" ? null : `${dmStatusLine(sent) ?? "Sent"} · @${sent.recipient_handle}`;
     });
@@ -147,6 +156,7 @@ export function MessagesPanel() {
               key={`${draft.id}:${draft.status}`}
               draft={draft}
               isBusy={isBusy}
+              onText={(text) => keepText(draft, text)}
               onSend={(text) => setConfirming({ draft, text })}
               onDiscard={() =>
                 void run(async () => {

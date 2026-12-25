@@ -22,6 +22,7 @@ const loadSummary = () => todayApi().summary();
 const loadInbox = () => inboxApi().list();
 const loadQueue = () => creatorApi().queueList();
 const loadScout = () => p3.scoutQueue();
+const loadSession = () => p3.scoutStatus();
 const loadCompletion = () => p3.completionStatus();
 const loadBrowser = () => api.browserInfo();
 const loadWorked = () => growthApi().whatWorked();
@@ -92,6 +93,12 @@ function GoalsDialog({ summary, onClose, onSaved }: { summary: TodaySummary; onC
 }
 
 function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { offer: Offer; canDraft: boolean; onClose: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const skip = () =>
+    void todayApi()
+      .skipFollowUp(followUp)
+      .then(onClose)
+      .catch((e) => setError(errorText(e)));
   const item = postAsQueueItem({ id: followUp.draft_id, handle: "you", name: null, avatarUrl: null, text: postText, postedAt: null, url: "", draftId: followUp.draft_id, draftText: followUp.text });
   return (
     <Modal
@@ -105,7 +112,12 @@ function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { 
       }
     >
       <p className={`mb-3 line-clamp-3 text-sm ${muted}`}>{postText}</p>
-      <ReplyBox item={item} canDraft={canDraft} openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={onClose} onChanged={() => undefined} />
+      <ReplyBox item={item} canDraft={canDraft} openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={skip} onChanged={() => undefined} />
+      {error && (
+        <p role="alert" className={`mt-3 text-sm ${danger}`}>
+          {error}
+        </p>
+      )}
     </Modal>
   );
 }
@@ -115,6 +127,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const inbox = useLoaded(loadInbox, EVENTS);
   const queue = useLoaded(loadQueue, EVENTS);
   const scout = useLoaded(loadScout, EVENTS);
+  const session = useLoaded(loadSession, EVENTS);
   const completion = useLoaded(loadCompletion, SETUP_EVENTS);
   const browser = useLoaded(loadBrowser, SETUP_EVENTS);
   const worked = useLoaded(loadWorked, EVENTS);
@@ -124,8 +137,8 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const [openOffer, setOpenOffer] = useState<Offer | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const reads = [summary, inbox, queue, scout, completion, browser, worked, suggestions, followUp];
-  const isLoading = [inbox, queue, scout, completion].some(({ value, error: failure }) => value === null && failure === null);
+  const reads = [summary, inbox, queue, scout, session, completion, browser, worked, suggestions, followUp];
+  const isLoading = [inbox, queue, scout, session, completion].some(({ value, error: failure }) => value === null && failure === null);
   const problem = error ?? reads.find(({ error: failure }) => failure)?.error;
   const offer = followUp.value?.offer ?? null;
   const canDraft = completion.value?.drafting ?? false;
@@ -156,6 +169,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     waitingReplies: inbox.value?.filter((item) => item.status === "waiting").length ?? 0,
     isQueueDue: queueIsDue(queue.value ?? []),
     scoutPosts: scout.value?.length ?? 0,
+    isScouting: session.value?.running ?? false,
     bestPattern: worked.value?.patterns[0]?.text ?? null,
     followUpFor: offer?.postText ?? null,
     suggestions: suggestions.value ?? 0,

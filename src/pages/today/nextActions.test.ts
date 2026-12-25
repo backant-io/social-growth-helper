@@ -4,14 +4,13 @@ import type { TodaySummary } from "../../lib/todayApi";
 import { doneLine, nextActions, recentPosts, type TodayInput } from "./nextActions";
 
 const summary = (over: Partial<TodaySummary> = {}): TodaySummary => ({ replies_today: 4, reply_goal: 10, posts_today: 0, post_goal: 1, streak_days: 2, followers: 100, followers_change_7d: 3, ...over });
-const input = (over: Partial<TodayInput> = {}): TodayInput => ({ summary: summary(), isSetupOpen: false, isSignedIn: true, hasModel: true, waitingReplies: 0, isQueueDue: false, scoutPosts: 0, bestPattern: null, followUpFor: null, suggestions: 0, ...over });
+const input = (over: Partial<TodayInput> = {}): TodayInput => ({ summary: summary(), isSetupOpen: false, isSignedIn: true, hasModel: true, waitingReplies: 0, isQueueDue: false, scoutPosts: 0, isScouting: false, bestPattern: null, followUpFor: null, suggestions: 0, ...over });
 const ids = (over: Partial<TodayInput> = {}) => nextActions(input(over)).map(({ id }) => id);
 const own = (over: Partial<OwnPost>): OwnPost => ({ platform_post_id: "1", text: "t", posted_at: null, url: "", template_id: null, template_name: null, template_from: null, has_media: null, answered_first_hour: null, impressions: null, likes: 0, replies: 0, reposts: 0, bookmarks: 0, mature: true, score: null, ...over });
 
 describe("the next actions of the day", () => {
   it("shows only the setup while the setup is open, because nothing else can work", () => {
-    expect(ids({ isSetupOpen: true, isSignedIn: false, hasModel: false })[0]).toBe("setup");
-    expect(ids({ isSetupOpen: true, isSignedIn: false, hasModel: false })).not.toContain("sign-in");
+    expect(ids({ isSetupOpen: true, isSignedIn: false, hasModel: false, waitingReplies: 2, isQueueDue: true, followUpFor: "the post", suggestions: 3 })).toEqual(["setup"]);
   });
 
   it("puts the missing X login and AI first", () => {
@@ -25,6 +24,12 @@ describe("the next actions of the day", () => {
   it("starts Scout when no post is left and the goal is open", () => {
     const [first] = nextActions(input());
     expect(first).toMatchObject({ id: "scout-start", detail: "6 replies to your goal", step: { kind: "go", place: { section: "scout", setup: true } } });
+  });
+
+  it("shows the session that already runs, because a second one cannot start", () => {
+    const [first] = nextActions(input({ isScouting: true }));
+    expect(first).toMatchObject({ id: "scout-running", button: "Open Scout", step: { kind: "go", place: { section: "scout", setup: false } } });
+    expect(ids({ isScouting: true, scoutPosts: 2 })).toEqual(["scout", "write"]);
   });
 
   it("offers the queued post in place of a new one", () => {
