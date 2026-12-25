@@ -1,0 +1,157 @@
+use crate::desk::{not_built, until, Desk};
+use crate::read::scout;
+use serde_json::{json, Value};
+
+pub async fn draft(d: &Desk, mode: &str, text: &str) -> (String, Value) {
+    let queue = scout(d, "for_you", &[]).await;
+    let view = d.call("draft_open", json!({ "evaluationId": queue[0]["evaluation_id"] })).await;
+    let id = view["id"].as_str().expect("the id of the draft").to_string();
+    d.call("draft_set_mode", json!({ "draftId": id, "mode": mode })).await;
+    d.call("draft_save_edit", json!({ "draftId": id, "text": text })).await;
+    (id, view["post"]["platform_post_id"].clone())
+}
+
+pub async fn finished(d: &Desk, id: &str) -> Value {
+    until("the result of the draft", 60, || async {
+        let view = d.call("draft_get", json!({ "draftId": id })).await;
+        (!["draft", "queued_for_publish", "publishing"].iter().any(|s| view["status"] == *s)).then_some(view)
+    })
+    .await
+}
+
+pub fn link(post: &Value) -> Value {
+    json!(format!("https://x.com/{}/status/{}", post["handle"].as_str().expect("a handle"), post["id"].as_str().expect("an id")))
+}
+
+fn shows_posted(shown: &Value, post: &Value) {
+    assert_eq!((&shown["status"], &shown["published_url"]), (&json!("published"), &link(post)), "{shown}");
+}
+
+pub async fn own_post(d: &Desk, text: &str) -> Value {
+    let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
+    d.call("creator_publish", json!({ "id": id, "expectedText": text })).await
+}
+
+pub async fn reply_from_scout(d: Desk) {
+    d.log_in().await;
+    let text = "We removed the queue and kept one table.";
+    let (id, target) = draft(&d, "reply", text).await;
+    d.call("publish_draft", json!({ "draftId": id, "confirmedText": text, "confirmedMode": "reply" })).await;
+    let view = finished(&d, &id).await;
+    let post = d.x.sent_one_time(text).await;
+    assert_eq!(post["reply_to"], target);
+    shows_posted(&view, &post);
+}
+
+pub async fn quote_in_german(d: Desk) {
+    d.x.set(json!({ "lang": "de" })).await;
+    d.log_in().await;
+    let text = "This is the part that most teams skip.";
+    let (id, target) = draft(&d, "quote", text).await;
+    d.call("publish_draft", json!({ "draftId": id, "confirmedText": text, "confirmedMode": "quote" })).await;
+    let view = finished(&d, &id).await;
+    assert_eq!(view["status"], "published", "{view}");
+    let post = d.x.sent_one_time(text).await;
+    assert_eq!((&post["quote"], &post["reply_to"]), (&target, &Value::Null));
+    shows_posted(&view, &post);
+}
+
+pub async fn post_with_media(d: Desk) {
+    d.log_in().await;
+    let text = "I log every reply that I write. Here is week one.";
+    let picture = d.home.join("week-one.png");
+    std::fs::write(&picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
+    let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
+    d.call("creator_set_media", json!({ "id": id, "paths": [picture] })).await;
+    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text })).await;
+    assert_eq!(shown["status"], "published", "{shown}");
+    let post = d.x.sent_one_time(text).await;
+    assert_eq!(post["media"].as_array().map(Vec::len), Some(1));
+    assert_eq!(d.x.state().await["uploads"], json!([{ "name": "week-one.png", "bytes": include_bytes!("../../icons/32x32.png").len() }]));
+    shows_posted(&shown, &post);
+}
+
+const PARTS: [&str; 3] = ["Three things I learned in 30 days.", "First: answer people, not posts.", "Second: write down what worked."];
+
+async fn thread_drafts(d: &Desk) -> Value {
+    let mut ids = vec![];
+    for text in PARTS {
+        ids.push(d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone());
+    }
+    json!({ "ids": ids, "expectedTexts": PARTS })
+}
+
+async fn is_one_thread(d: &Desk) -> Vec<Value> {
+    let mut thread: Vec<Value> = vec![];
+    for (i, text) in PARTS.iter().enumerate() {
+        let (posts, _) = d.x.posts_and_clicks(text).await;
+        assert_eq!(posts.len(), 1, "part {} is on X {} times", i + 1, posts.len());
+        assert_eq!(posts[0]["reply_to"], thread.last().map_or(Value::Null, |above| above["id"].clone()), "part {} answers the part before it", i + 1);
+        thread.push(posts[0].clone());
+    }
+    thread
+}
+
+pub async fn thread(d: Desk) {
+    d.log_in().await;
+    let drafts = thread_drafts(&d).await;
+    let shown = d.call_if_built("creator_publish_thread", drafts).await;
+    for (i, post) in is_one_thread(&d).await.iter().enumerate() {
+        shows_posted(&shown[i], post);
+    }
+    assert!(d.x.clicks("send").await <= PARTS.len(), "more clicks than parts");
+}
+
+pub async fn thread_continues_after_a_failed_part(d: Desk) {
+    d.log_in().await;
+    let drafts = thread_drafts(&d).await;
+    d.x.fault("refuse", json!("First:")).await;
+    let shown = d.call_if_built("creator_publish_thread", drafts.clone()).await;
+    let first = d.x.posts_and_clicks(PARTS[0]).await.0;
+    shows_posted(&shown[0], first.first().expect("part 1 stays on X"));
+    assert!(shown[1]["status"] != "published" && shown[2]["status"] != "published", "{shown}");
+    assert!(d.x.posts_and_clicks(PARTS[2]).await.0.is_empty(), "part 3 waits for part 2");
+
+    d.x.fault("refuse", json!("")).await;
+    if shown[1]["status"] == "unconfirmed" {
+        d.call("publish_is_not_on_x", json!({ "draftId": drafts["ids"][1] })).await;
+    }
+    d.call("creator_publish_thread", drafts).await;
+    is_one_thread(&d).await;
+}
+
+pub async fn direct_message(d: Desk) {
+    d.log_in().await;
+    let text = "Here is the checklist that you asked for.";
+    d.call("auto_dm_save_settings", json!({ "settings": { "enabled": true, "daily_cap": 5 } })).await;
+    let draft = d.call("auto_dm_suggest", json!({ "input": { "recipient_handle": "cleo_ships", "trigger_kind": "prior_ask", "trigger_note": "asked for the checklist", "text": text } })).await;
+    let shown = d.call("auto_dm_send", json!({ "id": draft["id"], "expectedText": text })).await;
+    let state = d.x.state().await;
+    if shown["status"] == "confirmed" && state["dms"] == json!([]) && d.x.opened("/messages").await == 0 {
+        not_built("auto_dm_send does not send the message to X");
+    }
+    let messages: Vec<(&Value, &Value)> = state["dms"].as_array().expect("a list").iter().map(|m| (&m["with"], &m["text"])).collect();
+    assert_eq!(messages, [(&json!("cleo_ships"), &json!(text))], "{shown}");
+    assert_eq!((&shown["status"], d.x.clicks("dm").await), (&json!("sent"), 1), "{shown}");
+    let again = d.try_call("auto_dm_send", json!({ "id": draft["id"], "expectedText": text })).await;
+    assert_eq!((again.is_err(), d.x.clicks("dm").await), (true, 1), "a second click sends nothing");
+}
+
+pub async fn buttons(d: Desk) {
+    d.log_in().await;
+    let post = scout(&d, "for_you", &[]).await[0]["post"].clone();
+    let press = |action: &'static str, undo: bool| {
+        let id = post["observed_id"].clone();
+        let d = &d;
+        async move { d.call("engage_action", json!({ "observedPostId": id, "action": action, "undo": undo })).await }
+    };
+    for (action, control, undo) in [("like", "like", "unlike"), ("bookmark", "bookmark", "removeBookmark"), ("repost", "retweetConfirm", "unretweetConfirm")] {
+        for (undone, what) in [(false, control), (true, undo)] {
+            let result = press(action, undone).await;
+            assert_eq!((&result["ok"], d.x.clicks(what).await), (&json!(true), 1), "{action} undo={undone}: {result}");
+            let state = d.x.state().await;
+            let mine = state["posts"].as_array().expect("posts").iter().find(|p| p["id"] == post["platform_post_id"]).expect("the post")["mine"][action].clone();
+            assert_eq!(mine, json!(!undone), "{action} on X");
+        }
+    }
+}

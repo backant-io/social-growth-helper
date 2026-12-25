@@ -1,0 +1,25 @@
+body { margin: 0; font: 15px/1.35 -apple-system, "Helvetica Neue", sans-serif; color: #0f1419; background: #fff; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 6px 10px; cursor: pointer; }
+button[aria-disabled="true"] { opacity: 0.4; }
+#react-root { display: grid; grid-template-columns: 220px 600px; }
+nav { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 14px; padding: 12px; box-sizing: border-box; border-right: 1px solid #eff3f4; }
+nav > :last-child { margin-top: auto; text-align: left; }
+main { border-right: 1px solid #eff3f4; min-height: 100vh; }
+[role="tablist"] { display: flex; justify-content: space-around; border-bottom: 1px solid #eff3f4; }
+[role="tab"][aria-selected="true"] { font-weight: 700; }
+article, .composer, header, .row { padding: 12px 16px; border-bottom: 1px solid #eff3f4; }
+article { min-height: 150px; }
+article img { width: 40px; height: 40px; background: #cfd9de; border-radius: 6px; }
+[role="group"] { display: flex; justify-content: space-between; margin-top: 10px; }
+[data-kind="quote"] { border: 1px solid #cfd9de; border-radius: 12px; padding: 8px; margin-top: 8px; }
+[contenteditable] { min-height: 48px; font-size: 20px; outline: 0; white-space: pre-wrap; }
+[contenteditable]:empty::before { content: attr(data-hint); color: #536471; }
+.send { background: #0f1419; color: #fff; border-radius: 99px; padding: 8px 18px; }
+.mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 5; }
+[role="dialog"] { position: fixed; top: 60px; left: 50%; width: 600px; margin-left: -300px; background: #fff; border-radius: 16px; z-index: 6; }
+[role="menu"] { position: fixed; background: #fff; box-shadow: 0 0 12px rgba(0, 0, 0, 0.3); border-radius: 12px; z-index: 7; }
+[role="menuitem"] { display: block; padding: 12px 18px; font-weight: 700; cursor: pointer; }
+.toast { position: fixed; bottom: 30px; left: 50%; margin-left: -140px; background: #1d9bf0; color: #fff; padding: 12px 20px; border-radius: 6px; z-index: 8; }
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 16px; }
+.cards > div { border: 1px solid #eff3f4; border-radius: 12px; padding: 12px; }

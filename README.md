@@ -29,6 +29,23 @@ Live checks that open real Chrome or write under the real app data directory are
 cargo test --manifest-path src-tauri/Cargo.toml --test live_chrome -- --ignored --nocapture --test-threads=1
 ```
 
+### End-to-end tests with a local copy of X
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --test e2e            # all parts, in parallel, about one minute
+cargo test --manifest-path src-tauri/Cargo.toml --test e2e -- thread  # only the parts with this word in the name
+```
+
+The tests call the real Tauri commands by name, with a temporary data folder and real headless Chrome. They need macOS, Google Chrome, Node and `openssl`. Nothing goes to X: `e2e/x.mjs` serves a copy of its pages on 127.0.0.1, Chrome opens it as `x.com` (`--host-resolver-rules`), and all other hosts are blocked. The app itself also has no network in these tests. Its keys are only in memory, so the app and Chrome do not use the Keychain.
+
+- `e2e/x.mjs` and `e2e/page.js`: login, home, search, post, composer, reply, quote, thread, mentions, messages, profile, post analytics and account analytics, in English and German. The copy never ignores a second click on Post: two clicks make two posts, so a test can see them.
+- Faults that a test can switch on: `invalid_response`, `bad_worker`, `slow_ms`, `selectors`, `confirm` (`toast` or `none`) and `refuse`.
+- `src-tauri/tests/e2e/parts.rs`: the list of the parts. A part in `NOT_BUILT_YET` waits for a command that does not exist. When the command exists, the run is red until you delete the name from that list.
+
+The copy uses the selectors of `src-tauri/src/selectors.rs`. It proves what the app does with these pages. It does not prove that X still has the same pages.
+
+To look at the copy, start `node e2e/x.mjs 4443` and open Chrome with a new `--user-data-dir`, `--ignore-certificate-errors` and `--host-resolver-rules="MAP x.com 127.0.0.1:4443, MAP *.twimg.com 127.0.0.1:4443, MAP * ~NOTFOUND"`.
+
 ## Package (macOS arm64)
 
 ```bash
