@@ -6,6 +6,7 @@
 //! `Phase3State::set_completion`. Until then [`UnconfiguredProvider`] reports every slot as unset and the
 //! features degrade: scout falls back to a local heuristic score and drafts are written by hand.
 
+use crate::llm::fallback::ModelProblem;
 use serde::Serialize;
 use std::sync::Mutex;
 
@@ -97,12 +98,17 @@ pub enum CompletionError {
     NotConfigured(TaskSlot),
     #[error("model call failed: {0}")]
     Failed(String),
+    #[error("This post has no text that a draft can answer. Write the reply yourself.")]
+    NothingToAnswer,
 }
 
 #[async_trait::async_trait]
 pub trait CompletionProvider: Send + Sync {
     /// Whether the slot has a model chosen (LLM-21 unset-route guard).
     fn is_configured(&self, task: TaskSlot) -> bool;
+    fn problem(&self, _task: TaskSlot) -> Option<ModelProblem> {
+        None
+    }
     async fn complete(&self, req: CompletionRequest) -> Result<Completion, CompletionError>;
 }
 

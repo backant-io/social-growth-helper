@@ -2,6 +2,7 @@
 //! vision fallback all run through the user's task routes, rate guards and fallbacks (LLM-15, LLM-20).
 
 use super::catalog::merge_catalog;
+use super::fallback::ModelProblem;
 use super::prompts::{get_active_prompt, resolve_prompt};
 use super::repo::{get_task_route, list_provider_accounts};
 use super::router::{LlmRouter, RouteOverride};
@@ -88,6 +89,13 @@ impl CompletionProvider for RouterCompletion {
     fn is_configured(&self, task: TaskSlot) -> bool {
         let conn = self.db.lock().unwrap();
         get_task_route(&conn, task_type(task)).map(|r| r.provider_account_id.is_some() && r.model_id.is_some()).unwrap_or(false)
+    }
+
+    fn problem(&self, task: TaskSlot) -> Option<ModelProblem> {
+        self.router.problem(&self.db.lock().unwrap(), task_type(task)).unwrap_or_else(|e| {
+            log::warn!("could not read the state of the AI models: {e}");
+            None
+        })
     }
 
     async fn complete(&self, req: CompletionRequest) -> Result<Completion, CompletionError> {

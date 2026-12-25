@@ -5,6 +5,7 @@ use crate::browser::health::BrowserState;
 use crate::completion::{CompletionProvider, UnconfiguredProvider};
 use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::error::{AppError, AppResult};
+use crate::llm::fallback::ModelProblem;
 use crate::publish::queue::PublishQueue;
 use crate::state::AppState;
 use crate::storage::repo::{get_setting, set_setting};
@@ -172,7 +173,8 @@ impl EventSink for TauriSink {
         }
         if event == "scout:finished" {
             let s = &payload["summary"];
-            let body = format!("{} posts scanned, {} added to the queue.", s["scanned"], s["queued"]);
+            let counts = format!("{} posts scanned, {} added to the queue.", s["scanned"], s["queued"]);
+            let body = s["why"]["message"].as_str().map_or(counts, str::to_string);
             self.emit("notify", serde_json::json!({ "kind": "scout_done", "title": "Scout finished", "body": body }));
         }
         let _ = self.0.emit(event, payload);
@@ -248,6 +250,7 @@ pub struct CompletionStatus {
     pub scoring: bool,
     pub drafting: bool,
     pub browser_navigation: bool,
+    pub problem: Option<ModelProblem>,
 }
 
 #[tauri::command]
@@ -258,6 +261,7 @@ pub fn completion_status(p3: State<'_, Phase3>) -> CompletionStatus {
         scoring: c.is_configured(TaskSlot::PostScoring),
         drafting: c.is_configured(TaskSlot::ReplyDrafting),
         browser_navigation: c.is_configured(TaskSlot::BrowserNavigation),
+        problem: c.problem(TaskSlot::ReplyDrafting).or_else(|| c.problem(TaskSlot::PostScoring)),
     }
 }
 

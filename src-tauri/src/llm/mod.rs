@@ -1,6 +1,7 @@
 //! LLM Router, multi-lane providers, task routing, schema validation, and usage accounting (LLM-01..21).
 
 pub mod catalog;
+pub mod fallback;
 pub mod phase3_bridge;
 pub mod prompts;
 pub mod providers;
@@ -227,6 +228,18 @@ impl LlmRequest {
     pub fn has_images(&self) -> bool {
         self.messages.iter().any(LlmMessage::has_images)
     }
+
+    pub fn without_optional_images(&self) -> Option<Self> {
+        let has_text = self.messages.iter().any(|m| !m.text_content().trim().is_empty());
+        if self.task_type.requires_vision() || !has_text {
+            return None;
+        }
+        let mut text_only = self.clone();
+        for message in &mut text_only.messages {
+            message.parts.retain(|p| matches!(p, LlmContentPart::Text { .. }));
+        }
+        Some(text_only)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +334,8 @@ impl LlmError {
                 | LlmErrorKind::AuthExpired
                 | LlmErrorKind::NotLoggedIn
                 | LlmErrorKind::BrowserNotRunning
+                | LlmErrorKind::InvalidConfig
+                | LlmErrorKind::UnsupportedCapability
         )
     }
 
