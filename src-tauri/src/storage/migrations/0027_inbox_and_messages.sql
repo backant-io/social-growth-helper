@@ -13,6 +13,8 @@ CREATE INDEX idx_inbox_items ON inbox_items(profile_id, first_seen_at DESC);
 
 -- The moment of the click on Send in X. With a value and no `sent_at`, X did not show the message yet.
 ALTER TABLE auto_dm_drafts ADD COLUMN clicked_at TEXT;
+-- How many messages with this text the chat had before the click. NULL: the chat showed no message at all.
+ALTER TABLE auto_dm_drafts ADD COLUMN seen_before_click INTEGER;
 
 -- Older versions stored the confirmation and sent nothing.
 UPDATE auto_dm_drafts

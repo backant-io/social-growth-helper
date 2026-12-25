@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 const MAX_CHARS: usize = 1000;
-const NOT_CONFIRMED: &str = "X did not show this message yet. Select Send again: the app looks in the chat first and never sends it two times.";
+const NOT_CONFIRMED: &str = "X did not show this message yet. Select Send again: the app looks in the chat first and sends it only if it is not there.";
 const STOPPED: &str = "The app stopped before it sent this message.";
 const DEFAULT_TEMPLATE: &str = "Thanks for writing — happy to continue here.";
 
@@ -142,7 +142,7 @@ pub fn edit(conn: &Connection, profile_id: &str, id: &str, text: &str) -> AppRes
     if text == d.edited_text {
         return Ok(d);
     }
-    if was_clicked(conn, id)? {
+    if last_click(conn, id)?.is_some() {
         return Err(AppError::Validation("This text is possibly on X already. Select Send first: the app looks in the chat.".into()));
     }
     if text.chars().count() > MAX_CHARS {
@@ -179,7 +179,7 @@ fn confirmed_today_without(conn: &Connection, profile_id: &str, draft_id: &str) 
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM auto_dm_drafts \
          WHERE profile_id = ?1 AND id <> ?3 AND user_approved_at >= ?2 \
-           AND (status IN ('sending', 'sent') OR (status = 'failed' AND clicked_at IS NOT NULL))",
+           AND (status IN ('sending', 'sent') OR (status IN ('failed', 'discarded') AND clicked_at IS NOT NULL))",
         params![profile_id, start, draft_id],
         |r| r.get(0),
     )?;
@@ -251,13 +251,18 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
     })
 }
 
-pub fn was_clicked(conn: &Connection, id: &str) -> AppResult<bool> {
-    Ok(conn.query_row("SELECT clicked_at IS NOT NULL FROM auto_dm_drafts WHERE id = ?1", [id], |r| r.get(0))?)
+pub(super) struct Click {
+    pub seen_before: Option<u32>,
 }
 
-pub(super) fn record_click(conn: &Connection, id: &str) -> AppResult<()> {
+pub(super) fn last_click(conn: &Connection, id: &str) -> AppResult<Option<Click>> {
+    let mut st = conn.prepare("SELECT seen_before_click FROM auto_dm_drafts WHERE id = ?1 AND clicked_at IS NOT NULL")?;
+    Ok(st.query_row([id], |r| Ok(Click { seen_before: r.get(0)? })).optional()?)
+}
+
+pub(super) fn record_click(conn: &Connection, id: &str, seen_before: Option<u32>) -> AppResult<()> {
     conn.pragma_update(None, "synchronous", "FULL")?;
-    let written = conn.execute("UPDATE auto_dm_drafts SET clicked_at = ?1 WHERE id = ?2 AND status = 'sending'", params![now_rfc3339(), id]);
+    let written = conn.execute("UPDATE auto_dm_drafts SET clicked_at = ?1, seen_before_click = ?2 WHERE id = ?3 AND status = 'sending'", params![now_rfc3339(), seen_before, id]);
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     if written? == 0 {
         return Err(AppError::Validation("This message is not ready to send.".into()));
@@ -266,7 +271,7 @@ pub(super) fn record_click(conn: &Connection, id: &str) -> AppResult<()> {
 }
 
 pub(super) fn forget_click(conn: &Connection, id: &str) -> AppResult<()> {
-    conn.execute("UPDATE auto_dm_drafts SET clicked_at = NULL WHERE id = ?1 AND status = 'sending'", [id])?;
+    conn.execute("UPDATE auto_dm_drafts SET clicked_at = NULL, seen_before_click = NULL WHERE id = ?1 AND status = 'sending'", [id])?;
     Ok(())
 }
 
@@ -279,12 +284,16 @@ pub(super) fn mark_sent(conn: &Connection, profile_id: &str, id: &str) -> AppRes
 }
 
 pub fn close(conn: &Connection, profile_id: &str, id: &str, problem: &str) -> AppResult<AutoDmDraft> {
+    let clicked = last_click(conn, id)?.is_some();
+    refuse(conn, profile_id, id, if clicked { NOT_CONFIRMED } else { problem })
+}
+
+pub(super) fn refuse(conn: &Connection, profile_id: &str, id: &str, why: &str) -> AppResult<AutoDmDraft> {
     conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'failed', \
-             error_message = CASE WHEN clicked_at IS NULL THEN ?1 ELSE ?2 END, \
+        "UPDATE auto_dm_drafts SET status = 'failed', error_message = ?1, \
              user_approved_at = CASE WHEN clicked_at IS NULL THEN NULL ELSE user_approved_at END \
-         WHERE id = ?3 AND profile_id = ?4 AND status = 'sending'",
-        params![problem, NOT_CONFIRMED, id, profile_id],
+         WHERE id = ?2 AND profile_id = ?3 AND status = 'sending'",
+        params![why, id, profile_id],
     )?;
     must_get(conn, profile_id, id)
 }
@@ -384,7 +393,7 @@ mod tests {
         acknowledge(&conn);
         let a = suggest(&conn, &pid, &input("one")).unwrap();
         gate::approve_dm(&conn, &pid, &a.id, &a.edited_text, false).unwrap();
-        record_click(&conn, &a.id).unwrap();
+        record_click(&conn, &a.id, Some(0)).unwrap();
         assert_eq!(mark_sent(&conn, &pid, &a.id).unwrap().status, "sent");
         let b = suggest(&conn, &pid, &input("two")).unwrap();
         let err = gate::approve_dm(&conn, &pid, &b.id, &b.edited_text, false).unwrap_err().to_string();

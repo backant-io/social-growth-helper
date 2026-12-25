@@ -7,6 +7,7 @@ use crate::publish::gate::Approval;
 use crate::publish::nav_heal::open_url;
 use crate::publish::posting::NotPosted;
 use crate::selectors::{list, prelude, Selector};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
@@ -18,6 +19,10 @@ const COMPOSER: Selector = Selector { name: "CHAT_COMPOSER", primary: "[data-tes
 const SEND: Selector = Selector { name: "CHAT_SEND", primary: "[data-testid=\"dmComposerSendButton\"]", fallbacks: &["[data-testid=\"dm-composer-send-button\"]"] };
 const MESSAGE: Selector = Selector { name: "CHAT_MESSAGE", primary: "[data-testid=\"messageEntry\"]", fallbacks: &["[data-testid^=\"message-text-\"]"] };
 const PAUSED: &str = "Everything is paused. Resume it and send again.";
+const ASKS_FOR_PASSCODE: &str = "X asks for the passcode of your messages. Enter it in the X window, then send again.";
+const CANNOT_TELL: &str = "The app cannot see if this message is in the chat already, so it did not send it again. Look in the chat on X. If the message is not there, discard this draft and write it again.";
+const PASSCODE_WORDS: &str = r"\b(enter|confirm) your (passcode|pin)\b|\b(passcode|pin) eingeben\b";
+const TIME_AND_STATUS: &str = r"(?:[\s·•]|\d{1,2}[:.]\d{2}(?:\s?[ap]\.?\s?m\.?|\s?uhr)?|sent|seen|gesendet|gesehen|gelesen)*";
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 struct Spot {
@@ -58,7 +63,7 @@ const rows = {message}.map(s => [...document.querySelectorAll(s)]).find(found =>
 return {{
   state: pageState(),
   path: location.pathname,
-  passcode: /\/(pin|passcode)(\/|$)/.test(location.pathname) || (!box && /(enter|confirm) your (passcode|pin)|(passcode|pin) eingeben/i.test((document.body || {{}}).innerText || '')),
+  passcode: /\/(pin|passcode)(\/|$)/.test(location.pathname) || (!box && /{PASSCODE_WORDS}/i.test((document.body || {{}}).innerText || '')),
   open: spot({open}, true),
   composer: spot({composer}, false),
   typed: !box ? '' : 'value' in box ? box.value : words(box),
@@ -91,14 +96,27 @@ fn split_link(word: &str) -> Option<(&str, &str)> {
     host_of(word).filter(|host| host.len() < word.len() && host.contains('.')).map(|host| ("", host))
 }
 
-fn shows(message: &str, text: &str) -> bool {
+fn clean(text: &str) -> String {
+    nfc(text).replace('\u{fe0f}', "")
+}
+
+fn as_shown(text: &str) -> Result<Regex, regex::Error> {
+    let shown = |word: &str| match split_link(word) {
+        Some((before, host)) => format!(r"{}(?:https?://)?(?:www\.)?{}\S*", regex::escape(before), regex::escape(host)),
+        None => regex::escape(word),
+    };
+    let words: Vec<String> = clean(text).split_whitespace().map(shown).collect();
+    Regex::new(&format!(r"(?i)^\s*{}{TIME_AND_STATUS}$", words.join(r"\s*")))
+}
+
+fn has_the_words(message: &str, text: &str) -> bool {
     let message = plain(message);
     let mut parts = vec![String::new()];
     for word in text.split_whitespace() {
-        let (own_words, host) = split_link(word).map_or((word, None), |(before, host)| (before, Some(host)));
+        let (own_words, is_link) = split_link(word).map_or((word, false), |(before, _)| (before, true));
         parts.last_mut().into_iter().for_each(|part| part.push_str(&plain(own_words)));
-        if let Some(host) = host {
-            parts.extend([plain(host), String::new()]);
+        if is_link {
+            parts.push(String::new());
         }
     }
     let mut from = 0;
@@ -112,15 +130,15 @@ fn shows(message: &str, text: &str) -> bool {
 }
 
 impl Chat {
-    fn times(&self, text: &str) -> usize {
-        self.messages.iter().filter(|m| shows(m, text)).count()
+    fn seen(&self, shown: &Regex) -> Option<u32> {
+        (!self.messages.is_empty()).then(|| self.messages.iter().map(|m| u32::from(shown.is_match(&clean(m)))).sum())
     }
 
-    fn blocked(&self) -> Option<String> {
-        if self.passcode {
-            return Some("X asks for the passcode of your messages. Enter it in the X window, then send again.".into());
-        }
-        BrowserState::from_page_state(&self.state).map(|halt| halt.message().to_string())
+    fn has_new(&self, shown: &Regex, seen_before: Option<u32>) -> bool {
+        self.seen(shown).is_some_and(|now| match seen_before {
+            Some(before) => now > before,
+            None => now as usize == self.messages.len(),
+        })
     }
 }
 
@@ -129,6 +147,7 @@ struct Messenger<'a> {
     draft_id: &'a str,
     handle: &'a str,
     text: &'a str,
+    shown: Regex,
 }
 
 impl Messenger<'_> {
@@ -141,8 +160,8 @@ impl Messenger<'_> {
         let mut looks = self.env.timing.polls * 2;
         loop {
             let chat = self.look(d).await?;
-            if let Some(why) = chat.blocked() {
-                return Err(NotPosted::because(why));
+            if let Some(halt) = BrowserState::from_page_state(&chat.state) {
+                return Err(NotPosted::because(halt.message()));
             }
             if ready(&chat) {
                 return Ok(Ok(chat));
@@ -162,29 +181,45 @@ impl Messenger<'_> {
         let profile = format!("https://x.com/{}", self.handle);
         open_url(self.env.browser, &profile, self.env.kill, self.env.relaunch).await.map_err(NotPosted::because)?;
         let d = self.env.browser.lock().await;
-        let mut chat = self.open_chat(&*d).await?;
-        if drafts::was_clicked(&self.env.db.lock().unwrap(), self.draft_id)? {
-            chat = self.wait_for(&*d, |c| c.times(self.text) > 0).await?.unwrap_or_else(|c| c);
-            if chat.times(self.text) > 0 {
-                return Ok(true);
-            }
-            drafts::forget_click(&self.env.db.lock().unwrap(), self.draft_id)?;
-        }
+        self.open_chat(&*d).await?;
+        let listed = self.wait_for(&*d, |c| !c.messages.is_empty()).await?;
+        let last_click = drafts::last_click(&self.env.db.lock().unwrap(), self.draft_id)?;
+        let chat = match (last_click, listed) {
+            (None, Ok(chat) | Err(chat)) => chat,
+            (Some(_), Err(_)) => return Err(NotPosted::because(CANNOT_TELL)),
+            (Some(click), Ok(_)) => match self.wait_for(&*d, |c| c.has_new(&self.shown, click.seen_before)).await? {
+                Ok(_) => return Ok(true),
+                Err(chat) if chat.messages.is_empty() || chat.messages.iter().any(|m| has_the_words(m, self.text)) => {
+                    return Err(NotPosted::because(CANNOT_TELL));
+                }
+                Err(chat) => {
+                    drafts::forget_click(&self.env.db.lock().unwrap(), self.draft_id)?;
+                    chat
+                }
+            },
+        };
         let send = self.write(&*d, &chat).await?;
-        let before = self.look(&*d).await?.times(self.text);
+        let seen_before = self.look(&*d).await?.seen(&self.shown);
         if self.env.kill.is_engaged() {
             return Err(NotPosted::because(PAUSED));
         }
-        drafts::record_click(&self.env.db.lock().unwrap(), self.draft_id)?;
-        d.click_point(send.x, send.y).await?;
-        let gone = |c: &Chat| c.times(self.text) > before && c.typed.trim().is_empty();
-        if self.wait_for(&*d, gone).await?.is_err() {
+        drafts::record_click(&self.env.db.lock().unwrap(), self.draft_id, seen_before)?;
+        let clicked = d.click_point(send.x, send.y).await;
+        let on_screen = self.wait_for(&*d, |c| c.has_new(&self.shown, seen_before) && c.typed.trim().is_empty()).await;
+        drop(d);
+        if clicked.is_err() || !matches!(on_screen, Ok(Ok(_))) {
             log::warn!("X did not show the message for draft {} at once; the app loads the chat again", self.draft_id);
         }
-        drop(d);
-        open_url(self.env.browser, &format!("https://x.com{}", chat.path), self.env.kill, self.env.relaunch).await.map_err(NotPosted::because)?;
+        Ok(self.shows_after_a_reload(&chat.path, seen_before).await.unwrap_or_else(|why| {
+            log::warn!("the chat for draft {} did not load after the click: {}", self.draft_id, why.reason());
+            false
+        }))
+    }
+
+    async fn shows_after_a_reload(&self, path: &str, seen_before: Option<u32>) -> Result<bool, NotPosted> {
+        open_url(self.env.browser, &format!("https://x.com{path}"), self.env.kill, self.env.relaunch).await.map_err(NotPosted::because)?;
         let d = self.env.browser.lock().await;
-        Ok(self.wait_for(&*d, |c| c.path == chat.path && c.times(self.text) > before).await?.is_ok())
+        Ok(self.wait_for(&*d, |c| c.path == path && c.has_new(&self.shown, seen_before)).await?.is_ok())
     }
 
     async fn open_chat(&self, d: &dyn BrowserDriver) -> Result<Chat, NotPosted> {
@@ -195,7 +230,10 @@ impl Messenger<'_> {
         d.click_point(open.x, open.y).await?;
         self.wait_for(d, |c| !on_profile(c) && c.composer.is_some())
             .await?
-            .map_err(|_| NotPosted::because(format!("The chat with @{} did not open. Nothing was sent.", self.handle)))
+            .map_err(|c| match c.passcode && !on_profile(&c) {
+                true => NotPosted::because(ASKS_FOR_PASSCODE),
+                false => NotPosted::because(format!("The chat with @{} did not open. Nothing was sent now.", self.handle)),
+            })
     }
 
     async fn write(&self, d: &dyn BrowserDriver, chat: &Chat) -> Result<Spot, NotPosted> {
@@ -220,12 +258,15 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
     let Some((draft_id, text)) = a.dm() else {
         return JobResult { ok: false, message: Some("This approval is not a message.".into()), published_post_id: None };
     };
-    let delivered = Messenger { env, draft_id, handle: a.handle(), text }.deliver().await;
+    let delivered = match as_shown(text) {
+        Ok(shown) => Messenger { env, draft_id, handle: a.handle(), text, shown }.deliver().await,
+        Err(e) => Err(NotPosted::because(format!("The app cannot find this text in a chat, so it did not send it: {e}"))),
+    };
     let db = env.db.lock().unwrap();
     let stored = match delivered {
         Ok(true) => drafts::mark_sent(&db, env.profile_id, draft_id),
         Ok(false) => drafts::close(&db, env.profile_id, draft_id, "X did not show the message."),
-        Err(why) => drafts::close(&db, env.profile_id, draft_id, why.reason()),
+        Err(why) => drafts::refuse(&db, env.profile_id, draft_id, why.reason()),
     };
     let (ok, message) = match stored {
         Ok(d) => (d.status == "sent", d.error_message),
