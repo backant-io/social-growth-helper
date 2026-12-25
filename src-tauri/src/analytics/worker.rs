@@ -15,11 +15,12 @@ use super::health;
 use super::ingest::{self, AnalyticsPageFetcher};
 use super::pacing::{self, UnitKind};
 use super::sandbox::canonical_period_days;
-use super::schedule::{compute_schedule, now_unix_secs, TrackedPostSchedule};
+use super::schedule::{compute_schedule, now_unix_secs, posts_read_after_a_day, TrackedPostSchedule};
 use super::vision_heal::{LiveHealer, PostHealer};
 use crate::browser::{AnalyticsPageCapture, AnalyticsPageRequest};
 use crate::control::EventSink;
 use crate::error::AppResult;
+use crate::learning::outcomes::MATURE_AGE_HOURS;
 use crate::phase3::{Phase3, TauriSink};
 use crate::state::AppState;
 use crate::storage::repo;
@@ -86,7 +87,9 @@ fn setting_i64(conn: &Connection, key: &str) -> i64 {
 
 fn pick_due_post(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Option<TrackedPostSchedule>> {
     let mut items = compute_schedule(conn, profile_id, now)?.items;
-    items.sort_by(|a, b| a.age_hours.partial_cmp(&b.age_hours).unwrap_or(std::cmp::Ordering::Equal));
+    let read_after_a_day = posts_read_after_a_day(conn, profile_id)?;
+    let waits_for_its_result = |i: &TrackedPostSchedule| i.age_hours >= MATURE_AGE_HOURS && !read_after_a_day.contains(&i.platform_post_id);
+    items.sort_by(|a, b| waits_for_its_result(b).cmp(&waits_for_its_result(a)).then(a.age_hours.total_cmp(&b.age_hours)));
     for item in items {
         if item.age_hours > pacing::MAX_TRACKED_AGE_HOURS {
             continue;
@@ -454,11 +457,7 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
     }
     let mut dom = cap.dom_result.clone();
     let mut network = cap.network_responses;
-    if dom.get("gone").and_then(|v| v.as_bool()) == Some(true) {
-        let db = env.db.lock().unwrap();
-        let _ = pacing::mark_missing(&db, pid, post_id, now);
-        return TickOutcome::Missing;
-    }
+    let has_analytics_page = dom.get("gone").and_then(|v| v.as_bool()) != Some(true);
     if let Some(h) = dom.get("handle").and_then(|v| v.as_str()) {
         let db = env.db.lock().unwrap();
         ingest::update_profile_handle_if_empty(&db, pid, h);
@@ -510,7 +509,7 @@ async fn execute_post(env: &TickEnv<'_>, item: &TrackedPostSchedule, now: i64) -
     }
 
     // The page loaded, the post is there, and the selectors found nothing: the DOM probably changed.
-    if let Some(healer) = env.healer.filter(|h| h.available()) {
+    if let Some(healer) = env.healer.filter(|h| has_analytics_page && h.available()) {
         let may_heal = {
             let db = env.db.lock().unwrap();
             let last = pacing::load_state(&db, pid, post_id).ok().flatten().and_then(|s| s.last_heal_at);
@@ -652,7 +651,7 @@ async fn tick_once(app: &AppHandle) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::browser::BrowserError;
     use crate::control::CollectSink;
@@ -663,20 +662,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
 
-    struct Fake {
+    pub(crate) struct Fake {
         by_url: Mutex<HashMap<String, VecDeque<Result<serde_json::Value, String>>>>,
         urls: Mutex<Vec<String>>,
         final_url: Mutex<Option<String>>,
     }
 
     impl Fake {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self { by_url: Mutex::default(), urls: Mutex::default(), final_url: Mutex::default() }
         }
-        fn on(&self, url: &str, r: Result<serde_json::Value, String>) {
+        pub(crate) fn on(&self, url: &str, r: Result<serde_json::Value, String>) {
             self.by_url.lock().unwrap().entry(url.to_string()).or_default().push_back(r);
         }
-        fn calls(&self) -> Vec<String> {
+        pub(crate) fn calls(&self) -> Vec<String> {
             self.urls.lock().unwrap().clone()
         }
     }
@@ -733,13 +732,13 @@ mod tests {
         }
     }
 
-    struct World {
+    pub(crate) struct World {
         _dir: tempfile::TempDir,
-        db: Mutex<Connection>,
-        pid: String,
+        pub(crate) db: Mutex<Connection>,
+        pub(crate) pid: String,
     }
 
-    fn world(post_ages_hours: &[(&str, i64)]) -> World {
+    pub(crate) fn world(post_ages_hours: &[(&str, i64)]) -> World {
         let dir = tempdir().unwrap();
         let (conn, _) = open(&dir.path().join("a.db"), &dir.path().join("b")).unwrap();
         let pid = srepo::ensure_default_profile(&conn, "/tmp/p").unwrap();
@@ -762,7 +761,7 @@ mod tests {
         World { _dir: dir, db: Mutex::new(conn), pid }
     }
 
-    fn set_handle(w: &World, handle: &str) {
+    pub(crate) fn set_handle(w: &World, handle: &str) {
         w.db.lock().unwrap().execute("UPDATE profiles SET handle = ?1 WHERE id = ?2", params![handle, w.pid]).unwrap();
     }
 
@@ -775,7 +774,7 @@ mod tests {
         .unwrap();
     }
 
-    fn silence_sweeps_and_periods(w: &World, now: i64) {
+    pub(crate) fn silence_sweeps_and_periods(w: &World, now: i64) {
         seed_period_row(w, 7);
         seed_period_row(w, 30);
         let db = w.db.lock().unwrap();
@@ -784,7 +783,7 @@ mod tests {
         pacing::mark_period_synced(&db, 30, now).unwrap();
     }
 
-    fn page(likes: &str, views: &str) -> serde_json::Value {
+    pub(crate) fn page(likes: &str, views: &str) -> serde_json::Value {
         json!({ "state": "ok", "found": true, "gone": false, "handle": "pavel", "impressions": views, "likes": likes, "replies": "1", "bodySnippet": "" })
     }
 
@@ -801,23 +800,23 @@ mod tests {
         })
     }
 
-    fn empty_page() -> serde_json::Value {
+    pub(crate) fn empty_page() -> serde_json::Value {
         json!({ "state": "ok", "found": true, "gone": false, "handle": "pavel", "bodySnippet": "" })
     }
 
-    fn env<'a>(w: &'a World, f: &'a Fake, h: Option<&'a dyn PostHealer>, sink: &'a CollectSink) -> TickEnv<'a> {
+    pub(crate) fn env<'a>(w: &'a World, f: &'a Fake, h: Option<&'a dyn PostHealer>, sink: &'a CollectSink) -> TickEnv<'a> {
         TickEnv { db: &w.db, profile_id: &w.pid, fetcher: f, healer: h, sink }
     }
 
-    fn url(post: &str) -> String {
+    pub(crate) fn url(post: &str) -> String {
         format!("https://x.com/pavel/status/{post}/analytics")
     }
 
-    fn status_url(post: &str) -> String {
+    pub(crate) fn status_url(post: &str) -> String {
         format!("https://x.com/pavel/status/{post}")
     }
 
-    fn snapshots(w: &World) -> i64 {
+    pub(crate) fn snapshots(w: &World) -> i64 {
         w.db.lock().unwrap().query_row("SELECT COUNT(*) FROM analytics_snapshots WHERE scope = 'post'", [], |r| r.get(0)).unwrap()
     }
 
@@ -837,7 +836,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_post_per_tick_newest_first_and_the_ui_is_told() {
-        let w = world(&[("111", 30), ("222", 2)]);
+        let w = world(&[("111", 5), ("222", 2)]);
         set_handle(&w, "pavel");
         let f = Fake::new();
         f.on(&url("222"), Ok(page("12", "900")));
@@ -978,6 +977,7 @@ mod tests {
         let f = Fake::new();
         for _ in 0..3 {
             f.on(&url("111"), Ok(json!({ "state": "ok", "found": false, "gone": true, "bodySnippet": "" })));
+            f.on(&status_url("111"), Ok(json!({ "state": "ok", "found": false, "gone": true, "bodySnippet": "" })));
         }
         let sink = CollectSink::default();
         let now = now_unix_secs();

@@ -79,7 +79,12 @@ fn store_post_snapshot(
         "INSERT INTO analytics_snapshots
          (id, profile_id, scope, platform_post_id, draft_kind, draft_id, captured_at, age_hours,
           impressions, likes, replies, reposts, bookmarks, profile_visits, link_clicks, followers_total, engagement_rate, raw_json)
-         VALUES (?1, ?2, 'post', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16)",
+         VALUES (?1, ?2, 'post', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                 COALESCE(?13, (SELECT e.profile_visits FROM analytics_snapshots e WHERE e.profile_id = ?2 AND e.platform_post_id = ?3
+                                AND e.profile_visits IS NOT NULL ORDER BY e.captured_at DESC LIMIT 1)),
+                 COALESCE(?14, (SELECT e.link_clicks FROM analytics_snapshots e WHERE e.profile_id = ?2 AND e.platform_post_id = ?3
+                                AND e.link_clicks IS NOT NULL ORDER BY e.captured_at DESC LIMIT 1)),
+                 NULL, ?15, ?16)",
         params![
             new_id(),
             profile_id,
@@ -442,6 +447,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!((visits, clicks, source.as_str()), (64, 17, "graphql"));
+    }
+
+    #[test]
+    fn a_profile_sweep_does_not_hide_the_visits_and_clicks_of_a_post() {
+        let (_d, conn, pid) = setup();
+        let now = now_unix_secs();
+        let item = compute_schedule(&conn, &pid, now).unwrap().items.remove(0);
+        let private = PostMetrics { profile_visits: Some(64), link_clicks: Some(17), ..metrics(Some(4200), 88) };
+        assert!(ingest_post_metrics(&conn, &pid, &item, &private, now - 5 * 3600).unwrap());
+        conn.execute("UPDATE analytics_snapshots SET captured_at = ?1", [format_unix(now - 5 * 3600)]).unwrap();
+        let sweep = json!({ "posts": [{ "id": "9001", "postedAt": format_unix(now - 2 * 3600), "views": "5.4K Views", "likes": "140 Likes" }] });
+        assert_eq!(ingest_profile_page(&conn, &pid, &sweep, now, 30).unwrap(), 1);
+        let shown: (i64, i64, i64) = conn
+            .query_row("SELECT impressions, profile_visits, link_clicks FROM v_analytics_post_performance WHERE platform_post_id = '9001'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(shown, (5400, 64, 17));
     }
 
     #[test]
