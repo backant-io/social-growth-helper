@@ -169,15 +169,15 @@ impl Snapshot {
     fn seen(&self, attempt: &Attempt) -> Option<Proof> {
         let s = &attempt.submission;
         let path = self.path.trim_end_matches('/');
-        let on_own_page = |tab: &str| attempt.account.as_deref().is_some_and(|account| path.eq_ignore_ascii_case(&format!("/{account}{tab}")));
-        let card = match s.kind {
-            TextKind::Reply if path.ends_with(&format!("/status/{}", s.target_post_id)) => {
-                let below = self.cards.iter().position(|c| c.id == s.target_post_id)? + 1;
-                self.cards[below..].iter().find(|c| self.card_proves(attempt, c) && c.can_be_after(attempt))
-            }
-            TextKind::Reply if on_own_page(REPLIES_TAB) => self.cards.iter().find(|c| self.card_proves(attempt, c) && c.is_after(attempt)),
-            TextKind::Quote | TextKind::Post if on_own_page("") => self.cards.iter().find(|c| self.card_proves(attempt, c) && c.is_after(attempt)),
-            _ => None,
+        let tab = if s.answers_a_post() { REPLIES_TAB } else { "" };
+        let on_own_page = attempt.account.as_deref().is_some_and(|account| path.eq_ignore_ascii_case(&format!("/{account}{tab}")));
+        let card = if on_own_page {
+            self.cards.iter().find(|c| self.card_proves(attempt, c) && c.is_after(attempt))
+        } else if s.answers_a_post() && path.ends_with(&format!("/status/{}", s.target_post_id)) {
+            let below = self.cards.iter().position(|c| c.id == s.target_post_id)? + 1;
+            self.cards[below..].iter().find(|c| self.card_proves(attempt, c) && c.can_be_after(attempt))
+        } else {
+            None
         }?;
         let handle = attempt.account.as_deref().unwrap_or(card.handle.as_str());
         Some(Proof { url: Some(post_url(handle, &card.id)) })

@@ -68,6 +68,7 @@ pub mod sel {
     sel!(UNFOLLOW_CONFIRM, "[data-testid=\"confirmationSheetConfirm\"]", []);
     sel!(CARET, "[data-testid=\"caret\"]", []);
     sel!(MENU_ITEM, "[role=\"menuitem\"]", []);
+    sel!(QUOTE_ITEM, "a[role=\"menuitem\"][href*=\"/compose/post\"]", []);
     sel!(COMPOSER, "[data-testid=\"tweetTextarea_0\"]", ["[data-testid^=\"tweetTextarea\"]", "div[contenteditable=\"true\"][role=\"textbox\"]", "[role=\"dialog\"] [contenteditable=\"true\"]"]);
     sel!(SUBMIT, "[data-testid=\"tweetButton\"]", ["[data-testid=\"tweetButtonInline\"]"]);
     sel!(TOAST, "[data-testid=\"toast\"]", []);
@@ -86,7 +87,7 @@ pub fn registry() -> Vec<&'static Selector> {
         &TWEET, &TWEET_TEXT, &AUTHOR, &PERMALINK_TIME, &PROMOTED, &REPLY_RESTRICTED, &METRICS_GROUP, &MEDIA, &QUOTE_CARD, &SHOW_MORE, &IMAGE,
         &VIDEO_PLAYER, &VERIFIED, &SOCIAL_CONTEXT, &AVATAR, &PROFILE_LINK, &PROFILE_FOLLOWERS, &EMPTY_STATE,
         &ACCOUNT_SWITCHER, &LIKE, &UNLIKE, &REPLY, &RETWEET, &UNRETWEET, &RETWEET_CONFIRM, &UNRETWEET_CONFIRM,
-        &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &COMPOSER, &SUBMIT, &TOAST,
+        &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &QUOTE_ITEM, &COMPOSER, &SUBMIT, &TOAST,
         &CHALLENGE_CLOUDFLARE, &CHALLENGE_ARKOSE, &CHALLENGE_TEXT_INPUT,
     ]
 }
@@ -423,31 +424,31 @@ return null;
     )
 }
 
-fn quote_window() -> String {
+fn compose_window() -> String {
     format!(
-        r#"const quoteWindow = [...document.querySelectorAll('[role="dialog"]')].find(d => $all({c}, d)) || (location.pathname.startsWith('/compose/') ? document : null);"#,
+        r#"const composeWindow = [...document.querySelectorAll('[role="dialog"]')].find(d => $all({c}, d)) || null;"#,
         c = list(&sel::COMPOSER)
     )
 }
 
-pub fn quote_text_js() -> String {
+pub fn composer_text_js() -> String {
     format!(
-        "(() => {{ {prelude} {window} const c = quoteWindow && $all({c}, quoteWindow); return c ? c.innerText : null; }})()",
+        "(() => {{ {prelude} {window} const c = composeWindow && $all({c}, composeWindow); return c ? c.innerText : null; }})()",
         prelude = prelude(),
-        window = quote_window(),
+        window = compose_window(),
         c = list(&sel::COMPOSER)
     )
 }
 
-pub fn quote_button_js() -> String {
+pub fn submit_rect_js() -> String {
     format!(
         r#"(() => {{ {prelude} {window}
-for (const s of {s}) {{ for (const b of quoteWindow ? quoteWindow.querySelectorAll(s) : []) {{
+for (const s of {s}) {{ for (const b of composeWindow ? composeWindow.querySelectorAll(s) : []) {{
   if (visible(b) && b.getAttribute('aria-disabled') !== 'true' && !b.disabled) {{ const r = b.getBoundingClientRect(); return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }}; }}
 }} }}
 return null; }})()"#,
         prelude = prelude(),
-        window = quote_window(),
+        window = compose_window(),
         s = list(&sel::SUBMIT)
     )
 }
@@ -492,7 +493,7 @@ mod tests {
 
     #[test]
     fn read_scripts_never_mutate_or_click() {
-        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), quote_text_js(), quote_button_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
+        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), composer_text_js(), submit_rect_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
             for banned in [".click(", ".submit(", "dispatchEvent", "fetch(", "XMLHttpRequest", "innerHTML =", "textContent =", ".value ="] {
                 assert!(!js.contains(banned), "script contains {banned}");
             }

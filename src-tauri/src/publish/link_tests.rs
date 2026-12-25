@@ -1,8 +1,10 @@
 use super::actions::Timing;
+use super::compose::{execute_top_level, ComposeTiming};
+use super::executor::PublishEnv;
 use super::reconfirm::{is_needed, missing_links};
 use super::replay_tests::{compose, own_post, publish_own, Compose, Fault, Rig};
 use crate::browser::service::BrowserService;
-use crate::control::KillSwitch;
+use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts as ogc;
 use crate::drafts::repo::{self, testutil::*};
 use rusqlite::Connection;
@@ -92,5 +94,22 @@ async fn an_own_post_gets_its_link_later_and_its_first_hour_starts() {
     assert_eq!(link().as_deref(), Some("https://x.com/me/status/700"));
     let watched: i64 = db.lock().unwrap().query_row("SELECT COUNT(*) FROM own_watched_posts WHERE platform_post_id = '700'", [], |r| r.get(0)).unwrap();
     assert_eq!(watched, 1);
+    assert_eq!(page.posts.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_own_post_that_quotes_a_post_by_its_link_is_posted_one_time_with_a_link() {
+    let (db, pid) = start();
+    let text = "This is the best answer https://x.com/naval/status/111";
+    let id = own_post(&db.lock().unwrap(), &pid, text);
+    let page = compose(Fault::None);
+    *page.shown_as.lock().unwrap() = Some("This is the best answer".into());
+    let approval = super::gate::approve_top_level(&db.lock().unwrap(), &pid, &id, text, 280, false).unwrap();
+    let browser = BrowserService::new(Box::new(page.clone()));
+    let kill = KillSwitch::new(false);
+    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+    assert!(execute_top_level(&env, &approval, ComposeTiming::default()).await.ok);
+    let shown = ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap();
+    assert_eq!((shown.status.as_str(), shown.published_url.as_deref()), ("published", Some("https://x.com/me/status/700")));
     assert_eq!(page.posts.load(SeqCst), 1);
 }

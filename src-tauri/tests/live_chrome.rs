@@ -45,7 +45,7 @@ async fn chrome_launches_clean_runs_script_and_closes_gracefully() {
 #[tokio::test]
 #[ignore = "starts a real headless Chrome with an empty profile"]
 async fn the_reply_field_of_a_post_is_not_taken_for_the_quote_window() {
-    use social_growth_helper_lib::selectors::{quote_button_js, quote_text_js};
+    use social_growth_helper_lib::selectors::{composer_text_js, submit_rect_js};
     let on_the_internal_disk = "/tmp";
     let dir = tempfile::tempdir_in(on_the_internal_disk).unwrap();
     let cfg = ChromeLaunchConfig { binary_path: chrome_without_keychain(dir.path()), profile_dir: dir.path().join("x-test"), start_url: "about:blank".into(), width: 1280, height: 900, invisible: true };
@@ -56,13 +56,13 @@ async fn the_reply_field_of_a_post_is_not_taken_for_the_quote_window() {
 
     let reply_field = composer("my words", "tweetButtonInline");
     driver.eval_json(&show(&reply_field)).await.unwrap();
-    assert_eq!(driver.eval_json(&quote_text_js()).await.unwrap(), serde_json::Value::Null);
-    assert_eq!(driver.eval_json(&quote_button_js()).await.unwrap(), serde_json::Value::Null);
+    assert_eq!(driver.eval_json(&composer_text_js()).await.unwrap(), serde_json::Value::Null);
+    assert_eq!(driver.eval_json(&submit_rect_js()).await.unwrap(), serde_json::Value::Null);
 
     let window = format!("{reply_field}<div role=dialog>{}</div>", composer("my quote", "tweetButton"));
     driver.eval_json(&show(&window)).await.unwrap();
-    assert_eq!(driver.eval_json(&quote_text_js()).await.unwrap(), "my quote");
-    assert!(driver.eval_json(&quote_button_js()).await.unwrap()["y"].as_f64().unwrap() > 40.0, "the button of the window, not of the reply field");
+    assert_eq!(driver.eval_json(&composer_text_js()).await.unwrap(), "my quote");
+    assert!(driver.eval_json(&submit_rect_js()).await.unwrap()["y"].as_f64().unwrap() > 40.0, "the button of the window, not of the reply field");
     driver.close_gracefully().await.unwrap();
 }
 

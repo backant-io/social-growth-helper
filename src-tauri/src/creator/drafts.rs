@@ -241,6 +241,19 @@ impl ClaimedOgc {
 /// approval is refused rather than publishing something they did not see.
 pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text: &str, max_chars: usize) -> AppResult<ClaimedOgc> {
     let d = must_get(conn, profile_id, id)?;
+    let (text, media) = check_claim(&d, expected_text, max_chars)?;
+    let claimed = conn.execute(
+        "UPDATE ogc_drafts SET status='publishing', user_approved_at=?1, error_message=NULL \
+         WHERE id=?2 AND profile_id=?3 AND status IN ('variant','draft','failed')",
+        params![now_rfc3339(), id, profile_id],
+    )?;
+    if claimed == 0 {
+        return Err(AppError::Validation(format!("a {} draft cannot be published", d.status)));
+    }
+    Ok(ClaimedOgc { draft_id: id.to_string(), text, media })
+}
+
+pub(crate) fn check_claim(d: &OgcDraft, expected_text: &str, max_chars: usize) -> AppResult<(String, Vec<PathBuf>)> {
     if d.edited_text != expected_text {
         return Err(AppError::Validation("the draft changed since you last looked at it; review it and publish again".into()));
     }
@@ -253,16 +266,10 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
     }
     let media: Vec<PathBuf> = d.media_paths.iter().map(PathBuf::from).collect();
     validate_media(&media)?;
-
-    let claimed = conn.execute(
-        "UPDATE ogc_drafts SET status='publishing', user_approved_at=?1, error_message=NULL \
-         WHERE id=?2 AND profile_id=?3 AND status IN ('variant','draft','failed')",
-        params![now_rfc3339(), id, profile_id],
-    )?;
-    if claimed == 0 {
+    if !editable(&d.status) {
         return Err(AppError::Validation(format!("a {} draft cannot be published", d.status)));
     }
-    Ok(ClaimedOgc { draft_id: id.to_string(), text, media })
+    Ok((text, media))
 }
 
 /// Extracts a numeric X status ID from a post URL like `https://x.com/handle/status/1234567890?s=20`.

@@ -4,7 +4,8 @@ use crate::drafts::attempts::Submission;
 const CLICK: i64 = 1_700_000_000;
 
 fn attempt(kind: TextKind, text: &str) -> Attempt {
-    let submission = Submission { draft_id: "d".into(), kind, target_handle: "naval".into(), target_post_id: "111".into(), text: text.into() };
+    let (handle, post_id) = if kind == TextKind::Post { ("", "") } else { ("naval", "111") };
+    let submission = Submission { draft_id: "d".into(), kind, target_handle: handle.into(), target_post_id: post_id.into(), text: text.into() };
     Attempt { id: "a".into(), submission, account: Some("me".into()), text_known: true, clicked_at: CLICK, url: None }
 }
 

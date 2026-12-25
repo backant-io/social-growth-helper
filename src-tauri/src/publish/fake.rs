@@ -177,10 +177,10 @@ impl FakeX {
             "caret"
         } else if has(js, &sel::REPLY) {
             "reply"
+        } else if has(js, &sel::QUOTE_ITEM) {
+            "menu_quote"
         } else if has(js, &sel::MENU_ITEM) {
-            if js.contains("\"quote\"") {
-                "menu_quote"
-            } else if js.contains("unfollow @") {
+            if js.contains("unfollow @") {
                 "menu_unfollow"
             } else {
                 "menu_follow"
@@ -318,7 +318,7 @@ impl BrowserDriver for FakeX {
             } else {
                 Value::Null
             }
-        } else if js.contains("quoteWindow.querySelectorAll") {
+        } else if js.contains("composeWindow.querySelectorAll") {
             if s.composer_open && s.quoting && !s.composer_text.is_empty() { json!({ "x": 17.0, "y": 5.0 }) } else { Value::Null }
         } else if js.contains("menuitem") && js.contains("map(e =>") {
             if s.menu_open {

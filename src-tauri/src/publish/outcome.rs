@@ -23,7 +23,7 @@ pub enum Shown {
 impl Submission {
     pub fn of(a: &Approval) -> Option<Self> {
         if let Some((draft_id, text, _)) = a.top_level() {
-            return Some(Self { draft_id: draft_id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: text.into() });
+            return Some(Self { draft_id: draft_id.into(), kind: TextKind::Post, target_handle: a.handle().into(), target_post_id: a.platform_post_id().into(), text: text.into() });
         }
         let kind = match text_action(&a.bundle())? {
             ActionKind::Reply => TextKind::Reply,

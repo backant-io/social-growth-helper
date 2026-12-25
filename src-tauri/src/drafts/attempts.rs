@@ -46,6 +46,20 @@ pub struct Submission {
     pub text: String,
 }
 
+impl Submission {
+    pub fn answers_a_post(&self) -> bool {
+        match self.kind {
+            TextKind::Reply => true,
+            TextKind::Quote => false,
+            TextKind::Post => !self.target_post_id.is_empty(),
+        }
+    }
+
+    pub fn target_url(&self) -> String {
+        post_url(&self.target_handle, &self.target_post_id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
     pub id: String,
@@ -94,10 +108,10 @@ impl Attempt {
     pub(crate) fn look_url(&self) -> String {
         let s = &self.submission;
         match (s.kind, &self.account) {
-            (TextKind::Reply, _) => post_url(&s.target_handle, &s.target_post_id),
-            (TextKind::Quote | TextKind::Post, Some(account)) => format!("https://x.com/{account}"),
-            (TextKind::Quote, None) => format!("{}/quotes", post_url(&s.target_handle, &s.target_post_id)),
-            (TextKind::Post, None) => "https://x.com/home".to_string(),
+            _ if s.answers_a_post() => s.target_url(),
+            (_, Some(account)) => format!("https://x.com/{account}"),
+            (TextKind::Quote, None) => format!("{}/quotes", s.target_url()),
+            (TextKind::Reply | TextKind::Post, None) => "https://x.com/home".to_string(),
         }
     }
 }
@@ -106,9 +120,10 @@ impl Attempt {
     pub fn pages_with_the_link(&self) -> Vec<String> {
         let s = &self.submission;
         let own = |tab: &str| self.account.as_ref().map(|account| format!("https://x.com/{account}{tab}"));
-        match s.kind {
-            TextKind::Reply => std::iter::once(post_url(&s.target_handle, &s.target_post_id)).chain(own(REPLIES_TAB)).collect(),
-            TextKind::Quote | TextKind::Post => own("").into_iter().collect(),
+        if s.answers_a_post() {
+            std::iter::once(s.target_url()).chain(own(REPLIES_TAB)).collect()
+        } else {
+            own("").into_iter().collect()
         }
     }
 }
@@ -117,7 +132,7 @@ pub fn nfc(text: &str) -> String {
     ComposingNormalizer::new_nfc().normalize(text).into_owned()
 }
 
-fn same_text(a: &str, b: &str) -> bool {
+pub fn same_text(a: &str, b: &str) -> bool {
     nfc(a.trim()) == nfc(b.trim())
 }
 

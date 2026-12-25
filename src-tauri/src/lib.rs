@@ -283,6 +283,7 @@ pub fn run() {
             publish::commands::publish_is_on_x,
             publish::commands::publish_is_not_on_x,
             creator::commands::creator_publish,
+            creator::commands::creator_publish_thread,
             creator::commands::creator_best_time,
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,

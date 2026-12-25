@@ -269,10 +269,10 @@ impl Page<'_> {
         if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
             return Err(NotPosted::because("the repost menu was not found"));
         }
-        if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
+        if !self.click(None, &sel::QUOTE_ITEM, None).await? {
             return Err(NotPosted::because("the Quote option was not found in the menu"));
         }
-        let quote_text = selectors::quote_text_js();
+        let quote_text = selectors::composer_text_js();
         if self.wait_eval(&quote_text, |v| v.is_string()).await?.is_none() {
             return Err(NotPosted::because("the quote window did not open; nothing was posted"));
         }
@@ -283,7 +283,7 @@ impl Page<'_> {
         if read_back.as_str().map(norm).as_deref() != Some(norm(text).as_str()) {
             return Err(NotPosted::because("the composer text did not match the approved text; nothing was posted"));
         }
-        let Some(button) = self.wait_eval(&selectors::quote_button_js(), |v| v.is_object()).await? else {
+        let Some(button) = self.wait_eval(&selectors::submit_rect_js(), |v| v.is_object()).await? else {
             return Err(NotPosted::because("the post button never became ready"));
         };
         let (Some(x), Some(y)) = (button.get("x").and_then(|v| v.as_f64()), button.get("y").and_then(|v| v.as_f64())) else {

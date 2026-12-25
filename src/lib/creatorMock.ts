@@ -317,6 +317,13 @@ export function createMockCreator(): CreatorApi {
       saves = saves.filter((s) => s.draft_id !== did);
       return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
     },
+    publishThread: async (ids, expected) => {
+      ids.forEach((did, i) => {
+        if (find(did).edited_text !== expected[i]) throw new Error(`Part ${i + 1}: the draft changed since you last looked at it; review it and publish again`);
+      });
+      replaceDraft({ ...find(ids[0]), status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+      return ids.map(find);
+    },
     queueList: async () =>
       queue
         .map((q) => ({ ...q, draft: find(q.draft_id) }))

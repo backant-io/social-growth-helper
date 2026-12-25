@@ -161,6 +161,44 @@ pub fn approve_confirmed_post(conn: &Connection, profile_id: &str, draft_id: &st
     approve_top_level(conn, profile_id, draft_id, &seen.text, max_chars, kill_engaged)
 }
 
+pub fn check_thread(conn: &Connection, profile_id: &str, parts: &[(String, ConfirmedPost)], max_chars: usize, kill_engaged: bool) -> AppResult<()> {
+    if parts.len() < 2 {
+        return Err(AppError::Validation("A thread needs at least two parts.".into()));
+    }
+    for (i, (draft_id, seen)) in parts.iter().enumerate() {
+        let draft = ogc::get(conn, profile_id, draft_id)?.ok_or_else(|| AppError::Validation(format!("Part {} was not found.", i + 1)))?;
+        if draft.status == "published" {
+            continue;
+        }
+        let in_part = |e: AppError| match e {
+            AppError::Validation(why) => AppError::Validation(format!("Part {}: {why}", i + 1)),
+            other => other,
+        };
+        if parts[..i].iter().any(|(id, earlier)| id == draft_id || attempts::same_text(&earlier.text, &seen.text)) {
+            return Err(in_part(AppError::Validation("It has the same text as an earlier part.".into())));
+        }
+        require_own_post_can_go_out(conn, profile_id, draft_id, &seen.text, max_chars, kill_engaged).map_err(in_part)?;
+        ogc::check_claim(&draft, &seen.text, max_chars).map_err(in_part)?;
+        ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
+    }
+    Ok(())
+}
+
+struct PostToAnswer {
+    handle: String,
+    id: String,
+}
+
+fn post_to_answer(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<Option<PostToAnswer>> {
+    let Some(before) = crate::creator::queue::previous_part(conn, profile_id, draft_id)? else { return Ok(None) };
+    if before.status != "published" {
+        return Err(AppError::Validation("Post the part before this one first.".into()));
+    }
+    let link = before.published_url.ok_or_else(|| AppError::Validation("The part before this one is on X, but X does not show its link yet. Try again in a minute.".into()))?;
+    let (handle, id) = super::checklist::parse_post_url(&link)?;
+    Ok(Some(PostToAnswer { handle, id }))
+}
+
 /// The user clicked Publish and confirmed `confirmed_text` for `draft_id`.
 pub(in crate::publish) fn approve_bundle(conn: &Connection, profile_id: &str, draft_id: &str, confirmed_text: &str, kill_engaged: bool) -> AppResult<Approval> {
     require_open(kill_engaged)?;
@@ -201,22 +239,27 @@ pub(in crate::publish) fn approve_bundle(conn: &Connection, profile_id: &str, dr
 /// The user clicked Publish on a Creator draft and confirmed `expected_text`. Claims the draft atomically, so a
 /// second click cannot publish it again.
 pub fn approve_top_level(conn: &Connection, profile_id: &str, ogc_draft_id: &str, expected_text: &str, max_chars: usize, kill_engaged: bool) -> AppResult<Approval> {
-    require_open(kill_engaged)?;
-    require_acknowledged(conn)?;
-    let style = repo::load_style(conn, profile_id)?;
-    let problems = text_problems(expected_text, max_chars, &style.banned, &[]);
-    if !problems.is_empty() {
-        return Err(AppError::Validation(problems.join(" ")));
-    }
-    refuse_a_repeat(conn, profile_id, ogc_draft_id, expected_text)?;
+    require_own_post_can_go_out(conn, profile_id, ogc_draft_id, expected_text, max_chars, kill_engaged)?;
+    let target = post_to_answer(conn, profile_id, ogc_draft_id)?.unwrap_or(PostToAnswer { handle: String::new(), id: String::new() });
     let claimed = ogc::claim(conn, profile_id, ogc_draft_id, expected_text, max_chars)?;
     Ok(Approval {
         ref_id: new_id(),
-        platform_post_id: String::new(),
-        handle: String::new(),
+        platform_post_id: target.id,
+        handle: target.handle,
         post_text: claimed.text().to_string(),
         scope: Scope::TopLevel { ogc_draft_id: claimed.draft_id().to_string(), text: claimed.text().to_string(), media: claimed.media().to_vec() },
     })
+}
+
+fn require_own_post_can_go_out(conn: &Connection, profile_id: &str, draft_id: &str, text: &str, max_chars: usize, kill_engaged: bool) -> AppResult<()> {
+    require_open(kill_engaged)?;
+    require_acknowledged(conn)?;
+    let style = repo::load_style(conn, profile_id)?;
+    let problems = text_problems(text, max_chars, &style.banned, &[]);
+    if !problems.is_empty() {
+        return Err(AppError::Validation(problems.join(" ")));
+    }
+    refuse_a_repeat(conn, profile_id, draft_id, text)
 }
 
 /// The user clicked one of the no-text action buttons (or its reversal) on a post.

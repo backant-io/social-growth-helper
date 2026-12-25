@@ -185,6 +185,7 @@ pub fn publish_is_on_x(app: AppHandle, state: State<'_, AppState>, p3: State<'_,
     outcome::owner_says_on_x(&db, &state.profile_id, &draft_id, link.as_deref())?;
     crate::creator::commands::after_own_post(&db, &state.profile_id, &draft_id)?;
     tell_open_pages(&app, &draft_id);
+    look_again(&app, &LOOKS_AFTER_PUBLISH);
     Ok(())
 }
 
