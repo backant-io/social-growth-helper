@@ -293,3 +293,28 @@ async fn h1_a_like_that_was_not_done_is_shown_next_to_posted() {
     let v = repo::get_view(&db, &r.draft).unwrap();
     assert_eq!((v.status.as_str(), v.error_message.as_deref()), ("published", Some("Not done: like.")));
 }
+
+#[tokio::test]
+async fn a_failed_own_post_stays_in_the_list_when_its_text_changes() {
+    let (db, pid) = start();
+    let c = db.lock().unwrap();
+    let id = own_post(&c, &pid, "my own post");
+    ogc::mark_failed(&c, &pid, &id, "The X window is not open.", false).unwrap();
+    ogc::update_text(&c, &pid, &id, "my better post", None).unwrap();
+    let list = super::needs_answer::list(&c, &pid).unwrap();
+    assert_eq!(list.iter().map(|i| (i.text.as_str(), i.status.as_str())).collect::<Vec<_>>(), [("my better post", "failed")]);
+    assert!(approve_top_level(&c, &pid, &id, "my better post", 280, false).is_ok());
+}
+
+#[tokio::test]
+async fn the_list_has_the_media_that_goes_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("chart.png");
+    std::fs::write(&image, b"png").unwrap();
+    let (db, pid) = start();
+    let c = db.lock().unwrap();
+    let id = own_post(&c, &pid, "my own post");
+    ogc::set_media(&c, &pid, &id, std::slice::from_ref(&image)).unwrap();
+    ogc::mark_failed(&c, &pid, &id, "The X window is not open.", false).unwrap();
+    assert_eq!(super::needs_answer::list(&c, &pid).unwrap()[0].media_paths, [image.display().to_string()]);
+}

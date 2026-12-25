@@ -1,4 +1,5 @@
 import { inTauri } from "./api";
+import { askBeforeRepeat } from "./askRepeat";
 import { createMockCreator } from "./creatorMock";
 import type {
   AssistKind,
@@ -105,7 +106,7 @@ const tauriCreator: CreatorApi = {
   edit: (id, text) => call("creator_edit", { id, text }),
   setMedia: (id, paths) => call("creator_set_media", { id, paths }),
   discard: (id) => call("creator_discard", { id }),
-  publish: (id, expectedText) => call("creator_publish", { id, expectedText }),
+  publish: (id, expectedText) => askBeforeRepeat((repeatOk) => call("creator_publish", { id, expectedText, repeatOk })),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
   queueAddThread: (draftIds) => call("creator_queue_add_thread", { draftIds }),

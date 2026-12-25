@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { postConfirmMediaLine } from "../lib/creator";
 import { creatorApi } from "../lib/creatorApi";
 import { answerTitle, refreshNeedsAnswer, useNeedsAnswer, type NeedsAnswer } from "../lib/needsAnswer";
 import { p3 } from "../phase3/api";
@@ -64,6 +65,7 @@ export function NeedsAnswerStrip() {
           }
         >
           <blockquote className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm whitespace-pre-wrap dark:border-zinc-800 dark:bg-zinc-900">{confirming.text}</blockquote>
+          {postConfirmMediaLine(confirming.media_paths) && <p className={`mt-2 text-xs ${muted}`}>{postConfirmMediaLine(confirming.media_paths)}</p>}
         </Modal>
       )}
       {open && !confirming && (

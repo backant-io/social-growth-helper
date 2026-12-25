@@ -137,19 +137,17 @@ impl Page<'_> {
         Ok(false)
     }
 
-    async fn wait_eval_bool(&self, script: &str, want: bool) -> Result<bool, NotPosted> {
+    async fn wait_eval(&self, script: &str, wanted: impl Fn(&serde_json::Value) -> bool) -> Result<Option<serde_json::Value>, NotPosted> {
         for _ in 0..self.t.polls {
-            if let Ok(v) = self.d.eval_json(script).await {
-                if v.as_bool() == Some(want) || (want && v.is_string()) {
-                    return Ok(true);
-                }
+            if let Some(v) = self.d.eval_json(script).await.ok().filter(&wanted) {
+                return Ok(Some(v));
             }
             if self.kill.is_engaged() {
                 return Err(NotPosted::because("stopped by the kill switch before submitting"));
             }
             self.nap(self.t.poll_ms).await;
         }
-        Ok(false)
+        Ok(None)
     }
 
     pub async fn perform_toggle(&self, kind: ActionKind, undo: bool) -> Outcome {
@@ -274,22 +272,21 @@ impl Page<'_> {
         if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
             return Err(NotPosted::because("the Quote option was not found in the menu"));
         }
-        let composer = selectors::composer_text_js();
-        if !self.wait_eval_bool(&composer, true).await? {
-            return Err(NotPosted::because("the composer did not open"));
+        let quote_text = selectors::quote_text_js();
+        if self.wait_eval(&quote_text, |v| v.is_string()).await?.is_none() {
+            return Err(NotPosted::because("the quote window did not open; nothing was posted"));
         }
         self.d.insert_text(text).await?;
         self.nap(self.t.settle_ms).await;
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let read_back = self.d.eval_json(&composer).await?;
+        let read_back = self.d.eval_json(&quote_text).await?;
         if read_back.as_str().map(norm).as_deref() != Some(norm(text).as_str()) {
             return Err(NotPosted::because("the composer text did not match the approved text; nothing was posted"));
         }
-        if !self.wait_eval_bool(&selectors::submit_ready_js(), true).await? {
+        let Some(button) = self.wait_eval(&selectors::quote_button_js(), |v| v.is_object()).await? else {
             return Err(NotPosted::because("the post button never became ready"));
-        }
-        let rect = self.d.eval_json(&selectors::submit_rect_js()).await?;
-        let (Some(x), Some(y)) = (rect.get("x").and_then(|v| v.as_f64()), rect.get("y").and_then(|v| v.as_f64())) else {
+        };
+        let (Some(x), Some(y)) = (button.get("x").and_then(|v| v.as_f64()), button.get("y").and_then(|v| v.as_f64())) else {
             return Err(NotPosted::because("the post button could not be located"));
         };
         if self.kill.is_engaged() {

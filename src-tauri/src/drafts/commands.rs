@@ -6,7 +6,7 @@ use crate::error::{AppError, AppResult};
 use crate::onboarding::require_acknowledged;
 use crate::phase3::Phase3;
 use crate::state::AppState;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub fn draft_open(state: State<'_, AppState>, p3: State<'_, Phase3>, evaluation_id: String) -> AppResult<DraftView> {
@@ -45,8 +45,9 @@ pub fn draft_set_mode(state: State<'_, AppState>, draft_id: String, mode: TextMo
 }
 
 #[tauri::command]
-pub fn draft_discard(state: State<'_, AppState>, draft_id: String, reason: Option<String>) -> AppResult<()> {
-    repo::discard(&state.db.lock().unwrap(), &draft_id, reason.as_deref())
+pub fn draft_discard(app: AppHandle, state: State<'_, AppState>, draft_id: String, reason: Option<String>) -> AppResult<()> {
+    repo::discard(&state.db.lock().unwrap(), &draft_id, reason.as_deref())?;
+    app.emit("publish:update", serde_json::json!({ "draft_id": draft_id })).map_err(|e| AppError::Other(e.to_string()))
 }
 
 /// Problems that would block Publish right now, for inline display.

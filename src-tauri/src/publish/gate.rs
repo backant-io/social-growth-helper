@@ -127,6 +127,17 @@ fn refuse_a_repeat(conn: &Connection, profile_id: &str, draft_id: &str, text: &s
 pub struct Confirmed {
     pub text: String,
     pub mode: TextMode,
+    pub repeat_ok: bool,
+}
+
+fn ask_before_a_repeat(conn: &Connection, profile_id: &str, draft_id: &str, text: &str, repeat_ok: bool) -> AppResult<()> {
+    if repeat_ok || text.trim().is_empty() || attempts::refusal(conn, profile_id, draft_id, text)?.is_some() {
+        return Ok(());
+    }
+    match attempts::posted_earlier(conn, profile_id, text)? {
+        Some(what) => Err(AppError::AskBeforeRepeat(format!("You already posted exactly this text: {what}. Post it again?"))),
+        None => Ok(()),
+    }
 }
 
 pub fn approve_confirmed(conn: &Connection, profile_id: &str, draft_id: &str, seen: &Confirmed, kill_engaged: bool) -> AppResult<Approval> {
@@ -134,7 +145,20 @@ pub fn approve_confirmed(conn: &Connection, profile_id: &str, draft_id: &str, se
     if stored != seen.mode.as_str() {
         return Err(AppError::Validation(format!("This draft is now a {stored}, not a {}. Look at it and confirm again.", seen.mode.as_str())));
     }
+    if text_action(&repo::bundle_of(conn, draft_id)?).is_some() {
+        ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
+    }
     approve_bundle(conn, profile_id, draft_id, &seen.text, kill_engaged)
+}
+
+pub struct ConfirmedPost {
+    pub text: String,
+    pub repeat_ok: bool,
+}
+
+pub fn approve_confirmed_post(conn: &Connection, profile_id: &str, draft_id: &str, seen: &ConfirmedPost, max_chars: usize, kill_engaged: bool) -> AppResult<Approval> {
+    ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
+    approve_top_level(conn, profile_id, draft_id, &seen.text, max_chars, kill_engaged)
 }
 
 /// The user clicked Publish and confirmed `confirmed_text` for `draft_id`.
@@ -151,8 +175,7 @@ pub(in crate::publish) fn approve_bundle(conn: &Connection, profile_id: &str, dr
         return Err(AppError::Validation("The text changed after the confirmation opened. Review it and confirm again.".into()));
     }
     let style = repo::load_style(conn, profile_id)?;
-    let recent = repo::recent_published_texts(conn, profile_id, 50)?;
-    let problems = pre_publish_problems(&view.edited_text, &actions, DEFAULT_MAX_CHARS, &style.banned, &recent);
+    let problems = pre_publish_problems(&view.edited_text, &actions, DEFAULT_MAX_CHARS, &style.banned, &[]);
     if !problems.is_empty() {
         return Err(AppError::Validation(problems.join(" ")));
     }
@@ -181,9 +204,7 @@ pub fn approve_top_level(conn: &Connection, profile_id: &str, ogc_draft_id: &str
     require_open(kill_engaged)?;
     require_acknowledged(conn)?;
     let style = repo::load_style(conn, profile_id)?;
-    let mut recent = repo::recent_published_texts(conn, profile_id, 50)?;
-    recent.extend(ogc::recent_published_texts(conn, profile_id, 50)?);
-    let problems = text_problems(expected_text, max_chars, &style.banned, &recent);
+    let problems = text_problems(expected_text, max_chars, &style.banned, &[]);
     if !problems.is_empty() {
         return Err(AppError::Validation(problems.join(" ")));
     }
@@ -340,23 +361,40 @@ mod tests {
     }
 
     #[test]
-    fn top_level_post_refuses_a_repeat_of_a_recent_post_of_either_kind() {
+    fn a_text_that_is_already_on_x_goes_out_again_only_after_a_question() {
         let (conn, profile) = db();
         acknowledge(&conn);
+        let ask = |id: &str, text: &str, repeat_ok: bool| approve_confirmed_post(&conn, &profile, id, &ConfirmedPost { text: text.into(), repeat_ok }, 280, false);
         let first = variant(&conn, &profile, "Ship small, ship often");
-        crate::creator::drafts::mark_published(&conn, &profile, &first, None).unwrap();
+        ogc::mark_published(&conn, &profile, &first, None).unwrap();
         let again = variant(&conn, &profile, "ship small,  ship often");
-        let err = approve_top_level(&conn, &profile, &again, "ship small,  ship often", 280, false).unwrap_err().to_string();
-        assert!(err.contains("already posted"), "{err}");
+        let question = ask(&again, "ship small,  ship often", false).unwrap_err();
+        assert!(matches!(question, AppError::AskBeforeRepeat(_)));
+        assert!(question.to_string().starts_with("[ask:repeat] You already posted exactly this text: your own post of 2"), "{question}");
+        assert_eq!(ogc::get(&conn, &profile, &again).unwrap().unwrap().status, "variant", "a question changes nothing");
+        assert!(ask(&again, "ship small,  ship often", true).is_ok());
 
         let o = post(&conn, &profile, "5", "a", "t");
         let reply = repo::create(&conn, &profile, &o, None).unwrap();
         repo::save_edit(&conn, &reply, "Reply text that went out").unwrap();
         repo::set_status(&conn, &reply, "published", None).unwrap();
         let copy = variant(&conn, &profile, "Reply text that went out");
-        assert!(approve_top_level(&conn, &profile, &copy, "Reply text that went out", 280, false).unwrap_err().to_string().contains("already posted"));
+        assert!(ask(&copy, "Reply text that went out", false).unwrap_err().to_string().contains("your reply to @a"));
 
         let fresh = variant(&conn, &profile, "Something new entirely");
-        assert!(approve_top_level(&conn, &profile, &fresh, "Something new entirely", 280, false).is_ok());
+        assert!(ask(&fresh, "Something new entirely", false).is_ok());
+    }
+
+    #[test]
+    fn an_own_post_goes_out_as_a_reply_or_quote_only_after_the_same_question() {
+        for (mode, action) in [(TextMode::Reply, "reply"), (TextMode::Quote, "quote")] {
+            let (conn, profile, _, d) = ready();
+            let own = variant(&conn, &profile, "my reply");
+            ogc::mark_published(&conn, &profile, &own, None).unwrap();
+            repo::set_actions(&conn, &d, &[action.into()]).unwrap();
+            let seen = |repeat_ok| Confirmed { text: "my reply".into(), mode, repeat_ok };
+            assert!(matches!(approve_confirmed(&conn, &profile, &d, &seen(false), false), Err(AppError::AskBeforeRepeat(_))));
+            assert!(approve_confirmed(&conn, &profile, &d, &seen(true), false).is_ok());
+        }
     }
 }

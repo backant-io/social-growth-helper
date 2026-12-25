@@ -302,7 +302,7 @@ export function createMockCreator(): CreatorApi {
     drafts: async () => drafts.filter((d) => d.status !== "discarded"),
     edit: async (did, text) => {
       const d = find(did);
-      return replaceDraft({ ...d, edited_text: text, status: "draft", edit_distance: Math.abs(text.length - d.initial_text.length) });
+      return replaceDraft({ ...d, edited_text: text, status: d.status === "failed" ? "failed" : "draft", edit_distance: Math.abs(text.length - d.initial_text.length) });
     },
     setMedia: async (did, paths) => replaceDraft({ ...find(did), media_paths: paths }),
     discard: async (did) => {

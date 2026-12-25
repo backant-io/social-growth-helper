@@ -8,6 +8,8 @@ pub enum AppError {
     Migration(String),
     #[error("{0}")]
     Validation(String),
+    #[error("[ask:repeat] {0}")]
+    AskBeforeRepeat(String),
     #[error("rules of engagement not acknowledged: complete the intro tour first")]
     RulesNotAcknowledged,
     #[error(transparent)]

@@ -149,6 +149,7 @@ async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media:
         return Err(NotPosted::because("The text in the compose box did not match the approved text, so nothing was posted. Clear the compose box and try again."));
     }
 
+    let mut button_wait = Duration::from_secs(5);
     if !media.is_empty() {
         d.set_file_input_files(FILE_INPUT, media).await?;
         let video = media.iter().any(|p| p.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_lowercase().as_str(), "mp4" | "mov")).unwrap_or(false));
@@ -157,10 +158,11 @@ async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media:
         if !wait_for(d, &attached, limit, t.poll).await? {
             return Err(NotPosted::because("The media did not finish attaching, so nothing was posted."));
         }
+        button_wait = limit;
     }
 
     let enabled = format!("(() => {{ const b = document.querySelector({}); return !!b && b.getAttribute('aria-disabled') !== 'true' && !b.disabled; }})()", q(POST_BUTTON));
-    if !wait_for(d, &enabled, Duration::from_secs(5), t.poll).await? {
+    if !wait_for(d, &enabled, button_wait, t.poll).await? {
         return Err(NotPosted::because("The Post button is not available (the text may be too long for your X account, or media is still processing)."));
     }
     let Some((bx, by)) = center(d, POST_BUTTON).await? else {

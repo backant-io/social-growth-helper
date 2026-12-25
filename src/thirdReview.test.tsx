@@ -3,11 +3,19 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => undefined }));
+const { events } = vi.hoisted(() => ({ events: new Map<string, Set<(e: { payload: unknown }) => void>>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, handler: (e: { payload: unknown }) => void) => {
+    const handlers = events.get(name) ?? new Set();
+    events.set(name, handlers.add(handler));
+    return () => handlers.delete(handler);
+  },
+}));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => undefined }) }));
 import { ReplyBox } from "./phase3/ReplyBox";
 import { ComposeView } from "./pages/creator/ComposeView";
 import { NeedsAnswerStrip } from "./components/NeedsAnswerStrip";
+import { RepeatQuestionModal } from "./components/RepeatQuestionModal";
 import { refreshNeedsAnswer } from "./lib/needsAnswer";
 
 const w = window as unknown as Record<string, unknown>;
@@ -23,7 +31,8 @@ const press = async (el: ParentNode, label: string, nth = 0) => {
   if (!b) throw new Error(`no button ${label} in: ${(el as HTMLElement).textContent}`);
   await act(async () => b.click()); await settle();
 };
-beforeEach(() => { invoke.mockReset(); document.body.innerHTML = ""; localStorage.clear(); });
+const emit = async (name: string, payload: unknown) => { await act(async () => events.get(name)?.forEach((handler) => handler({ payload }))); await settle(); };
+beforeEach(() => { events.clear(); invoke.mockReset(); document.body.innerHTML = ""; localStorage.clear(); });
 
 for (const start of ["unconfirmed", "failed"]) it(`a ${start} quote goes out as a quote after a restart`, async () => {
   const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: start, actions: ["quote"], kind: "quote", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null,
@@ -62,7 +71,7 @@ it("an own post from the queue that did not post stays visible", async () => {
   expect(document.body.textContent).toMatch(/Didn't post/);
 });
 
-const waiting = (over: Record<string, unknown>) => ({ draft_id: "d1", kind: "quote", handle: "naval", post_url: "https://example.invalid", text: "my words", status: "failed", reason: "The X window is not open.", unknown_result: null, ...over });
+const waiting = (over: Record<string, unknown>) => ({ draft_id: "d1", kind: "quote", handle: "naval", post_url: "https://example.invalid", text: "my words", media_paths: [], status: "failed", reason: "The X window is not open.", unknown_result: null, ...over });
 
 async function openList(items: unknown[], published: unknown[]) {
   invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
@@ -85,7 +94,7 @@ it("the list shows each unknown and failed post, and sends a quote as a quote on
   await press(el, "Try again");
   expect(published).toEqual([]);
   await press(el, "Post");
-  expect(published).toEqual([["publish_draft", { draftId: "d1", confirmedText: "my words", confirmedMode: "quote" }]]);
+  expect(published).toEqual([["publish_draft", { draftId: "d1", confirmedText: "my words", confirmedMode: "quote", repeatOk: false }]]);
 });
 
 it("the strip is not there when nothing waits", async () => {
@@ -109,3 +118,62 @@ it("Compose keeps Thread gap and Best time reachable when the queue is empty", a
   expect(el.querySelector('[aria-label="Thread delay"]')).not.toBeNull();
   expect(el.querySelector('[aria-label="Best time"]')).not.toBeNull();
 });
+
+it("the confirmation in the list shows the attached media", async () => {
+  const el = await openList([waiting({ kind: "post", media_paths: ["/tmp/a.png", "/tmp/b.png"] })], []);
+  await press(el, "Try again");
+  expect(el.textContent).toContain("With 2 images");
+});
+
+const ownDraft = (over: Record<string, unknown>) => ({ id: "d1", viral_format_id: null, batch_id: null, topic_seed: "", initial_text: "my own post", edited_text: "my own post", edit_distance: 1, media_paths: [], model_used: "m", status: "unconfirmed", similarity: null, published_url: null, error_message: null, user_approved_at: null, published_at: null, created_at: "", unknown_result: null, ...over });
+
+it("Compose shows the new status after an answer in the list", async () => {
+  let stored = ownDraft({});
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "creator_drafts") return [stored];
+    if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 };
+    return [];
+  });
+  localStorage.setItem("creator.compose", JSON.stringify({ formatId: null, topic: "", batchIds: ["d1"], label: null, step: "batch" }));
+  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
+  expect(el.textContent).toContain("Not confirmed yet");
+  stored = ownDraft({ status: "published", published_url: "https://x.com/me/status/9" });
+  await emit("publish:update", { draft_id: "d1" });
+  expect(el.textContent).not.toContain("Not confirmed yet");
+  expect(el.querySelector('a[href="https://x.com/me/status/9"]')?.textContent).toContain("View on X");
+});
+
+it("an open reply box shows the new status after an answer in the list", async () => {
+  const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: "unconfirmed", actions: ["reply"], kind: "reply", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null, unknown_result: null };
+  invoke.mockImplementation(async () => ({ ...d }));
+  const item = { evaluation_id: "e1", draft_text: "my words", draft_status: "unconfirmed", post: {} } as never;
+  const el = await show(<ReplyBox item={item} canDraft={false} onDismiss={() => undefined} onChanged={() => undefined} />);
+  expect(el.textContent).toContain("Not confirmed yet");
+  Object.assign(d, { status: "published", published_url: "https://x.com/me/status/9" });
+  await emit("publish:update", { draft_id: "d1" });
+  expect(el.textContent).toContain("Posted");
+  expect(el.querySelector('a[href="https://x.com/me/status/9"]')).not.toBeNull();
+});
+
+for (const [answer, calls] of [["Post again", [false, true]], ["Do not post", [false]]] as const) {
+  it(`the same text goes out again only after a question: ${answer}`, async () => {
+    const repeatOk: unknown[] = [];
+    invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+      if (cmd === "needs_answer") return [waiting({ kind: "post" })];
+      if (cmd !== "creator_publish") return null;
+      repeatOk.push(a.repeatOk);
+      if (!a.repeatOk) throw "[ask:repeat] You already posted exactly this text: your own post of 2026-12-20 10:00 UTC. Post it again?";
+      return null;
+    });
+    const el = await show(<><NeedsAnswerStrip /><RepeatQuestionModal /></>);
+    await act(async () => refreshNeedsAnswer());
+    await press(el, "Open");
+    await press(el, "Try again");
+    await press(el, "Post");
+    expect(el.textContent).toContain("your own post of 2026-12-20 10:00 UTC. Post it again?");
+    expect(el.textContent).not.toContain("[ask:repeat]");
+    await press(el, answer);
+    expect(repeatOk).toEqual(calls);
+    expect(el.textContent?.includes("Not posted. The same text is already on X.")).toBe(answer === "Do not post");
+  });
+}

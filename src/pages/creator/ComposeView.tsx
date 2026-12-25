@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { btn, btnGhost, btnPrimary, field, LoadingBlock, muted } from "../../components/ui";
-import { inTauri } from "../../lib/api";
+import { inTauri, listen } from "../../lib/api";
 import { ASSIST_LABELS } from "../../lib/contentAssist";
 import { canQueue, canSave, formatThreadDelay, MAX_THREAD_DELAY_SEC, percent, templateBody } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -99,14 +99,16 @@ export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onR
   }, [loadFormats, refreshKey]);
 
   useEffect(() => {
-    Promise.all([capi.drafts(), capi.settings(), capi.queueList(), capi.savesList()])
-      .then(([d, s, q, sv]) => {
-        setDrafts(d);
-        setSettings(s);
-        setQueue(q);
-        setSaves(sv);
-      })
-      .catch((e) => setError(message(e)));
+    const loadPosts = async () => {
+      const [d, q, sv] = await Promise.all([capi.drafts(), capi.queueList(), capi.savesList()]);
+      setDrafts(d);
+      setQueue(q);
+      setSaves(sv);
+    };
+    loadPosts().catch((e) => setError(message(e)));
+    capi.settings().then(setSettings).catch((e) => setError(message(e)));
+    const off = listen("publish:update", () => void loadPosts().catch((e) => setError(message(e))));
+    return () => void off.then((stop) => stop());
   }, [capi]);
 
   const refreshQueue = useCallback(() => {

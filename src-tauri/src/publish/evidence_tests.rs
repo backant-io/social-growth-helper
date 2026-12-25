@@ -84,3 +84,24 @@ fn the_message_of_x_is_proof_only_when_it_says_sent_or_links_the_own_post() {
     assert_eq!(link("/naval/status/222"), None);
     assert_eq!(link("/me/status/111"), None, "this is the original post");
 }
+
+#[test]
+fn a_post_with_links_is_known_by_the_text_that_x_shows() {
+    let shows = |sent: &str, shown: &str| seen("/me", vec![card("7", "me", shown, CLICK)], &attempt(TextKind::Post, sent));
+    let long = "Read https://www.example.com/blog/a-very-long-title-for-a-post now";
+    assert!(shows(long, "Read example.com/blog/a-very-lo\u{2026} now"));
+    assert!(shows(long, "Read https://www.example.com/blog/a-very-long-title-for-a-post now"));
+    assert!(shows("Look https://example.com/a", "Look example.com/a"));
+    assert!(shows("My answer https://x.com/naval/status/111", "My answer"), "X shows the link of a post as a quote card");
+    assert!(!shows("Look https://example.com/a", "Look example.com/b"));
+    assert!(!shows("Look https://example.com/a", "Look"), "the link must be there");
+    assert!(!shows("My answer https://x.com/naval/status/111", "My other answer"));
+    assert!(!shows("Look https://example.com/a today", "Look example.com/a"));
+}
+
+#[test]
+fn a_reply_of_an_earlier_day_with_the_same_words_is_no_proof_for_the_repeat() {
+    let reply = attempt(TextKind::Reply, "hello");
+    let cards = vec![card("111", "naval", "a post", CLICK - 200_000), card("7", "me", "hello", CLICK - 90_000)];
+    assert!(!seen("/naval/status/111", cards, &reply));
+}

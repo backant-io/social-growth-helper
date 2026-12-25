@@ -9,13 +9,13 @@ use super::{AssistKind, CreatorSettings, Generated};
 use crate::error::{AppError, AppResult};
 use crate::formats::repo;
 use crate::phase3::Phase3;
-use crate::publish::commands::WORKER_STOPPED;
+use crate::publish::commands::{tell_open_pages, WORKER_STOPPED};
 use crate::publish::{gate, outcome};
 use crate::state::AppState;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[derive(Serialize)]
 pub struct SimilarityView {
@@ -118,11 +118,13 @@ pub fn creator_pick_media_files() -> AppResult<Vec<String>> {
 }
 
 #[tauri::command]
-pub fn creator_discard(state: State<'_, AppState>, id: String) -> AppResult<()> {
+pub fn creator_discard(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();
     drafts::discard(&db, &state.profile_id, &id)?;
     queue::remove_for_draft(&db, &state.profile_id, &id)?;
-    saves::remove_for_draft(&db, &state.profile_id, &id)
+    saves::remove_for_draft(&db, &state.profile_id, &id)?;
+    tell_open_pages(&app, &id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -207,14 +209,15 @@ pub fn creator_queue_reschedule(state: State<'_, AppState>, id: String, schedule
 /// gate and serial worker as replies, so the kill switch and one-publish-at-a-time rules apply.
 /// Thread parts also honor the user-set gap after the previous part — never auto-sends.
 #[tauri::command]
-pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String) -> AppResult<OgcDraft> {
+pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String, repeat_ok: Option<bool>) -> AppResult<OgcDraft> {
     let _turn = p3.wait_for_publish_turn().await;
     let alive = p3.publish.keep_alive(&id);
     let approval = {
         let db = state.db.lock().unwrap();
         let settings = super::get_settings(&db)?;
         queue::ensure_thread_gap(&db, &state.profile_id, &id, settings.thread_delay_sec, crate::util::now_epoch_secs())?;
-        gate::approve_top_level(&db, &state.profile_id, &id, &expected_text, settings.max_chars, p3.kill.is_engaged())?
+        let seen = gate::ConfirmedPost { text: expected_text, repeat_ok: repeat_ok.unwrap_or(false) };
+        gate::approve_confirmed_post(&db, &state.profile_id, &id, &seen, settings.max_chars, p3.kill.is_engaged())?
     };
     if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
         outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;

@@ -134,7 +134,7 @@ pub fn update_text(conn: &Connection, profile_id: &str, id: &str, text: &str, si
     }
     let distance = edit_distance(&d.initial_text, text) as i64;
     conn.execute(
-        "UPDATE ogc_drafts SET edited_text=?1, edit_distance=?2, similarity=?3, status='draft' WHERE id=?4 AND profile_id=?5",
+        "UPDATE ogc_drafts SET edited_text=?1, edit_distance=?2, similarity=?3, status=CASE status WHEN 'failed' THEN 'failed' ELSE 'draft' END WHERE id=?4 AND profile_id=?5",
         params![text, distance, similarity, id, profile_id],
     )?;
     must_get(conn, profile_id, id)
@@ -263,16 +263,6 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
         return Err(AppError::Validation(format!("a {} draft cannot be published", d.status)));
     }
     Ok(ClaimedOgc { draft_id: id.to_string(), text, media })
-}
-
-/// Texts of the most recent published original posts, newest first, for the duplicate check.
-pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
-    let mut st = conn.prepare(
-        "SELECT edited_text FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0) \
-         ORDER BY published_at DESC LIMIT ?2",
-    )?;
-    let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Extracts a numeric X status ID from a post URL like `https://x.com/handle/status/1234567890?s=20`.

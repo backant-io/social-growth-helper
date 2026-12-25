@@ -8,6 +8,7 @@ export interface NeedsAnswer {
   handle: string | null;
   post_url: string | null;
   text: string;
+  media_paths: string[];
   status: "failed" | "unconfirmed";
   reason: string | null;
   unknown_result: UnknownResult | null;

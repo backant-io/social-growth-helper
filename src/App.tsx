@@ -5,6 +5,7 @@ import { EmptyState } from "./components/EmptyState";
 import { NeedsAnswerStrip } from "./components/NeedsAnswerStrip";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { QuitGuardModal } from "./components/QuitGuardModal";
+import { RepeatQuestionModal } from "./components/RepeatQuestionModal";
 import { Sidebar } from "./components/Sidebar";
 import { SECTIONS } from "./components/sections";
 import { learningApi } from "./learning/api";
@@ -266,6 +267,7 @@ export default function App() {
           onClose={() => setPalette(false)}
         />
       )}
+      <RepeatQuestionModal />
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       {overlay && status && (
         <Onboarding

@@ -27,6 +27,9 @@ mod fake;
 mod flow_tests;
 
 #[cfg(test)]
+mod link_tests;
+
+#[cfg(test)]
 mod replay_tests;
 
 #[cfg(test)]

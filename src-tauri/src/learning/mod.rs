@@ -5,6 +5,8 @@
 
 pub mod analyzers;
 pub mod commands;
+#[cfg(test)]
+mod import_attempts_tests;
 pub mod outcomes;
 pub mod patch;
 pub mod reflection;
