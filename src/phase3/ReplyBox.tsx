@@ -182,6 +182,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
   const noun = quoting ? "quote" : "reply";
 
   const near280 = info.count > 240;
+  const canSend = !(busy || sent || undecided || generating || !text.trim() || info.over);
 
   return (
     <div ref={root} className="space-y-2">
@@ -194,12 +195,17 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
           rows={2}
           value={text}
           disabled={busy || sent || undecided}
-          placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Post your ${noun}, or assign a reply model in Settings to draft one.`}
+          placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Write your ${noun}`}
           onChange={(e) => {
             dirty.current = true;
             setText(e.target.value);
           }}
           onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+            e.preventDefault();
+            if (canSend) void send();
+          }}
           className="block w-full resize-none bg-transparent text-[15px] leading-[1.35] outline-none placeholder:text-zinc-500 disabled:opacity-70"
           style={{ fieldSizing: "content", minHeight: "2.75rem" } as CSSProperties}
         />
@@ -211,7 +217,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
                 onClick={() => void regenerate()}
                 disabled={generating || busy || undecided || !canDraft}
                 aria-label={`Write a new ${noun}`}
-                title={canDraft ? `Write a new ${noun}` : "Assign a reply model in Settings"}
+                title={canDraft ? `Write a new ${noun}` : "Connect an AI in Settings first"}
                 className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={generating ? "animate-spin" : ""} aria-hidden="true">
@@ -241,7 +247,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
           </div>
           <div className="flex items-center gap-3">
             {near280 && <span className={`text-xs tabular-nums ${info.over ? "text-rose-600 dark:text-rose-400" : muted}`}>{280 - info.count}</span>}
-            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={busy || sent || undecided || generating || !text.trim() || info.over} onClick={() => void send()}>
+            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={!canSend} onClick={() => void send()}>
               {sent ? "Sent" : busy ? "Sending" : quoting ? "Quote" : "Reply"}
             </button>
           </div>

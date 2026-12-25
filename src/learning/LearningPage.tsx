@@ -4,10 +4,8 @@ import { InsightCard } from "./InsightCard";
 import { learningApi } from "./api";
 import { diffSummary, targetLabel } from "./model";
 import type { ChangelogEntry, ExampleInfo, Insight, LearningOverview, Patch, ReflectionMode, VersionInfo } from "./types";
-import { EmptyBlock, LoadingBlock, Notice, Page, PageHeader, Tabs } from "../components/ui";
-import { btn, btnPrimary, panel } from "./ui";
-
-type Tab = "suggestions" | "history";
+import { Disclosure, EmptyBlock, LoadingBlock, Notice } from "../components/ui";
+import { btn, panel } from "./ui";
 
 interface Props {
   onProposedChange?: (count: number) => void;
@@ -19,7 +17,6 @@ function fmtDate(iso: string): string {
 }
 
 export function LearningPage({ onProposedChange }: Props) {
-  const [tab, setTab] = useState<Tab>("suggestions");
   const [data, setData] = useState<LearningOverview | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -59,7 +56,7 @@ export function LearningPage({ onProposedChange }: Props) {
   const accept = (i: Insight, edited: Patch | null) =>
     run(async () => {
       await learningApi.accept(i.id, edited);
-      return "Applied. You can undo it from History.";
+      return "Applied. You can undo it below.";
     });
 
   const reject = (i: Insight) =>
@@ -68,54 +65,36 @@ export function LearningPage({ onProposedChange }: Props) {
       return "Rejected. This suggestion will not come back.";
     });
 
-  if (!data) {
-    return (
-      <Page>
-        <PageHeader title="Learning" />
-        {message ? <Notice tone="error">{message.text}</Notice> : <LoadingBlock label="Loading suggestions" />}
-      </Page>
-    );
-  }
+  if (!data) return message ? <Notice tone="error">{message.text}</Notice> : <LoadingBlock label="Loading suggestions" />;
 
   const { signals } = data;
-  const tabs: Array<[Tab, string]> = [
-    ["suggestions", `Suggestions${data.proposed.length ? ` (${data.proposed.length})` : ""}`],
-    ["history", "History"],
-  ];
+  const lookButton = (
+    <button type="button" className={btn} disabled={busy} onClick={() => reflect("deep")}>
+      {busy ? "Looking…" : "Look for suggestions"}
+    </button>
+  );
 
   return (
-    <Page>
-      <PageHeader
-        title="Learning"
-        description="Small changes suggested from your edits and results."
-        actions={
-          <button type="button" className={btnPrimary} disabled={busy} onClick={() => reflect("deep")}>
-            Reflect
-          </button>
-        }
-      />
-
+    <div className="space-y-6" role="tabpanel" aria-label="Suggestions">
       {message && <Notice tone={message.kind === "error" ? "error" : "ok"}>{message.text}</Notice>}
-
-      <Tabs label="Learning sections" tabs={tabs.map(([id, label]) => ({ id, label }))} active={tab} onChange={setTab} />
-
-      {tab === "suggestions" && (
-        <div className="space-y-3" role="tabpanel" aria-label="Suggestions">
-          {data.proposed.length === 0 ? (
-            <EmptyBlock title="Nothing to review">
-              {signals.last_run ? `Last checked ${fmtDate(signals.last_run.started_at)}.` : "Press Reflect to look for suggestions."}
-            </EmptyBlock>
-          ) : (
-            data.proposed.map((i) => <InsightCard key={i.id} insight={i} busy={busy} onAccept={accept} onReject={reject} />)
-          )}
-        </div>
+      {data.proposed.length === 0 ? (
+        <EmptyBlock title="Nothing to review" action={lookButton}>
+          {signals.last_run ? `Last checked ${fmtDate(signals.last_run.started_at)}.` : "The app compares its drafts with the texts that you sent."}
+        </EmptyBlock>
+      ) : (
+        <>
+          {data.proposed.map((i) => (
+            <InsightCard key={i.id} insight={i} busy={busy} onAccept={accept} onReject={reject} />
+          ))}
+          {lookButton}
+        </>
       )}
-
-      {tab === "history" && <HistoryTab key={historyKey} data={data} busy={busy} run={run} />}
-    </Page>
+      <Disclosure summary="Changes until now">
+        <HistoryTab key={historyKey} data={data} busy={busy} run={run} />
+      </Disclosure>
+    </div>
   );
 }
-
 
 function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean; run: (fn: () => Promise<string | void>) => Promise<void> }) {
   const [rubric, setRubric] = useState<VersionInfo[]>([]);
@@ -135,7 +114,7 @@ function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean
 
   const activeV = rubric.find((v) => v.is_active)?.version ?? 0;
   return (
-    <div className="space-y-4" role="tabpanel" aria-label="History">
+    <div className="space-y-4">
       {loadError && <p role="alert" className="text-sm text-red-600">{loadError}</p>}
 
       <section className={panel} aria-label="Scout rubric versions">
@@ -182,7 +161,7 @@ function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean
             })}
           </ul>
         )}
-        <p className="mt-3 text-xs text-zinc-500">Style guide versions, including rollback, are on the Style page. Learning changes to style are listed in the change log below.</p>
+        <p className="mt-3 text-xs text-zinc-500">Style guide versions, including rollback, are in the tab Your voice.</p>
       </section>
 
       <section className={panel} aria-label="Examples">

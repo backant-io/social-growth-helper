@@ -1,3 +1,10 @@
 {
-  "llm_list_providers -> result[].models[].provider_type": "src/lib/modelCatalog.ts fills this field from the account"
+  "llm_list_providers -> result[].models[].provider_type": "src/lib/modelCatalog.ts fills this field from the account",
+  "today_summary": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "today_set_goals": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "inbox_list": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "inbox_check": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "inbox_dismiss": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "growth_follow_up": "A different branch adds this command to src-tauri. Delete this line after the merge.",
+  "creator_publish_thread": "A different branch adds this command to src-tauri. Delete this line after the merge."
 }

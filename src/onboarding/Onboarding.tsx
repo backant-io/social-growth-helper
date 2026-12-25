@@ -1,25 +1,26 @@
 import { useEffect, useState } from "react";
 import { btn, btnGhost, btnPrimary } from "../components/ui";
 import { api } from "../lib/api";
-import type { RulesStatus, SectionId } from "../lib/types";
+import type { Go, Place } from "../lib/place";
+import type { RulesStatus } from "../lib/types";
 import { PreferencesStep } from "./PreferencesStep";
+import { ReadyStep } from "./ReadyStep";
 import { RulesStep } from "./RulesStep";
 import { SetupStep } from "./SetupSteps";
 import { Spotlight } from "./Spotlight";
 import { TOUR_STEPS, wizardOrder } from "./tourSteps";
 
-/** full: first run (welcome, tour, setup). tour: replay. setup: resume setup after skipping. rules: read the rules. */
 export type OnboardingMode = "full" | "tour" | "rules" | "setup";
 
 interface Props {
   mode: OnboardingMode;
   rulesAcknowledged: boolean;
-  onFinished: (status?: RulesStatus) => void;
+  onFinished: (next?: Place) => void;
   onRulesAcknowledged?: (status: RulesStatus) => void | Promise<void>;
   onDismiss?: () => void;
   /** Leaves setup unfinished and opens the app. Shown on every first-run and resume screen. */
   onSkip?: () => void;
-  onNavigate?: (section: SectionId) => void;
+  onNavigate: Go;
 }
 
 function Welcome({ onStart, onSkip }: { onStart: () => void; onSkip?: () => void }) {
@@ -29,7 +30,7 @@ function Welcome({ onStart, onSkip }: { onStart: () => void; onSkip?: () => void
         <span className="eyebrow">Social Growth Helper</span>
         <h1 className="mt-3 text-[2.75rem] leading-[1.05] font-semibold tracking-tight">Grow on X in your own voice.</h1>
         <p className="mt-4 max-w-md text-[0.95rem] leading-relaxed text-zinc-600 dark:text-zinc-400">
-          A local tool that finds posts worth answering and helps you draft. You read, you decide, you click. Nothing is posted for you.
+          The app finds posts to reply to and helps you write. You read, you decide, you click.
         </p>
         <div className="mt-8 flex flex-wrap items-center gap-3">
           <button type="button" onClick={onStart} className={`${btnPrimary} px-5 py-2.5`} autoFocus>
@@ -41,7 +42,7 @@ function Welcome({ onStart, onSkip }: { onStart: () => void; onSkip?: () => void
             </button>
           )}
         </div>
-        <p className="mt-4 text-xs text-zinc-500">Skipping keeps everything that touches X switched off. You can finish setup any time from Settings.</p>
+        <p className="mt-4 text-sm text-zinc-500">Without the setup, the app does nothing on X. You can finish it later on the page Today.</p>
       </div>
     </div>
   );
@@ -60,15 +61,15 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
   const wizard = mode === "full" || mode === "setup";
   const back = () => setIndex((i) => Math.max(0, i - 1));
   const next = () => setIndex((i) => Math.min(steps.length - 1, i + 1));
-  const tourStep = step.kind === "tour" && step.tourIndex !== undefined ? TOUR_STEPS[step.tourIndex] : null;
+  const tourStep = step.kind === "tour" ? TOUR_STEPS[step.tourIndex] : null;
 
   useEffect(() => {
-    if (welcomed && tourStep) onNavigate?.(tourStep.section);
+    if (welcomed && tourStep) onNavigate(tourStep.place);
   }, [welcomed, tourStep, onNavigate]);
 
-  const finishTour = async () => {
+  const finishTour = async (next?: Place) => {
     await api.completeTour();
-    onFinished();
+    onFinished(next);
   };
   const isLast = index === steps.length - 1;
   const tourCount = steps.filter((s) => s.kind === "tour").length;
@@ -97,7 +98,7 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
       <div className="flex h-[min(660px,92vh)] w-full max-w-2xl flex-col">
         <div className="mb-5 flex items-center justify-between">
           <div className="eyebrow">
-            {wizard ? "Setup" : "Rules"} / Step {index - tourCount + 1} of {steps.length - tourCount}
+            {wizard ? `Setup, step ${index - tourCount + 1} of ${steps.length - tourCount}` : "Rules"}
           </div>
           <div className="flex items-center gap-1">
             {wizard && onSkip && (
@@ -115,15 +116,16 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
         <div className="min-h-0 flex-1">
           {step.kind === "preferences" && (
             <div className="flex h-full flex-col">
-              <h2 className="mb-3 text-[1.75rem] leading-tight font-semibold">What do you want to be known for?</h2>
+              <h2 className="mb-3 text-[1.75rem] leading-tight font-semibold">What do you write about?</h2>
               <div className="min-h-0 flex-1">
                 <PreferencesStep onBack={back} onSaved={next} />
               </div>
             </div>
           )}
           {(step.kind === "browser" || step.kind === "providers" || step.kind === "style") && (
-            <SetupStep kind={step.kind} rulesAcknowledged={rulesAcknowledged} onBack={back} onNext={wizard && isLast ? () => void finishTour() : next} finish={wizard && isLast} />
+            <SetupStep key={step.kind} kind={step.kind} rulesAcknowledged={rulesAcknowledged} onBack={back} onNext={next} />
           )}
+          {step.kind === "ready" && <ReadyStep onBack={back} onFinish={finishTour} />}
           {step.kind === "rules" && (
             <RulesStep
               alreadyAcknowledged={rulesAcknowledged}
@@ -131,12 +133,9 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
               onClose={wizard ? next : onDismiss}
               closeLabel={wizard ? "Continue" : "Close"}
               onAcknowledged={async (status) => {
-                if (wizard) {
-                  await onRulesAcknowledged?.(status);
-                  next();
-                } else {
-                  onFinished(status);
-                }
+                await onRulesAcknowledged?.(status);
+                if (wizard) next();
+                else onFinished();
               }}
             />
           )}

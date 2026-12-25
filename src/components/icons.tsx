@@ -1,17 +1,36 @@
 import type { ReactNode } from "react";
-import type { SectionId } from "../lib/types";
+import type { SectionId } from "../lib/place";
 
 const PATHS: Record<SectionId, ReactNode> = {
+  today: (
+    <>
+      <rect x="4" y="5.5" width="16" height="14.5" rx="2.5" />
+      <path d="M4 10h16M8.5 3v4M15.5 3v4" />
+      <path d="m9.2 14.8 2 2 3.6-3.6" />
+    </>
+  ),
   scout: (
     <>
       <circle cx="11" cy="11" r="6.5" />
       <path d="m16 16 4.5 4.5" />
     </>
   ),
-  creator: (
+  write: (
     <>
       <path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17Z" />
       <path d="m14.5 7.5 3 3" />
+    </>
+  ),
+  inbox: (
+    <>
+      <path d="M4 13.5 6.4 5h11.2L20 13.5V19H4Z" />
+      <path d="M4 13.5h4.5l1.2 2.3h4.6l1.2-2.3H20" />
+    </>
+  ),
+  discover: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m15.3 8.7-1.9 4.7-4.7 1.9 1.9-4.7Z" />
     </>
   ),
   analytics: (
@@ -22,21 +41,11 @@ const PATHS: Record<SectionId, ReactNode> = {
       <path d="M21 20H3" />
     </>
   ),
-  learning: (
+  voice: (
     <>
-      <path d="M9 18h6" />
-      <path d="M10 21h4" />
-      <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3Z" />
+      <path d="M4 10v4M8 6.5v11M12 4v16M16 7.5v9M20 10.5v3" />
     </>
   ),
-  style: (
-    <>
-      <path d="M5 6V4.5h14V6" />
-      <path d="M12 4.5V20" />
-      <path d="M9 20h6" />
-    </>
-  ),
-  activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
   settings: (
     <>
       <circle cx="12" cy="12" r="3" />

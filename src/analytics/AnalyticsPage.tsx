@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Notice, Page, PageHeader } from "../components/ui";
 import { listen } from "../lib/api";
-import type { SectionId } from "../lib/types";
+import type { Go } from "../lib/place";
 import { analyticsApi } from "./api";
 import { formatCompact } from "./charts/ChartPrimitives";
 import { downloadCsv } from "./csv";
@@ -20,7 +20,8 @@ import type {
 import { WidgetCard } from "./WidgetCard";
 
 interface AnalyticsPageProps {
-  onNavigate?: (section: SectionId) => void;
+  go?: Go;
+  tabs?: ReactNode;
 }
 
 export function hasPerformanceData(snapshot: DashboardSnapshot): boolean {
@@ -62,7 +63,7 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
     { label: "Evaluated", value: activity.evaluated_posts },
     { label: "Queued", value: activity.queued_posts },
     { label: "Reply drafts", value: activity.drafted_replies },
-    { label: "Creator drafts", value: activity.drafted_ogc },
+    { label: "Post drafts", value: activity.drafted_ogc },
     { label: "Likes", value: activity.likes_given },
     { label: "Saved", value: activity.bookmarks_saved },
     { label: "Reposts", value: activity.reposts_made },
@@ -148,7 +149,7 @@ function WaitingForCapture({ windowDays }: { windowDays: number }) {
   );
 }
 
-export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
+export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [windowDays, setWindowDays] = useState<number>(30);
   const [customizeMode, setCustomizeMode] = useState(false);
@@ -311,6 +312,7 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
     return (
       <Page wide>
         <PageHeader title="Analytics" />
+        {tabs}
         {error ? (
           <div className="space-y-3">
             <Notice tone="error">{error}</Notice>
@@ -390,6 +392,8 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
         onResetStarter={() => void handleLayoutAction(() => analyticsApi.resetStarterLayout())}
       />
 
+      {tabs}
+
       {syncBlocked && <Notice tone="warn">{syncStatusLine(snapshot.sync_status)}</Notice>}
 
       {customizeMode && (
@@ -404,13 +408,13 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
             title="Nothing here yet"
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {onNavigate && (
+                {go && (
                   <>
-                    <button type="button" onClick={() => onNavigate("scout")} className={btnPrimary}>
+                    <button type="button" onClick={() => go({ section: "scout", setup: false })} className={btnPrimary}>
                       Open Scout
                     </button>
-                    <button type="button" onClick={() => onNavigate("creator")} className={btn}>
-                      Open Creator
+                    <button type="button" onClick={() => go({ section: "write", tab: "write" })} className={btn}>
+                      Write a post
                     </button>
                   </>
                 )}

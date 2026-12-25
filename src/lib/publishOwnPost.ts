@@ -1,15 +1,29 @@
 import type { CreatorApi } from "./creatorApi";
+import { errorText } from "./errors";
 import { refreshNeedsAnswer } from "./needsAnswer";
 import type { OgcDraft } from "./types";
 
-const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+type Publisher = Pick<CreatorApi, "publish" | "publishThread" | "drafts">;
 
-export async function publishOwnPost(api: Pick<CreatorApi, "publish" | "drafts">, draft: OgcDraft): Promise<{ draft: OgcDraft; error: string | null }> {
+export interface PublishOutcome {
+  drafts: OgcDraft[];
+  error: string | null;
+}
+
+function send(api: Publisher, drafts: OgcDraft[]): Promise<OgcDraft[]> {
+  if (drafts.length === 1) return api.publish(drafts[0].id, drafts[0].edited_text).then((draft) => [draft]);
+  return api.publishThread(
+    drafts.map((draft) => draft.id),
+    drafts.map((draft) => draft.edited_text),
+  );
+}
+
+export async function publishOwnPost(api: Publisher, drafts: OgcDraft[]): Promise<PublishOutcome> {
   try {
-    return { draft: await api.publish(draft.id, draft.edited_text), error: null };
+    return { drafts: await send(api, drafts), error: null };
   } catch (e) {
     const stored = await api.drafts().catch((): OgcDraft[] => []);
-    return { draft: stored.find((d) => d.id === draft.id) ?? draft, error: reason(e) };
+    return { drafts: drafts.map((draft) => stored.find((other) => other.id === draft.id) ?? draft), error: errorText(e) };
   } finally {
     await refreshNeedsAnswer();
   }

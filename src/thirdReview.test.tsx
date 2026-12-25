@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => undefined }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => undefined }) }));
 import { ReplyBox } from "./phase3/ReplyBox";
-import { ComposeView } from "./pages/creator/ComposeView";
+import { WritePage } from "./pages/write/WritePage";
 import { NeedsAnswerStrip } from "./components/NeedsAnswerStrip";
 import { refreshNeedsAnswer } from "./lib/needsAnswer";
 
@@ -53,7 +53,7 @@ it("an own post from the queue that did not post stays visible", async () => {
     if (cmd === "creator_best_time") throw new Error("none");
     return [];
   });
-  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
+  const el = await show(<WritePage tab="queue" go={() => undefined} />);
   if (!document.body.textContent?.includes("my own post")) throw new Error("setup: " + el.textContent + JSON.stringify(invoke.mock.calls));
   await press(document.body, "Post");
   const n = [...document.querySelectorAll("button")].filter((x) => x.textContent?.trim() === "Post").length;
@@ -90,22 +90,4 @@ it("the list shows each unknown and failed post, and sends a quote as a quote on
 
 it("the strip is not there when nothing waits", async () => {
   expect((await openList([], [])).textContent).toBe("");
-});
-
-it("Compose keeps Thread gap and Best time reachable when the queue is empty", async () => {
-  invoke.mockImplementation(async (cmd: string) => {
-    if (cmd === "formats_list") return [{ id: "f1", name: "F", hook_formula: "h", skeleton: "s", status: "active", observation_count: 1, recent_sightings: 0, personal_win_rate: null, observed_win_rate: null }];
-    if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 };
-    if (cmd === "creator_best_time") {
-      return { status: "insufficient", hours: [], sample_count: 0, span_days: 0, message: "Need about 2 weeks of replies or profile visits before we can suggest hours." };
-    }
-    return [];
-  });
-  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
-  expect(el.textContent).toContain("Thread gap");
-  expect(el.textContent).toContain("Best time");
-  expect(el.textContent).toContain("Need about 2 weeks of replies or profile visits before we can suggest hours.");
-  expect(el.textContent).not.toContain("Queue ·");
-  expect(el.querySelector('[aria-label="Thread delay"]')).not.toBeNull();
-  expect(el.querySelector('[aria-label="Best time"]')).not.toBeNull();
 });

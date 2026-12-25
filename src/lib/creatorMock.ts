@@ -281,10 +281,9 @@ export function createMockCreator(): CreatorApi {
     },
     variation: async (cid) => {
       const c = candidates.find((x) => x.id === cid);
-      if (!c) throw new Error("that post is no longer in your list");
-      const f = c.format_id ? c.format_id : extractOne(cid).format.id;
+      const f = c ? (c.format_id ?? extractOne(cid).format.id) : formats[0].id;
       const batch = id("batch");
-      const label = `Variation of @${c.author_handle}`;
+      const label = c ? `Variation of @${c.author_handle}` : "Variation";
       const texts = [
         "I spent a year shipping weekly. Nobody tells you: consistency is the product, the audience just follows.",
         "Six months of posting daily taught me one thing: the habit is the asset, not the follower count.",
@@ -316,6 +315,10 @@ export function createMockCreator(): CreatorApi {
       queue = queue.filter((q) => q.draft_id !== did);
       saves = saves.filter((s) => s.draft_id !== did);
       return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+    },
+    publishThread: async (ids) => {
+      const [first, ...rest] = ids;
+      return [replaceDraft({ ...find(first), status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." }), ...rest.map(find)];
     },
     queueList: async () =>
       queue
@@ -429,11 +432,14 @@ export function createMockCreator(): CreatorApi {
       saves = saves.filter((s) => s.id !== sid);
     },
     bestTime: async (): Promise<BestTimeSuggestion> => ({
-      status: "insufficient",
-      hours: [],
-      sample_count: 0,
-      span_days: 0,
-      message: "Need about 2 weeks of replies or profile visits before we can suggest hours.",
+      status: "ready",
+      hours: [
+        { hour: 10, weight: 20 },
+        { hour: 18, weight: 12 },
+      ],
+      sample_count: 40,
+      span_days: 16,
+      message: "From 40 replies and profile visits in 16 days.",
     }),
   };
 }

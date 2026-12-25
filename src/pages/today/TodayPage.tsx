@@ -1,0 +1,178 @@
+import { useState } from "react";
+import { btn, btnPrimary, danger, EmptyBlock, input, list, LoadingBlock, Modal, muted, Page, PageHeader } from "../../components/ui";
+import { learningApi } from "../../learning/api";
+import { api } from "../../lib/api";
+import { creatorApi } from "../../lib/creatorApi";
+import { queueIsDue } from "../../lib/creator";
+import { errorText } from "../../lib/errors";
+import { growthApi } from "../../lib/growthApi";
+import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
+import type { Go } from "../../lib/place";
+import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
+import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
+import { p3 } from "../../phase3/api";
+import { ReplyBox } from "../../phase3/ReplyBox";
+import { doneLine, nextActions, strongRecentPost, type NextStep } from "./nextActions";
+import { Progress } from "./Progress";
+
+const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
+const SETUP_EVENTS = [WINDOW_FOCUS];
+
+const loadSummary = () => todayApi().summary();
+const loadInbox = () => inboxApi().list();
+const loadQueue = () => creatorApi().queueList();
+const loadScout = () => p3.scoutQueue();
+const loadCompletion = () => p3.completionStatus();
+const loadBrowser = () => api.browserInfo();
+const loadWorked = () => growthApi().whatWorked();
+const loadSuggestions = () => learningApi.proposedCount();
+
+function GoalsDialog({ summary, onClose, onSaved }: { summary: TodaySummary; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [replies, setReplies] = useState(summary.reply_goal);
+  const [posts, setPosts] = useState(summary.post_goal);
+  const [error, setError] = useState<string | null>(null);
+  const isValid = [replies, posts].every((goal) => Number.isInteger(goal) && goal >= 0 && goal <= 100);
+  const save = () =>
+    void todayApi()
+      .setGoals(replies, posts)
+      .then(onSaved)
+      .then(onClose)
+      .catch((e) => setError(errorText(e)));
+  return (
+    <Modal
+      title="Your goals for one day"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" className={btn} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="goals" className={btnPrimary} disabled={!isValid}>
+            Save
+          </button>
+        </>
+      }
+    >
+      <form
+        id="goals"
+        className="flex gap-6 text-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label>
+          <span className={`mb-1 block ${muted}`}>Replies</span>
+          <input data-autofocus type="number" min={0} max={100} className={`${input} w-24`} value={replies} onChange={(e) => setReplies(e.target.valueAsNumber)} />
+        </label>
+        <label>
+          <span className={`mb-1 block ${muted}`}>Posts</span>
+          <input type="number" min={0} max={100} className={`${input} w-24`} value={posts} onChange={(e) => setPosts(e.target.valueAsNumber)} />
+        </label>
+      </form>
+      {error && <p className={`mt-3 text-sm ${danger}`}>{error}</p>}
+    </Modal>
+  );
+}
+
+function FollowUpDialog({ followUp, postText, canDraft, onClose }: { followUp: FollowUp; postText: string; canDraft: boolean; onClose: () => void }) {
+  const item = postAsQueueItem({ id: followUp.draft_id, handle: "you", name: null, avatarUrl: null, text: postText, postedAt: null, url: "", draftId: followUp.draft_id, draftText: followUp.text });
+  return (
+    <Modal title="Reply under your post" wide onClose={onClose}>
+      <p className={`mb-3 line-clamp-3 text-sm ${muted}`}>{postText}</p>
+      <ReplyBox item={item} canDraft={canDraft} openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={onClose} onChanged={() => undefined} />
+    </Modal>
+  );
+}
+
+export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: boolean; onSetup: () => void }) {
+  const summary = useLoaded(loadSummary, EVENTS);
+  const inbox = useLoaded(loadInbox, EVENTS);
+  const queue = useLoaded(loadQueue, EVENTS);
+  const scout = useLoaded(loadScout, EVENTS);
+  const completion = useLoaded(loadCompletion, SETUP_EVENTS);
+  const browser = useLoaded(loadBrowser, SETUP_EVENTS);
+  const worked = useLoaded(loadWorked, EVENTS);
+  const suggestions = useLoaded(loadSuggestions);
+  const [isEditingGoals, setEditingGoals] = useState(false);
+  const [followUp, setFollowUp] = useState<FollowUp | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const reads = [summary, inbox, queue, scout, completion, browser, worked, suggestions];
+  const isLoading = [inbox, queue, scout, completion].some(({ value, error: failure }) => value === null && failure === null);
+  const problem = error ?? reads.find(({ error: failure }) => failure)?.error;
+  const strongPost = strongRecentPost(worked.value?.worked ?? []);
+  const canDraft = completion.value?.drafting ?? false;
+
+  if (isLoading || !summary.value) {
+    return (
+      <Page>
+        <PageHeader title="Today" />
+        {problem ? <p className={`text-sm ${danger}`}>{problem}</p> : <LoadingBlock label="Loading your day" />}
+      </Page>
+    );
+  }
+
+  const actions = nextActions({
+    summary: summary.value,
+    isSetupOpen,
+    isSignedIn: browser.value?.x_logged_in ?? true,
+    hasModel: completion.value?.drafting ?? true,
+    waitingReplies: inbox.value?.filter((item) => item.status === "waiting").length ?? 0,
+    isQueueDue: queueIsDue(queue.value ?? []),
+    scoutPosts: scout.value?.length ?? 0,
+    bestPattern: worked.value?.patterns[0]?.text ?? null,
+    strongPost,
+    suggestions: suggestions.value ?? 0,
+  });
+
+  const run = async (step: NextStep) => {
+    setError(null);
+    if (step.kind === "go") return go(step.place);
+    if (step.kind === "setup") return onSetup();
+    try {
+      if (step.kind === "sign-in") return await api.launchX();
+      const found = await todayApi().followUp(step.postId);
+      if (found) setFollowUp(found);
+      else setError("This post has a reply from you already.");
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  return (
+    <Page>
+      <PageHeader title="Today" />
+      <Progress summary={summary.value} onEditGoals={() => setEditingGoals(true)} />
+      <section aria-labelledby="next" className="space-y-3">
+        <h2 id="next" className="text-lg font-semibold">
+          Next
+        </h2>
+        {problem && (
+          <p role="alert" className={`text-sm ${danger}`}>
+            {problem}
+          </p>
+        )}
+        {actions.length === 0 ? (
+          <EmptyBlock title="Done for today">{doneLine(summary.value)}</EmptyBlock>
+        ) : (
+          <ol className={list}>
+            {actions.map((action, index) => (
+              <li key={action.id} className="flex items-center justify-between gap-6 py-4">
+                <div className="min-w-0">
+                  <p className="text-[15px] font-medium">{action.title}</p>
+                  {action.detail && <p className={`mt-0.5 truncate text-sm ${muted}`}>{action.detail}</p>}
+                </div>
+                <button type="button" className={index === 0 ? btnPrimary : btn} onClick={() => void run(action.step)}>
+                  {action.button}
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+      {isEditingGoals && <GoalsDialog summary={summary.value} onClose={() => setEditingGoals(false)} onSaved={summary.reload} />}
+      {followUp && <FollowUpDialog followUp={followUp} postText={strongPost?.text ?? ""} canDraft={canDraft} onClose={() => setFollowUp(null)} />}
+    </Page>
+  );
+}

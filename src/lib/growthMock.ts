@@ -1,7 +1,6 @@
-import { p3 } from "../phase3/api";
-import type { Analysis, FirstHourPost, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, ReplyRow, SearchHit, WhatWorked } from "./growth";
+import type { Analysis, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, SearchHit, WhatWorked } from "./growth";
 import { addKeywords } from "../phase3/logic";
-import { DEFAULT_GROWTH_SETTINGS, replyAsQueueItem } from "./growth";
+import { DEFAULT_GROWTH_SETTINGS } from "./growth";
 import type { WatchEntry } from "./types";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -11,45 +10,9 @@ const daysAgo = (d: number, hour = 9) => {
   return t.toISOString();
 };
 
-function reply(id: string, handle: string, name: string, text: string, min: number, likes: number, extra: Partial<ReplyRow> = {}): ReplyRow {
-  return {
-    reply_id: `r-${id}`,
-    observed_id: `o-${id}`,
-    platform_post_id: id,
-    handle,
-    author_name: name,
-    avatar_url: null,
-    text,
-    posted_at: minutesAgo(min),
-    likes,
-    media: [],
-    question: text.includes("?"),
-    skipped: false,
-    draft_id: null,
-    draft_text: null,
-    draft_status: null,
-    draft_error: null,
-    draft_published_url: null,
-    auto_draft: false,
-    ...extra,
-  };
-}
-
 /** In-memory stand-in for the browser preview and tests. Mirrors the backend's rules loosely. */
 export function createMockGrowth(): GrowthApi {
   let settings: GrowthSettings = { ...DEFAULT_GROWTH_SETTINGS };
-  const posts: FirstHourPost[] = [
-    {
-      post: { id: "w1", platform_post_id: "1900", handle: "you", text: "Unpopular opinion: big launch days are a vanity metric. Shipping one small improvement every Friday compounds faster.", published_at: minutesAgo(14), source: "creator", last_checked_at: minutesAgo(1), check_error: null },
-      phase: "hot",
-      waiting: 2,
-      replies: [
-        reply("2001", "sara", "Sara Kim", "Disagree, we launched big and it doubled signups. What's your data?", 2, 4, { auto_draft: true }),
-        reply("2002", "marc_dev", "Marc", "This. Shipping Fridays changed how we plan.", 6, 2, { auto_draft: true }),
-        reply("2003", "lena", "Lena", "Saving this.", 9, 0, { draft_status: "published", draft_text: "Thanks Lena!", draft_published_url: "https://x.com/you/status/2004" }),
-      ],
-    },
-  ];
   const profiles: ProfilesView = {
     niches: ["local-first software", "rust", "indie hacking"],
     suggested_niches: ["shipping weekly"],
@@ -67,11 +30,6 @@ export function createMockGrowth(): GrowthApi {
   };
   const analyses = new Map<string, Analysis>();
   const now = () => new Date().toISOString();
-  const draftFor = (observedId: string) => {
-    const r = posts.flatMap((p) => p.replies).find((x) => x.observed_id === observedId);
-    if (!r) throw new Error("that reply is no longer here");
-    return p3.previewDraft(replyAsQueueItem(r));
-  };
   const whatWorked: WhatWorked = {
     total_posts: 9,
     mature_posts: 7,
@@ -100,25 +58,8 @@ export function createMockGrowth(): GrowthApi {
       profiles.watchlist_cap = s.watchlist_cap;
       return settings;
     },
-    firstHour: async () => structuredClone(posts),
-    firstHourCheck: async () => structuredClone(posts),
-    watchLink: async (url) => {
-      const m = url.match(/x\.com\/(\w+)\/status\/(\d+)/);
-      if (!m) throw new Error("Paste a link to one of your posts on X.");
-      const w = { id: `w${posts.length + 1}`, platform_post_id: m[2], handle: m[1], text: "", published_at: now(), source: "manual" as const, last_checked_at: null, check_error: null };
-      posts.unshift({ post: w, phase: "hot", replies: [], waiting: 0 });
-      return w;
-    },
-    unwatchPost: async (id) => {
-      const i = posts.findIndex((p) => p.post.id === id);
-      if (i >= 0) posts.splice(i, 1);
-    },
-    openReplyDraft: async (observedId) => draftFor(observedId),
-    skipReply: async (observedId, skipped) => {
-      for (const p of posts) {
-        for (const r of p.replies) if (r.observed_id === observedId) r.skipped = skipped;
-        p.waiting = p.replies.filter((r) => !r.skipped && r.draft_status !== "published" && r.draft_status !== "queued_for_publish" && r.draft_status !== "publishing").length;
-      }
+    openReplyDraft: async () => {
+      throw new Error("that reply is no longer here");
     },
     profiles: async () => ({ ...structuredClone(profiles), suggestions: profiles.suggestions.filter((s) => !followed.includes(s.handle)), followed_today: followed.length }),
     addNiche: async (topic) => {

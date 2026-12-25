@@ -53,6 +53,7 @@ export interface CreatorApi {
   setMedia(id: string, paths: string[]): Promise<OgcDraft>;
   discard(id: string): Promise<void>;
   publish(id: string, expectedText: string): Promise<OgcDraft>;
+  publishThread(ids: string[], expectedTexts: string[]): Promise<OgcDraft[]>;
   queueList(): Promise<PostQueueItem[]>;
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
   /** Queue several drafts as one thread with the saved gap. Still needs Post confirm per part. */
@@ -106,6 +107,7 @@ const tauriCreator: CreatorApi = {
   setMedia: (id, paths) => call("creator_set_media", { id, paths }),
   discard: (id) => call("creator_discard", { id }),
   publish: (id, expectedText) => call("creator_publish", { id, expectedText }),
+  publishThread: (ids, expectedTexts) => call("creator_publish_thread", { ids, expectedTexts }),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
   queueAddThread: (draftIds) => call("creator_queue_add_thread", { draftIds }),
