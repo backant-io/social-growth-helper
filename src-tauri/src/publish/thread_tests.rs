@@ -287,7 +287,8 @@ async fn part_two_waits_when_x_does_not_show_the_link_of_part_one() {
         a.page.0.lock().unwrap().hides_links = false;
         let st = a.app.state::<AppState>();
         let browser = BrowserService::new(Box::new(a.page.clone()));
-        super::reconfirm::missing_links(&st.db, &browser, &a.app.state::<Phase3>().kill, &st.profile_id, Timing::INSTANT).await.unwrap();
+        let p3 = a.app.state::<Phase3>();
+        super::reconfirm::missing_links(&st.db, &browser, &p3.kill, &st.profile_id, Timing::INSTANT, &p3.try_search_turn().unwrap()).await.unwrap();
         assert_eq!(statuses(&a.publish(&PARTS).await.unwrap()), ["published"; 3]);
     })
     .await;

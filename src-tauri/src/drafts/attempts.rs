@@ -255,6 +255,10 @@ pub fn on_x_without_link(conn: &Connection, profile_id: &str) -> AppResult<Vec<A
     Ok(with_outcome(conn, profile_id, "on_x")?.into_iter().filter(|a| a.url.is_none() && a.text_known && a.clicked_at >= since).collect())
 }
 
+pub fn known_post_ids(conn: &Connection, profile_id: &str) -> AppResult<Vec<String>> {
+    Ok(with_outcome(conn, profile_id, "on_x")?.iter().filter_map(Attempt::post_id).collect())
+}
+
 pub fn standing(conn: &Connection, draft_id: &str) -> AppResult<Standing> {
     let attempts = of_draft(conn, draft_id)?;
     if let Some((_, seen)) = attempts.iter().find(|(outcome, _)| outcome == "on_x") {

@@ -2,14 +2,19 @@ use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::PublishEnv;
 use super::reconfirm::{is_needed, missing_links};
+use super::fake::own_card;
 use super::replay_tests::{compose, own_post, publish_own, Compose, Fault, Rig};
 use crate::browser::service::BrowserService;
 use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts as ogc;
+use crate::drafts::attempts::{self, Submission, TextKind};
 use crate::drafts::repo::{self, testutil::*};
+use crate::phase3::Phase3;
+use crate::util::{format_unix, now_epoch_secs};
 use rusqlite::Connection;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const SENT: &str = "Your post was sent.";
 
@@ -19,7 +24,7 @@ impl Rig {
     }
 
     async fn look_later(&self) -> Vec<String> {
-        missing_links(&self.db, &self.page.x.service(), &KillSwitch::new(false), &self.pid, Timing::INSTANT).await.unwrap()
+        missing_links(&self.db, &self.page.x.service(), &KillSwitch::new(false), &self.pid, Timing::INSTANT, &Phase3::new(false).try_search_turn().unwrap()).await.unwrap()
     }
 }
 
@@ -68,6 +73,117 @@ async fn an_older_reply_with_the_same_words_does_not_give_its_link() {
     assert_eq!(r.look_later().await, Vec::<String>::new());
 }
 
+fn posted_without_a_link(db: &Mutex<Connection>, pid: &str, submission: &Submission, secs_ago: i64) -> attempts::Attempt {
+    let conn = db.lock().unwrap();
+    let attempt = attempts::record_click(&conn, pid, submission, Some("me")).unwrap();
+    attempts::mark_on_x(&conn, &attempt.id, None).unwrap();
+    conn.execute("UPDATE publish_attempts SET clicked_at = ?2 WHERE id = ?1", [&attempt.id, &format_unix(attempt.clicked_at - secs_ago)]).unwrap();
+    if submission.kind == TextKind::Post {
+        ogc::mark_published(&conn, pid, &submission.draft_id, None).unwrap();
+    }
+    attempt
+}
+
+const DAY: i64 = 86_400;
+
+async fn time_of_a_click_during<T>(p3: &Phase3, search: impl std::future::Future<Output = T>) -> (T, Duration) {
+    tokio::join!(search, async {
+        let click = Instant::now();
+        drop(p3.wait_for_publish_turn().await);
+        click.elapsed()
+    })
+}
+
+#[tokio::test]
+async fn a_click_on_publish_does_not_wait_for_the_search_of_links() {
+    let (db, pid) = start();
+    let sent = |n: usize| Submission { draft_id: format!("d{n}"), kind: TextKind::Reply, target_handle: "naval".into(), target_post_id: format!("11{n}"), text: format!("answer {n}") };
+    for n in 0..4 {
+        posted_without_a_link(&db, &pid, &sent(n), 60);
+    }
+    let (page, p3) = (compose(Fault::None), Phase3::new(false));
+    let browser = BrowserService::new(Box::new(page));
+    let search = async {
+        let turn = p3.try_search_turn().unwrap();
+        missing_links(&db, &browser, &p3.kill, &pid, Timing::LIVE, &turn).await.unwrap()
+    };
+    let (found, waited) = time_of_a_click_during(&p3, search).await;
+    assert_eq!(found, Vec::<String>::new());
+    assert!(waited < Duration::from_millis(500), "the click waited for {waited:?}");
+    assert!(p3.try_search_turn().is_some(), "the search can start again after the click");
+}
+
+#[tokio::test]
+async fn a_click_on_publish_does_not_wait_for_the_search_of_unconfirmed_posts() {
+    let r = Rig::new("reply", Fault::None);
+    r.page.x.0.lock().unwrap().reply_hidden = true;
+    assert!(!r.click_publish().await.ok);
+    assert_eq!(r.shown().0, "unconfirmed");
+    let (browser, p3) = (r.page.x.service(), Phase3::new(false));
+    let search = async {
+        let turn = p3.try_search_turn().unwrap();
+        super::reconfirm::open_drafts(&r.db, &browser, &p3.kill, &r.pid, Timing::LIVE, None, &turn).await.unwrap()
+    };
+    let (confirmed, waited) = time_of_a_click_during(&p3, search).await;
+    assert_eq!(confirmed, Vec::<String>::new());
+    assert!(waited < Duration::from_millis(500), "the click waited for {waited:?}");
+}
+
+fn good_morning(draft_id: &str) -> Submission {
+    Submission { draft_id: draft_id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "Good morning".into() }
+}
+
+#[tokio::test]
+async fn two_posts_with_the_same_words_get_their_own_links() {
+    let (db, pid) = start();
+    let [old, new] = ["Good morning"; 2].map(|text| own_post(&db.lock().unwrap(), &pid, text));
+    posted_without_a_link(&db, &pid, &good_morning(&old), 3 * DAY);
+    let second = posted_without_a_link(&db, &pid, &good_morning(&new), 0);
+    super::outcome::store_link(&db.lock().unwrap(), &pid, &second, "https://x.com/me/status/900").unwrap();
+    let link = |id: &str| ogc::get(&db.lock().unwrap(), &pid, id).unwrap().unwrap().published_url;
+
+    let page = compose(Fault::None);
+    let now = now_epoch_secs();
+    let today = own_card("900", "Good morning", now);
+    *page.feed.lock().unwrap() = Some(vec![today.clone()]);
+    assert_eq!(look_later(&db, &pid, &page).await, Vec::<String>::new());
+    assert_eq!(link(&old), None);
+
+    *page.feed.lock().unwrap() = Some(vec![today, own_card("500", "Good morning", now - 3 * DAY + 2)]);
+    assert_eq!(look_later(&db, &pid, &page).await, vec![old.clone()]);
+    assert_eq!((link(&old).as_deref(), link(&new).as_deref()), (Some("https://x.com/me/status/500"), Some("https://x.com/me/status/900")));
+}
+
+#[tokio::test]
+async fn a_link_that_a_different_attempt_has_is_not_used_again() {
+    let (db, pid) = start();
+    let id = own_post(&db.lock().unwrap(), &pid, "Good morning");
+    let attempt = posted_without_a_link(&db, &pid, &good_morning(&id), 0);
+    db.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_handle, target_post_id, body, account, clicked_at, outcome, url)
+             VALUES ('b', ?1, 'from-an-import', 'post', '', '', 'Good morning', 'me', ?2, 'on_x', 'https://x.com/i/status/900')",
+            [&pid, &format_unix(attempt.clicked_at)],
+        )
+        .unwrap();
+    let page = compose(Fault::None);
+    *page.feed.lock().unwrap() = Some(vec![own_card("900", "Good morning", now_epoch_secs())]);
+    assert_eq!(look_later(&db, &pid, &page).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_same_reply_by_hand_two_days_later_does_not_give_its_link() {
+    let r = Rig::new("reply", Fault::None);
+    r.page.x.0.lock().unwrap().toast = Some(SENT.into());
+    r.page.x.0.lock().unwrap().reply_hidden = true;
+    assert!(r.click_publish().await.ok);
+    r.db.lock().unwrap().execute("UPDATE publish_attempts SET clicked_at = ?1", [&format_unix(now_epoch_secs() - 2 * DAY)]).unwrap();
+    r.page.x.0.lock().unwrap().on_replies_tab = true;
+    assert_eq!(r.look_later().await, Vec::<String>::new());
+    assert_eq!(r.link(), None);
+}
+
 fn start() -> (Mutex<Connection>, String) {
     let (conn, pid) = db();
     acknowledge(&conn);
@@ -75,7 +191,7 @@ fn start() -> (Mutex<Connection>, String) {
 }
 
 async fn look_later(db: &Mutex<Connection>, pid: &str, page: &Compose) -> Vec<String> {
-    missing_links(db, &BrowserService::new(Box::new(page.clone())), &KillSwitch::new(false), pid, Timing::INSTANT).await.unwrap()
+    missing_links(db, &BrowserService::new(Box::new(page.clone())), &KillSwitch::new(false), pid, Timing::INSTANT, &Phase3::new(false).try_search_turn().unwrap()).await.unwrap()
 }
 
 #[tokio::test]

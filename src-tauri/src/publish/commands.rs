@@ -94,10 +94,7 @@ pub async fn reconfirm_now(app: &AppHandle) {
     }
     let state = app.state::<AppState>();
     let p3 = app.state::<Phase3>();
-    if p3.publish.pending() > 0 {
-        return;
-    }
-    let Ok(_turn) = p3.publish_start.try_lock() else { return };
+    let Some(turn) = p3.try_search_turn() else { return };
     let needed = reconfirm::is_needed(&state.db.lock().unwrap(), &state.profile_id);
     match needed {
         Ok(true) => {}
@@ -112,8 +109,8 @@ pub async fn reconfirm_now(app: &AppHandle) {
     let relaunch = (surface == super::ready::PublishSurface::Publish).then_some(&relauncher as &dyn crate::scout::session::BrowserRelauncher);
     *last = Some(Instant::now());
     let browser = super::ready::browser_for(&state, surface);
-    let confirmed = reconfirm::open_drafts(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, relaunch).await;
-    let linked = reconfirm::missing_links(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE).await;
+    let confirmed = reconfirm::open_drafts(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, relaunch, &turn).await;
+    let linked = reconfirm::missing_links(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, &turn).await;
     let sink = TauriSink(app.clone());
     for (what, result) in [("unconfirmed drafts", confirmed), ("posts without a link", linked)] {
         match result {

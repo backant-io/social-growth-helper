@@ -90,6 +90,7 @@ async fn local_site_with_a_bad_service_worker() -> String {
                          self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(Response.error())});"
                             .to_string(),
                     ),
+                    "/me" => ("text/html", own_profile_like_x()),
                     "/data.json" => ("application/json", "{\"views\":42}".to_string()),
                     _ => ("text/html", format!("<title>{path}</title><script>fetch('/data.json')</script>")),
                 };
@@ -99,6 +100,58 @@ async fn local_site_with_a_bad_service_worker() -> String {
         }
     });
     origin
+}
+
+const POSTS_AS_X_SHOWS_THEM: [(&str, &str); 4] = [
+    ("Shipping today \u{1F680}", "<span>Shipping today </span><img alt='\u{1F680}' src='data:,'>"),
+    (
+        "I \u{2764}\u{FE0F} this, all of these words need more than one line \u{1F468}\u{200D}\u{1F4BB}\n\nRead https://www.example.com/blog/a-very-long-title.",
+        "<span>I </span><img alt='\u{2764}' src='data:,'><span> this, all of these words need more than one line </span><img alt='\u{1F468}\u{200D}\u{1F4BB}' src='data:,'><span>\n\nRead </span>\
+         <a href='/link'><span style='font-size:0'>https://www.</span>example.com/blog/a-very-lon<span style='font-size:0'>g-title</span><span>\u{2026}</span></a><span>.</span>",
+    ),
+    ("#Rust is good \u{1F980}", "<a href='/hashtag'>#Rust</a><img alt='Rust picture' src='data:,'><span> is good </span><img alt='\u{1F980}' src='data:,'>"),
+    ("No picture here\nat all", "<span>No picture here<br>at all</span>"),
+];
+
+fn own_profile_like_x() -> String {
+    let card = |(n, (_, shown)): (usize, &(&str, &str))| {
+        format!(
+            "<article data-testid='tweet'><a href='/me/status/{}'><time datetime='2023-11-14T22:13:21.000Z'>1m</time></a>\
+             <div data-testid='tweetText' lang='en' dir='auto' style='white-space:pre-wrap;width:150px'>{shown}</div></article>",
+            700 + n
+        )
+    };
+    format!("<meta charset=utf-8><title>/me</title>{}", POSTS_AS_X_SHOWS_THEM.iter().enumerate().map(card).collect::<String>())
+}
+
+#[tokio::test]
+#[ignore = "starts a real headless Chrome with an empty profile"]
+async fn posts_with_emoji_and_long_links_are_found_on_the_page() {
+    use social_growth_helper_lib::control::KillSwitch;
+    use social_growth_helper_lib::drafts::attempts::{Attempt, Submission, TextKind};
+    use social_growth_helper_lib::publish::{actions::Timing, evidence::Lookout};
+    let on_the_internal_disk = "/tmp";
+    let dir = tempfile::tempdir_in(on_the_internal_disk).unwrap();
+    let origin = local_site_with_a_bad_service_worker().await;
+    let cfg = ChromeLaunchConfig { binary_path: chrome_without_keychain(dir.path()), profile_dir: dir.path().join("x-test"), start_url: "about:blank".into(), width: 1280, height: 900, invisible: true };
+    let mut driver = ChromeCdpDriver::new();
+    driver.launch(cfg).await.expect("launch");
+    let sent = |(n, (text, _)): (usize, &(&str, &str))| Attempt {
+        id: n.to_string(),
+        submission: Submission { draft_id: n.to_string(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: text.to_string() },
+        account: Some("me".into()),
+        text_known: true,
+        clicked_at: 1_700_000_000,
+        url: None,
+    };
+    let attempts: Vec<Attempt> = POSTS_AS_X_SHOWS_THEM.iter().enumerate().map(sent).collect();
+    let kill = KillSwitch::new(false);
+    let found = Lookout { d: &driver, kill: &kill, t: Timing::LIVE }.links_on(&format!("{origin}/me"), &attempts, vec![]).await;
+    driver.close_gracefully().await.unwrap();
+    let mut links: Vec<_> = found.into_iter().map(|(attempt, url)| (attempt.id, url)).collect();
+    links.sort();
+    let expected: Vec<_> = (0..4).map(|n| (n.to_string(), format!("https://x.com/me/status/{}", 700 + n))).collect();
+    assert_eq!(links, expected);
 }
 
 fn chrome_without_keychain(dir: &std::path::Path) -> std::path::PathBuf {
