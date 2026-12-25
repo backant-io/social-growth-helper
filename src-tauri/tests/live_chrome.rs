@@ -121,7 +121,7 @@ fn own_profile_like_x() -> String {
             700 + n
         )
     };
-    format!("<meta charset=utf-8><title>/me</title>{}", POSTS_AS_X_SHOWS_THEM.iter().enumerate().map(card).collect::<String>())
+    format!("<meta charset=utf-8><title>/me</title><a data-testid='AppTabBar_Profile_Link' href='/me'>Profile</a>{}", POSTS_AS_X_SHOWS_THEM.iter().enumerate().map(card).collect::<String>())
 }
 
 #[tokio::test]

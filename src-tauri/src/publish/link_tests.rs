@@ -1,10 +1,12 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::PublishEnv;
-use super::reconfirm::{is_needed, missing_links};
+use super::reconfirm::{is_needed, missing_links, open_drafts};
 use super::fake::own_card;
 use super::replay_tests::{compose, own_post, publish_own, Compose, Fault, Rig};
+use crate::browser::mock::MockDriver;
 use crate::browser::service::BrowserService;
+use crate::browser::{BrowserDriver, ChromeLaunchConfig};
 use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts as ogc;
 use crate::drafts::attempts::{self, Submission, TextKind};
@@ -12,6 +14,7 @@ use crate::drafts::repo::{self, testutil::*};
 use crate::phase3::Phase3;
 use crate::util::{format_unix, now_epoch_secs};
 use rusqlite::Connection;
+use serde_json::json;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -228,4 +231,61 @@ async fn an_own_post_that_quotes_a_post_by_its_link_is_posted_one_time_with_a_li
     let shown = ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap();
     assert_eq!((shown.status.as_str(), shown.published_url.as_deref()), ("published", Some("https://x.com/me/status/700")));
     assert_eq!(page.posts.load(SeqCst), 1);
+}
+
+fn my_thanks(draft_id: &str) -> Submission {
+    Submission { draft_id: draft_id.into(), kind: TextKind::Reply, target_handle: "naval".into(), target_post_id: "111".into(), text: "Thanks!".into() }
+}
+
+async fn post_page(logged_in: Option<&'static str>, author: &'static str) -> BrowserService {
+    let now = now_epoch_secs();
+    let mut page = MockDriver::new().with_eval_fn(move |_| {
+        json!({ "path": "/naval/status/111", "me": logged_in, "cards": [
+            { "id": "111", "handle": "naval", "text": "a post", "at": now - 100 },
+            { "id": "666", "handle": author, "text": "Thanks!", "at": now + 1 }
+        ] })
+    });
+    let config = ChromeLaunchConfig { binary_path: "chrome".into(), profile_dir: "profile".into(), start_url: "about:blank".into(), width: 560, height: 900, invisible: true };
+    page.launch(config).await.unwrap();
+    BrowserService::new(Box::new(page))
+}
+
+#[tokio::test]
+async fn the_later_search_takes_only_a_post_of_the_known_own_account() {
+    for (sent_by, logged_in, author, expected) in [
+        (Some("me"), Some("Me"), "me", Some("https://x.com/me/status/666")),
+        (Some("me"), Some("me"), "stranger", None),
+        (None, Some("me"), "stranger", None),
+        (None, None, "stranger", None),
+        (None, Some("me"), "me", None),
+        (Some("me"), None, "me", None),
+        (Some("me"), Some("other"), "me", None),
+    ] {
+        let (db, pid) = start();
+        let attempt = posted_without_a_link(&db, &pid, &my_thanks("d1"), 0);
+        db.lock().unwrap().execute("UPDATE publish_attempts SET account = ?1", [sent_by]).unwrap();
+        let p3 = Phase3::new(false);
+        missing_links(&db, &post_page(logged_in, author).await, &p3.kill, &pid, Timing::INSTANT, &p3.try_search_turn().unwrap()).await.unwrap();
+        let attempts::Standing::OnX(stored) = attempts::standing(&db.lock().unwrap(), &attempt.submission.draft_id).unwrap() else { panic!("the reply is on X") };
+        assert_eq!(stored.url.as_deref(), expected, "sent by {sent_by:?}, logged in {logged_in:?}, author {author}");
+    }
+}
+
+#[tokio::test]
+async fn the_later_look_at_an_unconfirmed_reply_does_not_take_the_reply_of_a_stranger() {
+    for (sent_by, logged_in, author, expected) in [(Some("me"), Some("me"), "me", "published"), (None, Some("me"), "stranger", "unconfirmed"), (None, None, "stranger", "unconfirmed"), (Some("me"), None, "me", "unconfirmed")] {
+        let (db, pid) = start();
+        let draft = {
+            let conn = db.lock().unwrap();
+            let observed = post(&conn, &pid, "111", "naval", "a post");
+            let draft = repo::create(&conn, &pid, &observed, None).unwrap();
+            repo::save_edit(&conn, &draft, "Thanks!").unwrap();
+            attempts::record_click(&conn, &pid, &my_thanks(&draft), sent_by).unwrap();
+            repo::set_status(&conn, &draft, "unconfirmed", None).unwrap();
+            draft
+        };
+        let p3 = Phase3::new(false);
+        open_drafts(&db, &post_page(logged_in, author).await, &p3.kill, &pid, Timing::INSTANT, None, &p3.try_search_turn().unwrap()).await.unwrap();
+        assert_eq!(repo::get_view(&db.lock().unwrap(), &draft).unwrap().status, expected, "sent by {sent_by:?}, logged in {logged_in:?}, author {author}");
+    }
 }

@@ -129,7 +129,7 @@ async fn a_reply_whose_exact_text_is_under_the_post_is_confirmed_even_if_the_clo
     let res = r.publish().await;
     assert!(res.ok, "{:?}", res.message);
     assert_eq!(r.status(), "published");
-    assert_eq!(res.published_post_id.as_deref(), Some("9001"));
+    assert_eq!(res.published_post_id, None, "without an account the app cannot know whose post it is");
 }
 
 #[tokio::test]

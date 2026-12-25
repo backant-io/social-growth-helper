@@ -88,7 +88,7 @@ async fn proof_after_reload(
         return None;
     }
     let driver = browser.lock().await;
-    turn.until_a_click_waits(Lookout { d: &*driver, kill, t: timing }.proof_of(attempt)).await.flatten()
+    turn.until_a_click_waits(Lookout { d: &*driver, kill, t: timing }.later_proof_of(attempt)).await.flatten()
 }
 
 #[cfg(test)]
