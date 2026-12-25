@@ -447,7 +447,7 @@ pub fn is_near_duplicate(candidate: &str, previous: &str) -> bool {
 
 pub async fn generate(provider: &dyn CompletionProvider, r: &GenRequest<'_>) -> Result<Generated, CompletionError> {
     let has_text = has_text_to_answer(r);
-    if !has_text && r.image.is_none() {
+    if !has_text && r.image.is_none_or(str::is_empty) {
         return Err(CompletionError::NothingToAnswer);
     }
     let previous = r.current.map(str::trim).filter(|c| !c.is_empty()).filter(|_| r.instruction == Instruction::Regenerate);

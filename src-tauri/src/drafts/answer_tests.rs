@@ -181,7 +181,7 @@ async fn a_post_without_words_is_answered_only_with_something_to_see() {
     for post in ["", "  ", "https://t.co/abc", "@ada_builds pic.x.com/abc"] {
         let model = ScriptedProvider::new(vec![&good]);
         let plain = [picture(Some("Image")), picture(None)];
-        let nothing = GenRequest { media: &plain, ..request(post, &style) };
+        let nothing = GenRequest { media: &plain, image: Some(""), ..request(post, &style) };
         assert!(matches!(generate(&model, &nothing).await, Err(CompletionError::NothingToAnswer)), "{post}");
         assert_eq!(model.call_count(), 0, "a guess costs an AI request and answers nothing");
 
