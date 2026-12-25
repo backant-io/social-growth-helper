@@ -36,7 +36,7 @@ Build every screen from these. Do not hand-roll replacements.
 | `Notice` | Left-bar message for a problem or a result. Only when needed. |
 | `EmptyBlock` / `LoadingBlock` | Empty and loading states. |
 | `panel`, `list` | A section with a top rule, not a box. A list with rules between its rows: text on the left, one `btn` on the right. |
-| `Modal` | A native `dialog`: the focus stays inside, Escape closes it, the focus goes back. Put `data-autofocus` on the first control. |
+| `Modal` | A native `dialog`: the focus stays inside, Escape closes it, the focus goes back. Put `data-autofocus` on the first control. The key press that opened it cannot select its button: a held Enter does nothing. |
 | `btnPrimary`, `btn`, `btnGhost`, `btnDanger`, `input`, `field`, `link` | Controls. One `btnPrimary` per view. A tool is never a text link: `link` is only for places outside the page. |
 | `useLoaded` (`src/lib/useLoaded.ts`) | Reads data, reads it again after an event, and keeps the old value when a read fails. |
 
@@ -66,7 +66,9 @@ The sidebar has eight pages (`src/components/sections.ts`). `src/lib/place.ts` n
 | **Settings** | Connect and limit. | General, AI models, Activity, Advanced |
 
 - One text is in the composer at a time (`src/pages/write/compose.ts`). It leaves by Post, Queue or Save, and then the field is empty again. The text survives a change of the page and a restart.
-- Post always opens `PostDialog` with the exact text. A thread has one dialog for all parts.
+- Each draft has one owner: the field, the list of versions, the queue or Drafts. A page discards only a draft that is in no list (`discardLoose`). Clear empties the field and nothing else.
+- A thread with a part on X stays in the queue until its last part is on X. Its `QueueItem` has the parts before it (`earlier_parts`), and the app always sends the complete thread.
+- Post always opens `PostDialog` with the exact text and media, and sends only these. A thread has one dialog for all parts. While a dialog is open, a dropped file does nothing.
 - A failure is one sentence and one button. Text that the user wrote stays.
 
 ## Keyboard

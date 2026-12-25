@@ -59,26 +59,41 @@ export function readLook(page) {
 
 const FOCUS_LIMIT = 200;
 
+function addLookReader() {
+  window.readFocusLook = async (element) => {
+    const transitions = document.getAnimations().filter((animation) => animation instanceof CSSTransition);
+    await Promise.allSettled(transitions.map((transition) => transition.finished));
+    const lookOf = (part) => {
+      const { outlineStyle, outlineWidth, outlineColor, boxShadow, borderColor, borderWidth } = getComputedStyle(part);
+      const isOutlined = outlineStyle !== "none" && outlineWidth !== "0px" && !/, 0\)$|^transparent$/.test(outlineColor);
+      return [isOutlined ? `${outlineStyle} ${outlineWidth} ${outlineColor}` : "no outline", boxShadow, borderColor, borderWidth].join(" | ");
+    };
+    return `${lookOf(element)} | ${lookOf(element.closest("[class*=focus-within]") ?? element)}`;
+  };
+}
+
 export async function checkKeyboard(page, name) {
-  const missed = await page.evaluate(() => {
+  await page.evaluate(addLookReader);
+  const count = await page.evaluate(async () => {
     document.activeElement?.blur();
     const isReachable = (element) => element.checkVisibility() && !element.closest("[inert], :disabled, details:not([open]) > :not(summary)") && element.tabIndex >= 0;
-    window.controlsToReach = new Set([...document.querySelectorAll("button, a[href], input, textarea, select, summary")].filter(isReachable));
-    return window.controlsToReach.size;
+    const controls = [...document.querySelectorAll("button, a[href], input, textarea, select, summary")].filter(isReachable);
+    window.controlsToReach = new Map();
+    for (const control of controls) window.controlsToReach.set(control, await window.readFocusLook(control));
+    return controls.length;
   });
-  assert.ok(missed > 0, `${name} has no controls`);
-  for (let count = 0; count < FOCUS_LIMIT; count++) {
+  assert.ok(count > 0, `${name} has no controls`);
+  for (let step = 0; step < FOCUS_LIMIT; step++) {
     await page.keyboard.press("Tab");
-    const left = await page.evaluate(() => {
+    const { left, unmarked } = await page.evaluate(async () => {
       const element = document.activeElement;
-      const style = getComputedStyle(element);
-      const box = element.closest("[class*=focus-within]") ?? element;
-      const isMarked = style.outlineStyle !== "none" || getComputedStyle(box).borderStyle !== "none";
-      if (window.controlsToReach.delete(element) && !isMarked) throw new Error(`No focus mark on "${element.textContent}"`);
-      return window.controlsToReach.size;
+      const before = window.controlsToReach.get(element);
+      const isSame = window.controlsToReach.delete(element) && before === (await window.readFocusLook(element));
+      return { left: window.controlsToReach.size, unmarked: isSame ? element.outerHTML.slice(0, 160) : null };
     });
+    assert.equal(unmarked, null, `${name}: No focus mark on this control`);
     if (left === 0) return;
   }
-  const left = await page.evaluate(() => [...window.controlsToReach].map((element) => element.outerHTML.slice(0, 160)));
+  const left = await page.evaluate(() => [...window.controlsToReach.keys()].map((element) => element.outerHTML.slice(0, 160)));
   assert.deepEqual(left, [], `${name}: Tab does not reach these controls`);
 }

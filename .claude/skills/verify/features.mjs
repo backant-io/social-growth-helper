@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { checkKeyboard, readLook } from "./look.mjs";
 
 const NICHE = "local-first software, rust";
+const LONG_LINK = `https://example.com/${"abcdefghij".repeat(15)}`;
 const POST = "Local-first apps start fast because no server is in the way.";
 const PAGES = {
   Today: [],
@@ -163,6 +164,8 @@ async function driveWrite(app) {
   await button(page, "Save").click();
   await page.getByRole("status").filter({ hasText: "Saved in Drafts." }).waitFor();
   assert.equal(await text.inputValue(), "", "The field is not empty after Save");
+  await button(page.getByRole("region", { name: "Hook ideas" }), "Close").click();
+  await tab(page, "Drafts (1)").waitFor();
 
   await tab(page, "Queue (1)").click();
   await page.getByText("Best times for you").waitFor();
@@ -173,6 +176,11 @@ async function driveWrite(app) {
   await button(page, "Post").click();
   await thread.getByText(POST).waitFor();
   await button(thread, "Back").click();
+  await button(page, "Edit").click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor();
+  await button(page, "Clear").click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor({ state: "detached" });
+  await tab(page, "Queue (1)").click();
   await button(page, "Move to drafts").click();
   await page.getByText("The queue is empty").waitFor();
 
@@ -285,6 +293,11 @@ async function driveAnalytics(app) {
 async function driveDesign(app) {
   const { page, save, open } = app;
   await finishSetup(app);
+  await open("Voice");
+  await tab(page, "Examples").click();
+  await page.getByRole("textbox", { name: "Example text" }).fill(LONG_LINK);
+  await button(page, "Add").click();
+  await page.getByRole("list", { name: "Your examples" }).getByText(LONG_LINK).waitFor();
   const problems = [];
   for (const colorScheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -318,6 +331,8 @@ async function driveDesign(app) {
     await heading(page, section).waitFor();
     await checkKeyboard(page, section);
   }
+  await page.addStyleTag({ content: "*, *:focus, *:focus-visible, *:focus-within { outline: none !important; box-shadow: none !important; border-color: gray !important; }" });
+  await assert.rejects(checkKeyboard(page, "A page without focus marks"), /No focus mark/);
 }
 
 async function driveKeyboard(app) {
@@ -325,6 +340,14 @@ async function driveKeyboard(app) {
   await finishSetup(app);
   const press = (keys) => page.keyboard.press(keys);
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent?.trim());
+  const stillAsks = async (keys) => {
+    for (let repeat = 0; repeat < 3; repeat++) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.ok(await dialog.isVisible(), `A held ${keys} confirms the post`);
+    assert.equal(await page.getByText("Didn't post").count(), 0, `A held ${keys} sends the post`);
+    await press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  };
   await press("ControlOrMeta+3");
   await heading(page, "Write").waitFor();
   assert.equal(await focused(), "Post text");
@@ -339,7 +362,17 @@ async function driveKeyboard(app) {
   await press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assert.equal(await focused(), "Post text", "The focus is lost after the dialog");
-  while ((await focused()) !== "Queue") await press("Tab");
+  await page.keyboard.down("ControlOrMeta");
+  await page.keyboard.down("Enter");
+  await dialog.waitFor();
+  await page.keyboard.up("ControlOrMeta");
+  await stillAsks("Cmd+Enter");
+  while ((await focused()) !== "Post") await press("Tab");
+  await page.keyboard.down("Enter");
+  await dialog.waitFor();
+  await stillAsks("Enter on Post");
+  await press("Shift+Tab");
+  assert.equal(await focused(), "Queue");
   await press("Enter");
   await page.getByText("In the queue.").waitFor();
 

@@ -17,7 +17,7 @@ Command: `node .gate/gate.mjs verify drive today`
 | Select `Answer` | Inbox opens |
 
 Evidence: `progress-and-next-actions`, `goals`, `goal-reached`
-Not driven: `Done for today`, the reply under a strong post, a due post (`src/pages/today/*.test.ts*` covers them).
+Not driven: `Done for today`, the reply under a strong post, a due post, a Scout session that runs (`src/pages/today/*.test.ts*` covers them).
 
 ## Traps
 - The numbers are preview data. The Rust side of `today_summary` has its own tests.

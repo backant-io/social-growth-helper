@@ -47,6 +47,12 @@ export function Segmented<T extends string | number>({ label, options, value, on
   );
 }
 
+function stopHeldEnter(e: KeyboardEvent) {
+  if (e.key !== "Enter" || !e.repeat || e.target instanceof HTMLTextAreaElement) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
 function openDialog(dialog: HTMLDialogElement | null) {
   if (!dialog) return;
   if (dialog.showModal) dialog.showModal();
@@ -60,6 +66,7 @@ export function Modal({ title, children, onClose, wide, actions }: { title: stri
     <dialog
       ref={openDialog}
       aria-label={title}
+      onKeyDownCapture={stopHeldEnter}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
