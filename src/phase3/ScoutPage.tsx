@@ -1,36 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listen } from "../lib/api";
+import { errorText } from "../lib/errors";
 import { InlineModelGuard } from "../components/InlineModelGuard";
 import { XPostCard } from "../components/XPostCard";
 import { EmptyBlock, LoadingBlock, Modal, Page, PageHeader, Segmented } from "../components/ui";
 import { p3 } from "./api";
 import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
-import { replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
+import { DEFAULT_TARGET, DEFAULT_THRESHOLD, replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
 import { ReplyBox } from "./ReplyBox";
 import { emptySessionHelp, modelHelp, type HelpStep } from "./scoutHelp";
 import { ScoutHelpNotice } from "./ScoutHelpNotice";
+import type { Go } from "../lib/place";
 import type { CompletionStatus, EmptyReason, ModelProblem, QueueItem, ScoutProgress, SessionView } from "./types";
-import { ReplyVoicePanel } from "./ReplyVoicePanel";
-import { btn, btnPrimary, input, muted, Notice } from "./ui";
+import { btn, btnGhost, btnPrimary, input, muted, Notice } from "./ui";
 
 interface Props {
-  onGoToSettings: () => void;
+  startOpen: boolean;
+  go: Go;
 }
 
-const SESSION_SECONDS = 3600;
-
-/** A session reads until it has found the target, so the read budget is generous but still bounded. */
-export function postsBudget(target: number): number {
-  return Math.min(2000, Math.max(200, target * 20));
-}
-
-export function ScoutPage({ onGoToSettings }: Props) {
+export function ScoutPage({ startOpen, go }: Props) {
   const [feed, setFeed] = useState<ScoutFeed>("for_you");
   const [niches, setNiches] = useState<string[]>([]);
-  const [keywords, setKeywords] = useState<string[]>([]);
-  const [target, setTarget] = useState(20);
-  const [threshold, setThreshold] = useState(72);
+  const [ownKeywords, setKeywords] = useState<string[] | null>(null);
+  const keywords = ownKeywords ?? niches;
+  const [target, setTarget] = useState(DEFAULT_TARGET);
+  const [threshold, setThreshold] = useState(DEFAULT_THRESHOLD);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -40,10 +36,9 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [setup, setSetup] = useState(false);
+  const [setup, setSetup] = useState(startOpen);
   const [startError, setStartError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [voiceOpen, setVoiceOpen] = useState(false);
   const [completion, setCompletion] = useState<CompletionStatus>({ scoring: true, drafting: true, browser_navigation: true, drafting_problem: null, scoring_problem: null });
   const [last, setLast] = useState<SessionView>();
   const [helping, setHelping] = useState(false);
@@ -55,7 +50,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const stoppingRef = useRef(false);
   const reloadSeq = useRef(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [sessionTarget, setSessionTarget] = useState(20);
+  const [sessionTarget, setSessionTarget] = useState(DEFAULT_TARGET);
 
   const refreshQueue = useCallback(() => void p3.scoutQueue().then(setQueue).catch(() => undefined), []);
   const refreshCompletion = useCallback(() => void p3.completionStatus().then(setCompletion).catch(() => undefined), []);
@@ -69,6 +64,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
     setRunning(status.running);
     setSessionId(status.running ? status.session_id : null);
     if (status.running) {
+      setSetup(false);
       const n = status.last_params?.stop_after_queued;
       if (n) setSessionTarget(n);
     } else {
@@ -91,7 +87,11 @@ export function ScoutPage({ onGoToSettings }: Props) {
   }, []);
 
   useEffect(() => {
-    void reload().catch((e) => setError(String(e.message ?? e)));
+    void reload().catch((e) => setError(errorText(e)));
+    void api
+      .getPreferences()
+      .then((p) => setNiches(p.niche_topics))
+      .catch((e) => setError(errorText(e)));
     const offs = [
       listen<ScoutProgress>("scout:progress", (p) => {
         if (stoppingRef.current) return;
@@ -128,15 +128,8 @@ export function ScoutPage({ onGoToSettings }: Props) {
 
   const openSetup = () => {
     setStartError(null);
+    setKeywords(null);
     setSetup(true);
-    // SQLite only: opening the modal never touches the Keychain. Every new session starts from the saved niches.
-    void api
-      .getPreferences()
-      .then((p) => {
-        setNiches(p.niche_topics);
-        setKeywords(p.niche_topics);
-      })
-      .catch(() => undefined);
   };
 
   const needsKeywords = feed === "keywords" && keywords.length === 0;
@@ -152,7 +145,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
     setBusy(true);
     try {
       const n = Math.max(1, Math.min(500, Math.round(target) || 1));
-      const id = await p3.scoutStart(sessionParams(feed, n, threshold, keywords, SESSION_SECONDS, postsBudget(n)));
+      const id = await p3.scoutStart(sessionParams(feed, n, threshold, keywords));
       reloadSeq.current += 1;
       stoppingRef.current = false;
       setStopping(false);
@@ -234,12 +227,15 @@ export function ScoutPage({ onGoToSettings }: Props) {
     if (a === "next") focusCard(Math.min(visible.length - 1, selected + 1));
     else if (a === "prev") focusCard(Math.max(0, selected - 1));
     else if (a === "dismiss" && visible[selected]) void dismiss(visible[selected], "other");
+    else if (a === "open" && visible[selected]) document.querySelector<HTMLElement>(`#scout-card-${selected} textarea`)?.focus();
     else return false;
   });
 
+  const openModels = () => go({ section: "settings", tab: "models" });
   const takeStep = async (step: HelpStep) => {
     if (step.kind === "start_again") return openSetup();
-    if (step.kind === "open_models" || step.kind === "open_preferences") return onGoToSettings();
+    if (step.kind === "open_models") return openModels();
+    if (step.kind === "open_preferences") return go({ section: "settings", tab: "general" });
     setHelping(true);
     setError(null);
     try {
@@ -251,7 +247,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
       }
       await reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
     } finally {
       setHelping(false);
     }
@@ -269,12 +265,12 @@ export function ScoutPage({ onGoToSettings }: Props) {
         title="Scout"
         actions={
           <div className="flex items-center gap-2">
-            <button type="button" className={btn} onClick={() => setVoiceOpen(true)}>
+            <button type="button" className={btnGhost} onClick={() => go({ section: "voice", tab: "replies" })}>
               Reply prompt
             </button>
             {running ? (
               <button type="button" data-testid="scout-stop" className={btn} onClick={() => void stop()} disabled={stopping}>
-                {stopping ? "Stopping..." : "Stop"}
+                {stopping ? "Stopping…" : "Stop"}
               </button>
             ) : (
               <button type="button" data-testid="scout-start" className={btnPrimary} onClick={openSetup}>
@@ -288,7 +284,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
       {error && <Notice tone="error">{error}</Notice>}
       {paused && <Notice tone="info">Paused while you use the X window. It resumes a few seconds after you stop.</Notice>}
       {loaded && help && !guardHasTheSameFix && <ScoutHelpNotice help={help} busy={helping} onStep={() => void takeStep(help.step)} />}
-      {!completion.drafting && <InlineModelGuard taskType="reply_drafting" onAssigned={reload} onGoToSettings={onGoToSettings} hint="Assign a reply model so every post gets a drafted reply." />}
+      {!completion.drafting && <InlineModelGuard taskType="reply_drafting" onAssigned={reload} onGoToSettings={openModels} compact />}
 
       {running && (
         <p aria-live="polite" className="text-sm font-medium tabular-nums">
@@ -300,7 +296,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
         </p>
       )}
 
-      {setup && (
+      {setup && (loaded || error) && (
         <Modal
           title="Start scouting"
           onClose={() => !busy && setSetup(false)}
@@ -310,7 +306,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
                 Cancel
               </button>
               <button type="button" data-testid="scout-confirm-start" className={btnPrimary} onClick={start} disabled={busy || needsKeywords}>
-                {busy ? "Starting..." : "Start"}
+                {busy ? "Starting…" : "Start"}
               </button>
             </>
           }
@@ -334,18 +330,16 @@ export function ScoutPage({ onGoToSettings }: Props) {
               <KeywordField
                 keywords={keywords}
                 onChange={setKeywords}
-                onReset={niches.length && !sameKeywords(keywords, niches) ? () => setKeywords(niches) : undefined}
+                onReset={niches.length && !sameKeywords(keywords, niches) ? () => setKeywords(null) : undefined}
                 onSubmit={() => !busy && void start()}
               />
             )}
             <label className="block">
               <span className={`mb-1.5 block text-sm ${muted}`}>Posts to find</span>
-              <input type="number" min={1} max={500} value={target} onChange={(e) => setTarget(Number(e.target.value))} onKeyDown={(e) => e.key === "Enter" && !busy && void start()} className={`${input} w-28`} autoFocus />
+              <input type="number" min={1} max={500} value={target} onChange={(e) => setTarget(Number(e.target.value))} onKeyDown={(e) => e.key === "Enter" && !busy && void start()} className={`${input} w-28`} data-autofocus />
             </label>
             <p className={`text-xs ${muted}`}>
-              {feed === "keywords"
-                ? "Scout searches X across these keywords until it has found this many posts, or until you press Stop."
-                : "Scout keeps scrolling until it has found this many posts, or until you press Stop."}
+              Scout stops when it has this many, or when you select Stop.
             </p>
           </div>
         </Modal>
@@ -354,7 +348,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
       {!loaded ? (
         <LoadingBlock label="Loading the queue" />
       ) : visible.length === 0 ? (
-        <EmptyBlock title="No posts yet">{running ? "Posts appear here as Scout finds them." : "Choose a feed and how many posts you want, then press Start scouting."}</EmptyBlock>
+        <EmptyBlock title={running ? "Looking for posts" : "No posts to answer"}>{running ? "Good posts show up here while Scout reads." : "Start Scout. It reads X for you and shows the posts worth an answer."}</EmptyBlock>
       ) : (
         <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
           {visible.map((item, i) => (
@@ -390,11 +384,6 @@ export function ScoutPage({ onGoToSettings }: Props) {
             </li>
           ))}
         </ul>
-      )}
-      {voiceOpen && (
-        <Modal title="Reply prompt" wide onClose={() => setVoiceOpen(false)} actions={<button type="button" className={btn} onClick={() => setVoiceOpen(false)}>Done</button>}>
-          <ReplyVoicePanel onGoToSettings={onGoToSettings} />
-        </Modal>
       )}
     </Page>
   );

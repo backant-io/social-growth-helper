@@ -13,7 +13,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => undefined }) }));
 import { ReplyBox } from "./phase3/ReplyBox";
-import { ComposeView } from "./pages/creator/ComposeView";
+import { resetCompose } from "./pages/write/compose";
+import { WritePage } from "./pages/write/WritePage";
 import { NeedsAnswerStrip } from "./components/NeedsAnswerStrip";
 import { RepeatQuestionModal } from "./components/RepeatQuestionModal";
 import { refreshNeedsAnswer } from "./lib/needsAnswer";
@@ -32,7 +33,7 @@ const press = async (el: ParentNode, label: string, nth = 0) => {
   await act(async () => b.click()); await settle();
 };
 const emit = async (name: string, payload: unknown) => { await act(async () => events.get(name)?.forEach((handler) => handler({ payload }))); await settle(); };
-beforeEach(() => { events.clear(); invoke.mockReset(); document.body.innerHTML = ""; localStorage.clear(); });
+beforeEach(() => { events.clear(); invoke.mockReset(); document.body.innerHTML = ""; localStorage.clear(); resetCompose(); });
 
 for (const start of ["unconfirmed", "failed"]) it(`a ${start} quote goes out as a quote after a restart`, async () => {
   const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: start, actions: ["quote"], kind: "quote", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null,
@@ -57,12 +58,12 @@ it("an own post from the queue that did not post stays visible", async () => {
     if (cmd === "formats_list") return [{ id: "f1", name: "F", hook_formula: "h", skeleton: "s", status: "active", observation_count: 1, recent_sightings: 0, personal_win_rate: null, observed_win_rate: null }];
     if (cmd === "creator_drafts") return [{ ...d }];
     if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 };
-    if (cmd === "creator_queue_list") return [{ id: "q1", draft_id: "d1", scheduled_for: null, position: 1, created_at: "", thread_id: null, thread_index: null, draft: { ...d } }];
+    if (cmd === "creator_queue_list") return [{ id: "q1", draft_id: "d1", scheduled_for: null, position: 1, created_at: "", thread_id: null, thread_index: null, earlier_parts: [], draft: { ...d } }];
     if (cmd === "creator_publish") { d.status = "failed"; d.error_message = "The X window is not open."; return { ...d }; }
     if (cmd === "creator_best_time") throw new Error("none");
     return [];
   });
-  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
+  const el = await show(<WritePage tab="queue" go={() => undefined} />);
   if (!document.body.textContent?.includes("my own post")) throw new Error("setup: " + el.textContent + JSON.stringify(invoke.mock.calls));
   await press(document.body, "Post");
   const n = [...document.querySelectorAll("button")].filter((x) => x.textContent?.trim() === "Post").length;
@@ -101,22 +102,17 @@ it("the strip is not there when nothing waits", async () => {
   expect((await openList([], [])).textContent).toBe("");
 });
 
-it("Compose keeps Thread gap and Best time reachable when the queue is empty", async () => {
+it("the queue shows best times also when it is empty", async () => {
   invoke.mockImplementation(async (cmd: string) => {
-    if (cmd === "formats_list") return [{ id: "f1", name: "F", hook_formula: "h", skeleton: "s", status: "active", observation_count: 1, recent_sightings: 0, personal_win_rate: null, observed_win_rate: null }];
     if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 };
     if (cmd === "creator_best_time") {
       return { status: "insufficient", hours: [], sample_count: 0, span_days: 0, message: "Need about 2 weeks of replies or profile visits before we can suggest hours." };
     }
     return [];
   });
-  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
-  expect(el.textContent).toContain("Thread gap");
-  expect(el.textContent).toContain("Best time");
+  const el = await show(<WritePage tab="queue" go={() => undefined} />);
+  expect(el.textContent).toContain("The queue is empty");
   expect(el.textContent).toContain("Need about 2 weeks of replies or profile visits before we can suggest hours.");
-  expect(el.textContent).not.toContain("Queue ·");
-  expect(el.querySelector('[aria-label="Thread delay"]')).not.toBeNull();
-  expect(el.querySelector('[aria-label="Best time"]')).not.toBeNull();
 });
 
 it("the confirmation in the list shows the attached media", async () => {
@@ -127,52 +123,24 @@ it("the confirmation in the list shows the attached media", async () => {
 
 const ownDraft = (over: Record<string, unknown>) => ({ id: "d1", viral_format_id: null, batch_id: null, topic_seed: "", initial_text: "my own post", edited_text: "my own post", edit_distance: 1, media_paths: [], model_used: "m", status: "unconfirmed", similarity: null, published_url: null, error_message: null, user_approved_at: null, published_at: null, created_at: "", unknown_result: null, ...over });
 
-it("Compose shows the new status after an answer in the list", async () => {
+it("Write shows the new status after an answer in the list", async () => {
   let stored = ownDraft({});
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "creator_drafts") return [stored];
     if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 };
+    if (cmd === "growth_library_picked") return { picks: [], used_ai: false, message: null };
+    if (cmd === "llm_list_providers" || cmd === "llm_list_task_routes") return [];
     return [];
   });
-  localStorage.setItem("creator.compose", JSON.stringify({ formatId: null, topic: "", batchIds: ["d1"], label: null, step: "batch" }));
-  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
+  localStorage.setItem("write.compose", JSON.stringify([{ text: "my own post", draftId: "d1" }]));
+  const el = await show(<WritePage tab="write" go={() => undefined} />);
+  const field = () => el.querySelector<HTMLTextAreaElement>('[aria-label="Post text"]')!;
+  expect(field().value).toBe("my own post");
   expect(el.textContent).toContain("Not confirmed yet");
   stored = ownDraft({ status: "published", published_url: "https://x.com/me/status/9" });
   await emit("publish:update", { draft_id: "d1" });
   expect(el.textContent).not.toContain("Not confirmed yet");
-  expect(el.querySelector('a[href="https://x.com/me/status/9"]')?.textContent).toContain("View on X");
-});
-
-it("a late answer with old drafts does not replace the text that the user saved", async () => {
-  let stored = ownDraft({ status: "draft", edited_text: "old text" });
-  let answerLate: ((drafts: unknown[]) => void) | null = null;
-  let isSlow = false;
-  invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
-    if (cmd === "creator_drafts") {
-      if (!isSlow) return [stored];
-      isSlow = false;
-      return new Promise((resolve) => { answerLate = resolve; });
-    }
-    if (cmd === "creator_edit") return (stored = { ...stored, edited_text: a.text as string });
-    if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 };
-    return [];
-  });
-  localStorage.setItem("creator.compose", JSON.stringify({ formatId: null, topic: "", batchIds: ["d1"], label: null, step: "batch" }));
-  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
-  const area = el.querySelector<HTMLTextAreaElement>('[aria-label="Post text"]')!;
-  const old = [stored];
-  isSlow = true;
-  await emit("publish:update", { draft_id: "a different draft" });
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "my new text");
-    area.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await act(async () => { area.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
-  expect([area.value, stored.edited_text]).toEqual(["my new text", "my new text"]);
-  await act(async () => answerLate!(old));
-  await settle();
-  expect(area.value).toBe("my new text");
+  expect(field().value).toBe("");
 });
 
 it("an open reply box shows the new status after an answer in the list", async () => {

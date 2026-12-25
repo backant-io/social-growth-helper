@@ -14,12 +14,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const tauriGrowth: GrowthApi = {
   settings: () => call("growth_get_settings"),
   saveSettings: (settings) => call("growth_save_settings", { settings }),
-  firstHour: () => call("growth_first_hour_list"),
-  firstHourCheck: () => call("growth_first_hour_check"),
-  watchLink: (url) => call("growth_first_hour_watch_link", { url }),
-  unwatchPost: (id) => call("growth_first_hour_unwatch", { id }),
   openReplyDraft: (observedId) => call("growth_first_hour_open_draft", { observedId }),
-  skipReply: (observedId, skipped) => call("growth_first_hour_skip", { observedId, skipped }),
   profiles: () => call("growth_profiles"),
   addNiche: (topic) => call("growth_add_niche", { topic }),
   watchProfile: (handle) => call("growth_profile_watch", { handle }),

@@ -55,7 +55,7 @@ describe("Learning without a suggestion", () => {
     expect(text()).toContain("Not enough data yet");
     expect(text().split(MISSING)).toHaveLength(2);
 
-    await click("Reflect");
+    await click("Look for suggestions");
     expect(learningApi.reflect).toHaveBeenCalledWith("deep");
     expect(text().split(MISSING)).toHaveLength(2);
   });

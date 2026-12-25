@@ -71,7 +71,7 @@ const MAX_TRACKED_NOTIFICATIONS: usize = 64;
 pub fn notification_section(kind: &str) -> &'static str {
     match kind {
         "scout_done" => "scout",
-        "first_hour" => "creator",
+        "first_hour" => "inbox",
         _ => "activity",
     }
 }
@@ -391,6 +391,7 @@ mod tests {
         assert_eq!(notification_section("publish_failed"), "activity");
         assert_eq!(notification_section("publish_done"), "activity");
         assert_eq!(notification_section("attention"), "activity");
+        assert_eq!(notification_section("first_hour"), "inbox");
         let p3 = Phase3::new(false);
         assert_eq!(p3.clicked_section(None), "scout", "no notification shown yet");
         let a = p3.track_notification("scout_done");

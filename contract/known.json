@@ -1,3 +1,5 @@
 {
-  "llm_list_providers -> result[].models[].provider_type": "src/lib/modelCatalog.ts fills this field from the account"
+  "llm_list_providers -> result[].models[].provider_type": "src/lib/modelCatalog.ts fills this field from the account",
+  "creator_publish(args).expectedMedia": "A different branch adds this argument to src-tauri. Delete this line after the merge.",
+  "creator_publish_thread(args).expectedMedia": "A different branch adds this argument to src-tauri. Delete this line after the merge."
 }

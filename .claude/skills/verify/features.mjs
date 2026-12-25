@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { checkKeyboard, readLook } from "./look.mjs";
 
 const NICHE = "local-first software, rust";
+const LONG_LINK = `https://example.com/${"abcdefghij".repeat(15)}`;
 const POST = "Local-first apps start fast because no server is in the way.";
+const PAGES = {
+  Today: [],
+  Scout: [],
+  Write: ["Queue", "Drafts"],
+  Inbox: ["Messages"],
+  Discover: ["Library", "Profiles", "Research"],
+  Analytics: ["What worked"],
+  Voice: ["Replies", "Examples", "Suggestions (3)"],
+  Settings: ["AI models", "Activity", "Advanced"],
+};
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+const tab = (page, name) => page.getByRole("tab", { name, exact: true });
+const heading = (page, name) => page.getByRole("heading", { name, exact: true });
 
 async function finishSetup({ page, save }, isRecorded = false) {
   const keep = (name) => (isRecorded ? save(name) : undefined);
@@ -11,6 +25,7 @@ async function finishSetup({ page, save }, isRecorded = false) {
   await button(page, "Take the 1 minute tour").waitFor();
   await keep("welcome");
   await button(page, "Take the 1 minute tour").click();
+  await keep("tour");
   while (!(await button(page, "Continue to setup").isVisible())) await button(page, "Next").click();
   await button(page, "Continue to setup").click();
 
@@ -22,32 +37,62 @@ async function finishSetup({ page, save }, isRecorded = false) {
 
   await dialog.getByLabel("Niche topics").fill(NICHE);
   await button(dialog, "Save and continue").click();
-  await dialog.getByRole("heading", { name: "Set up the X browser window" }).waitFor();
+  await heading(dialog, "Sign in to X").waitFor();
   await button(dialog, "Skip for now").click();
-  await dialog.getByRole("heading", { name: "Connect an AI" }).waitFor();
+  await heading(dialog, "Connect an AI").waitFor();
   await button(dialog, "Skip for now").click();
-  await button(dialog, "Finish setup").click();
+  await heading(dialog, "How do you write?").waitFor();
+  await button(dialog, "Skip for now").click();
+  await heading(dialog, "Almost ready").waitFor();
+  await keep("what-is-missing");
+  await button(dialog, "Go to Today").click();
   await dialog.waitFor({ state: "hidden" });
+  await heading(page, "Today").waitFor();
 }
 
 async function driveOnboarding(app) {
   const { page, save, open } = app;
-  await page.getByRole("button", { name: "Scout locked" }).waitFor();
+  await page.locator("nav").getByText("locked").first().waitFor();
   await finishSetup(app, true);
-  await button(page, "Scout").waitFor();
-  await save("unlocked");
+  await page.getByRole("listitem").filter({ hasText: "Sign in to X" }).waitFor();
+  await page.getByRole("listitem").filter({ hasText: "Connect an AI" }).waitFor();
+  await save("today-shows-the-next-step");
   await page.reload();
-  await button(page, "Scout").waitFor();
+  await button(page, "Change goals").waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0, "The setup opens again after a restart");
   await open("Settings");
   assert.equal(await page.getByLabel("Niche topics").inputValue(), NICHE);
   await save("topics-after-restart");
 }
 
-async function openHashtagPolicy({ page, open }) {
-  await open("Style");
-  await page.locator("summary", { hasText: "Limits" }).click();
-  return page.getByLabel("Hashtag policy");
+async function driveToday(app) {
+  const { page, save, open } = app;
+  await finishSetup(app);
+  const progress = page.getByRole("region", { name: "Progress" });
+  await progress.getByText("of 10").waitFor();
+  const actions = page.getByRole("region", { name: "Next" }).getByRole("listitem");
+  const count = await actions.count();
+  assert.ok(count > 0 && count <= 5, `Today shows ${count} actions`);
+  for (const action of await actions.all()) assert.equal(await action.getByRole("button").count(), 1, "An action has more than one button");
+  await save("progress-and-next-actions");
+
+  await button(page, "Change goals").click();
+  const goals = page.getByRole("dialog", { name: "Your goals for one day" });
+  await goals.getByLabel("Replies").fill("4");
+  await save("goals");
+  await button(goals, "Save").click();
+  await progress.getByText("of 4").waitFor();
+  assert.equal(await actions.filter({ hasText: "to your goal" }).count(), 0, "Today asks for replies after the goal is reached");
+
+  await actions.filter({ hasText: "wait for your answer" }).getByRole("button").click();
+  await heading(page, "Inbox").waitFor();
+  await open("Today");
+  await save("goal-reached");
+}
+
+async function openHashtags({ page, open }) {
+  await open("Voice");
+  return page.getByLabel("Hashtags");
 }
 
 async function driveSettings(app) {
@@ -59,56 +104,160 @@ async function driveSettings(app) {
   await page.getByRole("status").filter({ hasText: /^Saved$/ }).waitFor();
   await save("preferences-saved");
 
-  const policy = await openHashtagPolicy(app);
-  assert.equal(await policy.inputValue(), "none");
-  await policy.selectOption({ label: "Max 1 hashtag" });
+  const hashtags = await openHashtags(app);
+  assert.equal(await hashtags.inputValue(), "none");
+  await hashtags.selectOption({ label: "Max 1 hashtag" });
   await save("max-1-hashtag-selected");
   await button(page, "Save").click();
-  await page.getByText("Saved Style Guide v1.").waitFor();
-  await page.locator("summary", { hasText: "Version history" }).click();
-  const version = page.getByRole("listitem").filter({ hasText: "v1 Active" });
+  await page.getByText("Saved as version 1.").waitFor();
+  await page.locator("summary", { hasText: "Versions" }).click();
+  const version = page.getByRole("listitem").filter({ hasText: "Version 1 In use" }).or(page.getByRole("listitem").filter({ hasText: /Version 1\s*In use/ })).first();
   await button(version, "Show changes").click();
   await page.getByText(/hashtag.*max_1/i).scrollIntoViewIfNeeded();
   await save("version-saved");
 
   await page.reload();
-  assert.equal(await (await openHashtagPolicy(app)).inputValue(), "max_1", "The hashtag policy is lost after a restart");
+  assert.equal(await (await openHashtags(app)).inputValue(), "max_1", "The hashtag rule is lost after a restart");
   await save("max-1-hashtag-after-restart");
   await open("Settings");
   assert.equal(await page.getByLabel("Accounts to avoid").inputValue(), "spam_account");
+  await tab(page, "Activity").click();
+  await page.getByText("Scout finished").waitFor();
+  await save("activity");
 }
 
-async function driveCreator(app) {
+async function driveWrite(app) {
   const { page, save, open } = app;
   await finishSetup(app);
-  await open("Creator");
-  await page.getByRole("radio").first().click();
-  await button(page, "Start blank").click();
-  const draft = page.getByRole("article", { name: "Draft" });
-  assert.ok(await button(draft, "Queue").isDisabled(), "An empty draft can go to the queue");
-  await draft.getByLabel("Post text").fill("x".repeat(281));
-  await draft.getByText("281/280").waitFor();
-  assert.ok(await button(draft, "Post").isDisabled(), "A text above the limit can be posted");
+  await open("Write");
+  const text = page.getByRole("textbox", { name: "Post text" });
+  assert.ok(await text.evaluate((area) => area === document.activeElement), "The text field is not ready to type");
+  assert.ok(await button(page, "Queue").isDisabled(), "An empty text can go to the queue");
+  await save("empty-field");
+  await page.keyboard.type("x".repeat(281));
+  await page.getByText("281/280").waitFor();
+  assert.ok(await button(page, "Post").isDisabled(), "A text above the limit can be posted");
   await save("text-too-long");
 
-  await draft.getByLabel("Post text").fill(POST);
-  await button(draft, "Queue").click();
-  const queue = page.getByRole("region", { name: "Queue" });
-  await queue.getByText(POST).waitFor();
-  await queue.getByRole("heading", { name: "Queue · 1" }).waitFor();
-  await save("draft-in-queue");
+  await text.fill(POST);
+  await button(page, "Emoji").click();
+  await page.getByRole("group", { name: "Emoji" }).getByRole("button").first().click();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(page, "Media").click()]);
+  await chooser.setFiles({ name: "chart.png", mimeType: "image/png", buffer: Buffer.from("png") });
+  await page.getByText("Image · chart.png").waitFor();
+  await button(page, "Add part").click();
+  await page.keyboard.type("The second part.");
+  await save("thread-with-media");
+  await button(page, "Post").click();
+  const thread = page.getByRole("dialog", { name: "Post these 2 parts to X?" });
+  await thread.getByText("With 1 image").waitFor();
+  await save("confirmation-of-a-thread");
+  await button(thread, "Back").click();
+  await button(page, "Queue").click();
+  await page.getByText("In the queue.").waitFor();
+  assert.equal(await text.inputValue(), "", "The field is not empty after Queue");
 
-  await button(queue, "Post").click();
-  const dialog = page.getByRole("dialog", { name: "Post this to X?" });
-  await dialog.getByText(POST).waitFor();
-  await save("confirmation");
+  await button(page, "Hook ideas").click();
+  await button(page, "Use version 1").click();
+  assert.match(await text.inputValue(), /^Unpopular opinion/);
+  await save("hook-ideas");
+  await button(page, "Save").click();
+  await page.getByRole("status").filter({ hasText: "Saved in Drafts." }).waitFor();
+  assert.equal(await text.inputValue(), "", "The field is not empty after Save");
+  await button(page.getByRole("region", { name: "Hook ideas" }), "Close").click();
+
+  await tab(page, "Queue (1)").click();
+  await page.getByText("Best times for you").waitFor();
+  await page.getByText("Thread, 2 parts").waitFor();
+  await page.getByRole("button", { name: /^Best time: / }).click();
+  await page.getByRole("region", { name: /Today|Tomorrow/ }).waitFor();
+  await save("queue-with-a-time");
+  await button(page, "Post").click();
+  await thread.getByText(POST).waitFor();
+  await button(thread, "Back").click();
+  await button(page, "Edit").click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor();
+  await button(page, "Clear").click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor({ state: "detached" });
+  await tab(page, "Queue (1)").click();
+  await button(page, "Move to drafts").click();
+  await page.getByText("The queue is empty").waitFor();
+
+  await tab(page, "Drafts (2)").click();
+  await save("drafts");
+  await page.getByRole("listitem").filter({ hasText: "Thread, 2 parts" }).getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Part 2" }).inputValue(), "The second part.");
+}
+
+async function driveInbox(app) {
+  const { page, save, open } = app;
+  await finishSetup(app);
+  await open("Inbox");
+  const waiting = page.getByRole("list", { name: "Waiting" });
+  await waiting.getByText("Sara Kim").waitFor();
+  const reply = waiting.getByRole("textbox", { name: "Your reply" }).first();
+  await page.waitForFunction(() => document.querySelector("main textarea")?.value !== "");
+  assert.notEqual(await reply.inputValue(), "", "The reply has no draft");
+  await save("replies-with-drafts");
+  await button(waiting.locator("article").first(), "Reply").click();
+  await waiting.getByText("Sara Kim").waitFor({ state: "hidden" });
+  await page.getByRole("navigation", { name: "Main" }).getByLabel("1 waiting").waitFor();
+  await page.locator("summary", { hasText: "Answered (2)" }).click();
+  await save("answered");
+
+  await tab(page, "Messages").click();
+  await button(page, "Turn on messages").click();
+  await page.getByLabel("To", { exact: true }).fill("@dana_demo");
+  await page.getByLabel("What did they ask?").fill("They asked for the checklist");
+  await button(page, "Draft a message").click();
+  await page.getByRole("textbox", { name: "Message to @dana_demo" }).fill("Here is the checklist.");
+  await button(page, "Send").click();
+  const dialog = page.getByRole("dialog", { name: "Send this message?" });
+  await dialog.getByText("Here is the checklist.").waitFor();
+  await save("message-confirmation");
   await button(dialog, "Back").click();
-  await dialog.waitFor({ state: "hidden" });
-  await queue.getByRole("heading", { name: "Queue · 1" }).waitFor();
+}
 
-  await button(queue, "Remove").click();
-  await queue.getByText(POST).waitFor({ state: "hidden" });
-  await save("removed-from-queue");
+async function driveDiscover(app) {
+  const { page, save, open } = app;
+  await finishSetup(app);
+  const startsIn = async (label) => {
+    await heading(page, "Write").waitFor();
+    const versions = page.getByRole("region", { name: label });
+    await button(versions, "Use version 1").click();
+    assert.notEqual(await page.getByRole("textbox", { name: "Post text" }).inputValue(), "", `${label} gives no draft`);
+  };
+  await open("Discover");
+  await page.getByRole("button", { name: "Write from this" }).first().waitFor();
+  await save("viral-posts");
+  await page.getByRole("button", { name: "Write from this" }).first().click();
+  await startsIn("From @alice");
+  await save("draft-from-a-viral-post");
+
+  await open("Discover");
+  await tab(page, "Library").click();
+  await page.getByRole("textbox", { name: "Keyword or @handle" }).fill("local-first");
+  await button(page, "Search").click();
+  await page.getByRole("region", { name: "Results for local-first" }).getByRole("button", { name: "Save" }).first().click();
+  await page.getByRole("region", { name: "Picked for you" }).waitFor();
+  await save("library");
+  await page.getByRole("button", { name: "Write from this" }).first().click();
+  await startsIn("From @alicepark");
+
+  await open("Discover");
+  await tab(page, "Profiles").click();
+  await save("profiles");
+  await page.getByRole("button", { name: "See what works" }).first().click();
+  await button(page, "Read this profile").click();
+  await button(page, "Write from this").click();
+  await startsIn("From @alicepark");
+
+  await open("Discover");
+  await tab(page, "Research").click();
+  await button(page, "Run research").click();
+  await page.getByText("Number-led lesson").waitFor();
+  await save("research");
 }
 
 async function driveAnalytics(app) {
@@ -134,11 +283,126 @@ async function driveAnalytics(app) {
   const shown = await card.getByRole("listitem").allInnerTexts();
   assert.equal(rows.length, shown.length, "The file and the screen have a different number of rows");
   for (const row of rows) assert.ok(shown.some((text) => text.includes(row.split(",")[0])), `The screen does not show ${row}`);
+
+  await tab(page, "What worked").click();
+  await page.getByRole("region", { name: "Did better than your usual" }).waitFor();
+  await save("what-worked");
+}
+
+async function driveDesign(app) {
+  const { page, save, open } = app;
+  await finishSetup(app);
+  await open("Voice");
+  await tab(page, "Examples").click();
+  await page.getByRole("textbox", { name: "Example text" }).fill(LONG_LINK);
+  await button(page, "Add").click();
+  await page.getByRole("list", { name: "Your examples" }).getByText(LONG_LINK).waitFor();
+  const problems = [];
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    for (const [keys, name] of [["ControlOrMeta+k", "Go to"], ["?", "Keyboard shortcuts"]]) {
+      await heading(page, await page.locator("main h1").textContent()).click();
+      await page.keyboard.press(keys);
+      await page.getByRole("dialog", { name }).waitFor();
+      await save(`${name.replaceAll(" ", "-")}-${colorScheme}`);
+      problems.push(...(await readLook(page)).map((problem) => `${name}-${colorScheme}: ${problem}`));
+      await page.keyboard.press("Escape");
+    }
+    for (const [width, height] of [[1000, 700], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      for (const [section, tabs] of Object.entries(PAGES)) {
+        await open(section);
+        await heading(page, section).waitFor();
+        for (const name of [null, ...tabs]) {
+          if (name) await tab(page, name).click();
+          await page.locator(".animate-pulse").first().waitFor({ state: "detached" });
+          const label = [section, name, colorScheme, width].filter(Boolean).join("-");
+          await save(label.replaceAll(/[^\w-]+/g, "-"));
+          problems.push(...(await readLook(page)).map((problem) => `${label}: ${problem}`));
+        }
+      }
+    }
+  }
+  assert.deepEqual(problems, [], "The pages have problems of design");
+  await page.setViewportSize({ width: 1000, height: 700 });
+  for (const section of Object.keys(PAGES)) {
+    await open(section);
+    await heading(page, section).waitFor();
+    await checkKeyboard(page, section);
+  }
+  await page.addStyleTag({ content: "*, *:focus, *:focus-visible, *:focus-within { outline: none !important; box-shadow: none !important; border-color: gray !important; }" });
+  await assert.rejects(checkKeyboard(page, "A page without focus marks"), /No focus mark/);
+}
+
+async function driveKeyboard(app) {
+  const { page, save } = app;
+  await finishSetup(app);
+  const press = (keys) => page.keyboard.press(keys);
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent?.trim());
+  const stillAsks = async (keys) => {
+    for (let repeat = 0; repeat < 3; repeat++) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.ok(await dialog.isVisible(), `A held ${keys} confirms the post`);
+    assert.equal(await page.getByText("Didn't post").count(), 0, `A held ${keys} sends the post`);
+    await press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  };
+  await press("ControlOrMeta+3");
+  await heading(page, "Write").waitFor();
+  assert.equal(await focused(), "Post text");
+  await page.keyboard.type(POST);
+  await press("ControlOrMeta+Enter");
+  const dialog = page.getByRole("dialog", { name: "Post this to X?" });
+  await dialog.waitFor();
+  assert.equal(await focused(), "Post", "The confirmation has no focus");
+  await press("Shift+Tab");
+  assert.equal(await focused(), "Back", "The focus leaves the dialog");
+  await save("dialog-with-the-keyboard");
+  await press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await focused(), "Post text", "The focus is lost after the dialog");
+  await page.keyboard.down("ControlOrMeta");
+  await page.keyboard.down("Enter");
+  await dialog.waitFor();
+  await page.keyboard.up("ControlOrMeta");
+  await stillAsks("Cmd+Enter");
+  while ((await focused()) !== "Post") await press("Tab");
+  await page.keyboard.down("Enter");
+  await dialog.waitFor();
+  await stillAsks("Enter on Post");
+  await press("Shift+Tab");
+  assert.equal(await focused(), "Queue");
+  await press("Enter");
+  await page.getByText("In the queue.").waitFor();
+
+  await press("ControlOrMeta+k");
+  await page.keyboard.type("open the queue");
+  await press("Enter");
+  await page.getByText(POST).waitFor();
+  assert.equal(await tab(page, "Queue (1)").getAttribute("aria-selected"), "true");
+  await tab(page, "Queue (1)").focus();
+  await press("ArrowRight");
+  await page.getByText("No drafts").waitFor();
+
+  await press("ControlOrMeta+2");
+  await heading(page, "Scout").waitFor();
+  await page.locator("#scout-card-1").waitFor();
+  await press("j");
+  await press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement?.closest("li")?.id), "scout-card-1", "Enter does not open the reply");
+  await save("reply-with-the-keyboard");
+  await press("ControlOrMeta+Enter");
+  await page.locator("#scout-card-1").waitFor({ state: "hidden" });
 }
 
 export const FEATURES = {
   onboarding: { drive: driveOnboarding, rust: ["onboarding::", "storage::repo::"] },
-  settings: { drive: driveSettings, rust: ["style::", "storage::repo::"], contract: true },
-  "creator-queue": { drive: driveCreator, rust: ["creator::drafts::", "creator::queue::"] },
+  today: { drive: driveToday, rust: [] },
+  write: { drive: driveWrite, rust: ["creator::drafts::", "creator::queue::", "creator::saves::"] },
+  inbox: { drive: driveInbox, rust: ["growth::first_hour::", "auto_dm::"] },
+  discover: { drive: driveDiscover, rust: ["formats::", "growth::"] },
   analytics: { drive: driveAnalytics, rust: ["analytics::csv::", "analytics::dashboard::", "analytics::sandbox::"] },
+  settings: { drive: driveSettings, rust: ["style::", "storage::repo::"], contract: true },
+  design: { drive: driveDesign, rust: [] },
+  keyboard: { drive: driveKeyboard, rust: [] },
 };

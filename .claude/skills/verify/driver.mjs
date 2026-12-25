@@ -150,7 +150,7 @@ async function driveFeature(id, url) {
     await app.close();
   }
   if (contract) runChecked(dir, "contract", path.join(ROOT, "node_modules/.bin/vitest"), ["run", "contract"], { cwd: ROOT });
-  checkRust(dir, rust);
+  if (rust.length) checkRust(dir, rust);
 }
 
 async function drive(ids) {

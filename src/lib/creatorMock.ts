@@ -1,3 +1,4 @@
+import { canEdit, spacedThreadSchedules } from "./creator";
 import type { CreatorApi } from "./creatorApi";
 import type { BestTimeSuggestion, FindViralSummary, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
 
@@ -32,6 +33,12 @@ function record(bp: FormatBlueprint, extra: Partial<FormatRecord> = {}): FormatR
   };
 }
 
+type SendResult = Pick<OgcDraft, "status"> & Partial<OgcDraft>;
+type Send = (draft: OgcDraft) => SendResult | Promise<SendResult>;
+
+const sendWithoutBrowser: Send = () => ({ status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+const isOnTheWay = ({ status }: OgcDraft) => status === "published" || status === "publishing" || status === "unconfirmed";
+
 const seedBlueprint: FormatBlueprint = {
   name: "Contrarian take with a reason",
   archetype: "contrarian_take",
@@ -46,7 +53,7 @@ const seedBlueprint: FormatBlueprint = {
   media_hint: "",
 };
 
-export function createMockCreator(): CreatorApi {
+export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
   let formats: FormatRecord[] = [record(seedBlueprint, { observation_count: 3, recent_sightings: 2 })];
   let candidates: FormatCandidate[] = [
     {
@@ -147,6 +154,50 @@ export function createMockCreator(): CreatorApi {
     const d = drafts.find((x) => x.id === draftId);
     if (!d) throw new Error("draft not found");
     return d;
+  };
+  const threadOf = (draftId: string) => {
+    const threadId = queue.find((q) => q.draft_id === draftId)?.thread_id;
+    return threadId ? queue.filter((q) => q.thread_id === threadId).sort((a, b) => (a.thread_index ?? 0) - (b.thread_index ?? 0)) : [];
+  };
+  const showItem = (item: PostQueueItem): PostQueueItem => ({
+    ...item,
+    draft: find(item.draft_id),
+    earlier_parts: threadOf(item.draft_id)
+      .filter((other) => (other.thread_index ?? 0) < (item.thread_index ?? 0))
+      .map((other) => find(other.draft_id))
+      .filter(isOnTheWay),
+  });
+  const leaveQueue = (draftId: string) => {
+    const thread = threadOf(draftId);
+    if (thread.some((q) => canEdit(find(q.draft_id).status) || ["publishing", "unconfirmed"].includes(find(q.draft_id).status))) return;
+    const gone = new Set([draftId, ...thread.map((q) => q.draft_id)]);
+    queue = queue.filter((q) => !gone.has(q.draft_id));
+  };
+  const addThread = (draftIds: string[], delaySec: number): PostQueueItem[] => {
+    if (draftIds.length < 2) throw new Error("a thread needs at least two drafts");
+    const parts = draftIds.map(find);
+    for (const d of parts) {
+      if (!canEdit(d.status) && d.status !== "published") throw new Error(`a ${d.status} draft cannot be queued`);
+      if (!d.edited_text.trim()) throw new Error("write something before adding it to the queue");
+    }
+    queue = queue.filter((q) => !draftIds.includes(q.draft_id));
+    const threadId = id("thr");
+    const schedules = spacedThreadSchedules(parts.length, delaySec);
+    const created = parts.map((d, i) => ({ id: id("q"), draft_id: d.id, scheduled_for: schedules[i], position: queue.length + i + 1, created_at: now(), thread_id: threadId, thread_index: i, draft: d, earlier_parts: [] }));
+    queue = [...queue, ...created];
+    return created.map(showItem);
+  };
+  const sendOne = async (draftId: string, expected: string, expectedMedia: string[]): Promise<OgcDraft> => {
+    const d = find(draftId);
+    if (d.media_paths.join() !== expectedMedia.join()) throw new Error("the media changed since you last looked at them; review the post and publish again");
+    if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
+    if (!canEdit(d.status)) throw new Error(`this draft is ${d.status}; it cannot be published again`);
+    const sent = replaceDraft({ ...d, error_message: null, ...(await send(d)) });
+    if (sent.status === "published") {
+      leaveQueue(draftId);
+      saves = saves.filter((s) => s.draft_id !== draftId);
+    }
+    return sent;
   };
 
   return {
@@ -281,10 +332,9 @@ export function createMockCreator(): CreatorApi {
     },
     variation: async (cid) => {
       const c = candidates.find((x) => x.id === cid);
-      if (!c) throw new Error("that post is no longer in your list");
-      const f = c.format_id ? c.format_id : extractOne(cid).format.id;
+      const f = c ? (c.format_id ?? extractOne(cid).format.id) : formats[0].id;
       const batch = id("batch");
-      const label = `Variation of @${c.author_handle}`;
+      const label = c ? `Variation of @${c.author_handle}` : "Variation";
       const texts = [
         "I spent a year shipping weekly. Nobody tells you: consistency is the product, the audience just follows.",
         "Six months of posting daily taught me one thing: the habit is the asset, not the follower count.",
@@ -306,27 +356,24 @@ export function createMockCreator(): CreatorApi {
     },
     setMedia: async (did, paths) => replaceDraft({ ...find(did), media_paths: paths }),
     discard: async (did) => {
-      queue = queue.filter((q) => q.draft_id !== did);
-      saves = saves.filter((s) => s.draft_id !== did);
-      replaceDraft({ ...find(did), status: "discarded" });
-    },
-    publish: async (did, expected) => {
       const d = find(did);
-      if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
-      queue = queue.filter((q) => q.draft_id !== did);
+      if (d.status === "published" || d.status === "publishing") throw new Error(`a ${d.status} draft cannot be discarded`);
+      replaceDraft({ ...d, status: "discarded" });
+      leaveQueue(did);
       saves = saves.filter((s) => s.draft_id !== did);
-      return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
     },
-    publishThread: async (ids, expected) => {
-      ids.forEach((did, i) => {
-        if (find(did).edited_text !== expected[i]) throw new Error(`Part ${i + 1}: the draft changed since you last looked at it; review it and publish again`);
-      });
-      replaceDraft({ ...find(ids[0]), status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+    publish: sendOne,
+    publishThread: async (ids, expected, media) => {
+      if (threadOf(ids[0]).map((q) => q.draft_id).join() !== ids.join()) addThread(ids, 0);
+      for (const [i, did] of ids.entries()) {
+        if (find(did).status !== "published" && (await sendOne(did, expected[i], media[i])).status !== "published") break;
+      }
       return ids.map(find);
     },
     queueList: async () =>
       queue
-        .map((q) => ({ ...q, draft: find(q.draft_id) }))
+        .map(showItem)
+        .filter((item) => canEdit(item.draft.status))
         .sort((a, b) => {
           if (!a.scheduled_for && b.scheduled_for) return -1;
           if (a.scheduled_for && !b.scheduled_for) return 1;
@@ -338,9 +385,9 @@ export function createMockCreator(): CreatorApi {
       if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be queued`);
       const existing = queue.find((q) => q.draft_id === draftId);
       if (existing) {
-        const next = { ...existing, scheduled_for: scheduledFor, draft: d };
+        const next = { ...existing, scheduled_for: scheduledFor };
         queue = queue.map((q) => (q.id === existing.id ? next : q));
-        return next;
+        return showItem(next);
       }
       const item: PostQueueItem = {
         id: id("q"),
@@ -351,45 +398,21 @@ export function createMockCreator(): CreatorApi {
         thread_id: null,
         thread_index: null,
         draft: d,
+        earlier_parts: [],
       };
       queue = [...queue, item];
       return item;
     },
-    queueAddThread: async (draftIds) => {
-      if (draftIds.length < 2) throw new Error("a thread needs at least two drafts");
-      const { spacedThreadSchedules } = await import("./creator");
-      queue = queue.filter((q) => !draftIds.includes(q.draft_id));
-      const threadId = id("thr");
-      const schedules = spacedThreadSchedules(draftIds.length, settings.thread_delay_sec);
-      const created: PostQueueItem[] = [];
-      for (let i = 0; i < draftIds.length; i++) {
-        const d = find(draftIds[i]);
-        if (!d.edited_text.trim()) throw new Error("write something before adding it to the queue");
-        if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be queued`);
-        const item: PostQueueItem = {
-          id: id("q"),
-          draft_id: d.id,
-          scheduled_for: schedules[i],
-          position: queue.length + i + 1,
-          created_at: now(),
-          thread_id: threadId,
-          thread_index: i,
-          draft: d,
-        };
-        created.push(item);
-      }
-      queue = [...queue, ...created];
-      return created;
-    },
+    queueAddThread: async (draftIds) => addThread(draftIds, settings.thread_delay_sec),
     queueRemove: async (qid) => {
       queue = queue.filter((q) => q.id !== qid);
     },
     queueReschedule: async (qid, scheduledFor) => {
       const cur = queue.find((q) => q.id === qid);
       if (!cur) throw new Error("queue item not found");
-      const next = { ...cur, scheduled_for: scheduledFor, draft: find(cur.draft_id) };
+      const next = { ...cur, scheduled_for: scheduledFor };
       queue = queue.map((q) => (q.id === qid ? next : q));
-      return next;
+      return showItem(next);
     },
     savesList: async () =>
       [...saves]
@@ -436,11 +459,14 @@ export function createMockCreator(): CreatorApi {
       saves = saves.filter((s) => s.id !== sid);
     },
     bestTime: async (): Promise<BestTimeSuggestion> => ({
-      status: "insufficient",
-      hours: [],
-      sample_count: 0,
-      span_days: 0,
-      message: "Need about 2 weeks of replies or profile visits before we can suggest hours.",
+      status: "ready",
+      hours: [
+        { hour: 10, weight: 20 },
+        { hour: 18, weight: 12 },
+      ],
+      sample_count: 40,
+      span_days: 16,
+      message: "From 40 replies and profile visits in 16 days.",
     }),
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, compactCount, DEFAULT_GROWTH_SETTINGS, firstHourLine, postingWindow, replyAsQueueItem, suggestionSignal, type FirstHourPost, type ReplyRow, type Suggestion } from "./growth";
+import { ago, compactCount, DEFAULT_GROWTH_SETTINGS, postingWindow, suggestionSignal, type Suggestion } from "./growth";
 import { createMockGrowth } from "./growthMock";
 
 const NOW = Date.parse("2026-12-11T10:30:00Z");
@@ -16,12 +16,6 @@ describe("time copy", () => {
     expect(ago("2026-12-11T10:16:00Z", NOW)).toBe("14 min ago");
     expect(ago("2026-12-11T07:30:00Z", NOW)).toBe("3 h ago");
     expect(ago("2026-12-07T10:30:00Z", NOW)).toBe("4 d ago");
-  });
-
-  it("builds the live strip line", () => {
-    const p = { post: { published_at: "2026-12-11T10:16:00Z" }, waiting: 3 } as FirstHourPost;
-    expect(firstHourLine(p, NOW)).toBe("3 replies waiting · your post is 14 min old");
-    expect(firstHourLine({ ...p, waiting: 1 }, NOW)).toBe("1 reply waiting · your post is 14 min old");
   });
 });
 
@@ -41,16 +35,6 @@ describe("profile copy", () => {
     expect(postingWindow(times, -60)).toBe("Their best posts went out Tue to Thu, 9 am to 11 am your time.");
     expect(postingWindow(times.slice(0, 2), -60)).toBeNull();
     expect(postingWindow(["2026-12-08T08:00:00Z", "2026-12-08T08:10:00Z", "2026-12-08T08:20:00Z"], -60)).toBe("Their best posts went out on Tue, around 9 am your time.");
-  });
-});
-
-describe("First hour rows", () => {
-  it("become Scout-shaped queue items without touching the Scout queue", () => {
-    const r: ReplyRow = { reply_id: "r", observed_id: "o1", platform_post_id: "55", handle: "sara", author_name: "Sara", avatar_url: null, text: "why?", posted_at: null, likes: 2, media: [], question: true, skipped: false, draft_id: null, draft_text: null, draft_status: null, draft_error: null, draft_published_url: null, auto_draft: true };
-    const q = replyAsQueueItem(r);
-    expect(q.evaluation_id).toBe("fh-o1");
-    expect(q.post.url).toBe("https://x.com/sara/status/55");
-    expect(q.metrics.likes).toBe(2);
   });
 });
 

@@ -1,55 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { browserHint, providerHint, SETUP_STEP_COPY, TOUR_STEPS, wizardOrder } from "./tourSteps";
+import { SECTIONS } from "../components/sections";
+import { browserHint, providerHint, TOUR_STEPS, wizardOrder } from "./tourSteps";
+
+const kinds = (acknowledged?: boolean) => wizardOrder(acknowledged).map((s) => s.kind).filter((kind) => kind !== "tour");
 
 describe("wizard order", () => {
-  it("shows the tour, then the rules acknowledgement, before any setup step", () => {
+  it("shows the tour, then the rules, then the setup, and ends with the first session", () => {
     const order = wizardOrder();
-    expect(order[TOUR_STEPS.length].kind).toBe("rules");
-    expect(order.at(-1)?.kind).toBe("style");
-    expect(order.filter((s) => s.kind === "tour")).toHaveLength(TOUR_STEPS.length);
     expect(order.slice(0, TOUR_STEPS.length).every((s) => s.kind === "tour")).toBe(true);
+    expect(kinds()).toEqual(["rules", "preferences", "browser", "providers", "style", "ready"]);
   });
 
   it("leaves out the rules step when it was already acknowledged", () => {
-    expect(wizardOrder(true).some((s) => s.kind === "rules")).toBe(false);
-    expect(wizardOrder(true)[TOUR_STEPS.length].kind).toBe("preferences");
+    expect(kinds(true)[0]).toBe("preferences");
   });
 });
 
 describe("tour content", () => {
-  it("covers every surface the product promises", () => {
-    expect(TOUR_STEPS.map((s) => s.id)).toEqual(["scout", "reply", "publish", "creator", "dashboard", "learning", "models"]);
+  it("shows each page of the sidebar one time, in the same order", () => {
+    expect(TOUR_STEPS.map((s) => s.id)).toEqual(SECTIONS.map((s) => s.id));
+    for (const s of TOUR_STEPS) expect([s.target, s.place.section]).toEqual([`nav-${s.id}`, s.id]);
   });
 
-  it("describes the six-action bar and that the user clicks each action", () => {
-    const reply = TOUR_STEPS.find((s) => s.id === "reply")!;
-    for (const a of ["reply", "quote", "like", "repost", "bookmark", "follow"]) expect(reply.body).toContain(a);
-  });
-
-  it("never claims anything is posted automatically", () => {
-    const text = TOUR_STEPS.map((s) => s.body).join(" ").toLowerCase();
-    expect(text).not.toContain("auto-post");
-    expect(text).not.toContain("automatically post");
+  it("tells the user that nothing goes out without a click", () => {
+    expect(TOUR_STEPS.find((s) => s.id === "scout")?.body).toContain("sends nothing without your click");
   });
 });
 
 describe("guided setup steps", () => {
-  it("walks the rules, preferences, Chrome and X login, one AI connection and the style guide", () => {
-    const kinds = wizardOrder().map((s) => s.kind).filter((k) => k !== "tour");
-    expect(kinds).toEqual(["rules", "preferences", "browser", "providers", "style"]);
-    expect(Object.keys(SETUP_STEP_COPY)).toEqual(["browser", "providers", "style"]);
+  const chrome = { install: {}, running: false, x_logged_in: false };
+
+  it("is done with X only after the sign-in", () => {
+    expect(browserHint(null, true).done).toBe(false);
+    expect(browserHint({ ...chrome, install: null }, true)).toMatchObject({ done: false, text: expect.stringContaining("Install Google Chrome") });
+    expect(browserHint(chrome, false).text).toContain("Confirm the rules first");
+    expect(browserHint(chrome, true)).toMatchObject({ done: false, text: expect.stringContaining("Open the X window") });
+    expect(browserHint({ ...chrome, running: true }, true).text).toContain("Sign in there");
+    expect(browserHint({ ...chrome, x_logged_in: true }, true)).toEqual({ done: true, text: "You are signed in to X." });
   });
 
-  it("reports Chrome detection and when login unlocks", () => {
-    expect(browserHint(null, false).done).toBe(false);
-    expect(browserHint({ install: null, running: false }, false)).toMatchObject({ done: false });
-    expect(browserHint({ install: {}, running: false }, false).text).toContain("acknowledge the rules");
-    expect(browserHint({ install: {}, running: false }, true).text).toContain("Open the X window");
-    expect(browserHint({ install: {}, running: true }, true).text).toContain("Log in to X");
-  });
-
-  it("reports provider progress", () => {
+  it("is done with the AI after one connection", () => {
     expect(providerHint([{ status: "disconnected" }]).done).toBe(false);
-    expect(providerHint([{ status: "connected" }, { status: "connected" }]).text).toContain("2 providers connected");
+    expect(providerHint([{ status: "connected" }]).done).toBe(true);
   });
 });

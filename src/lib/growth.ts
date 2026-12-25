@@ -1,5 +1,5 @@
-import type { DraftView, QueueItem } from "../phase3/types";
-import type { FormatCandidate, WatchEntry } from "./types";
+import type { DraftView } from "../phase3/types";
+import type { WatchEntry } from "./types";
 
 export interface GrowthSettings {
   follow_enabled: boolean;
@@ -18,47 +18,6 @@ export const DEFAULT_GROWTH_SETTINGS: GrowthSettings = {
   background_lookups: true,
   first_hour_notifications: false,
 };
-
-export interface WatchedPost {
-  id: string;
-  platform_post_id: string;
-  handle: string;
-  text: string;
-  published_at: string;
-  source: "creator" | "manual";
-  last_checked_at: string | null;
-  check_error: string | null;
-}
-
-export interface ReplyRow {
-  reply_id: string;
-  observed_id: string;
-  platform_post_id: string;
-  handle: string;
-  author_name: string;
-  avatar_url: string | null;
-  text: string;
-  posted_at: string | null;
-  likes: number;
-  media: FormatCandidate["media"];
-  question: boolean;
-  skipped: boolean;
-  draft_id: string | null;
-  draft_text: string | null;
-  draft_status: string | null;
-  draft_error: string | null;
-  draft_published_url: string | null;
-  auto_draft: boolean;
-}
-
-export type FirstHourPhase = "hot" | "cooling" | "retired";
-
-export interface FirstHourPost {
-  post: WatchedPost;
-  phase: FirstHourPhase;
-  replies: ReplyRow[];
-  waiting: number;
-}
 
 export interface Suggestion {
   handle: string;
@@ -235,12 +194,7 @@ export interface PickedResult {
 export interface GrowthApi {
   settings(): Promise<GrowthSettings>;
   saveSettings(s: GrowthSettings): Promise<GrowthSettings>;
-  firstHour(): Promise<FirstHourPost[]>;
-  firstHourCheck(): Promise<FirstHourPost[]>;
-  watchLink(url: string): Promise<WatchedPost>;
-  unwatchPost(id: string): Promise<void>;
   openReplyDraft(observedId: string): Promise<DraftView>;
-  skipReply(observedId: string, skipped: boolean): Promise<void>;
   profiles(): Promise<ProfilesView>;
   addNiche(topic: string): Promise<string[]>;
   watchProfile(handle: string): Promise<WatchEntry>;
@@ -263,34 +217,6 @@ export interface GrowthApi {
 
 // --- Pure helpers (tested) ---
 
-/** First hour replies reuse Scout's ReplyBox, which renders from a queue item. */
-export function replyAsQueueItem(r: ReplyRow): QueueItem {
-  return {
-    evaluation_id: `fh-${r.observed_id}`,
-    session_id: null,
-    post: { observed_id: r.observed_id, platform_post_id: r.platform_post_id, handle: r.handle, author_name: r.author_name, avatar_url: r.avatar_url, text: r.text, has_media: r.media.length > 0, url: `https://x.com/${r.handle}/status/${r.platform_post_id}`, media: r.media },
-    score: 0,
-    outlier_score: null,
-    breakout_flags: [],
-    author_followers: null,
-    author_verified: false,
-    angle: "",
-    reasoning: "",
-    model_used: "",
-    status: "pending",
-    metrics: { replies: 0, reposts: 0, likes: r.likes, bookmarks: 0, views: 0 },
-    posted_at: r.posted_at,
-    draft_id: r.draft_id,
-    draft_text: r.draft_text,
-    draft_status: r.draft_status,
-    draft_error: r.draft_error,
-    draft_published_url: r.draft_published_url,
-    created_at: r.posted_at ?? "",
-  };
-}
-
-export const HOT_MINUTES = 60;
-
 export function minutesSince(iso: string, now: number = Date.now()): number {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? 0 : Math.max(0, Math.floor((now - t) / 60_000));
@@ -304,13 +230,6 @@ export function ago(iso: string | null, now: number = Date.now()): string {
   if (m < 60) return `${m} min ago`;
   if (m < 48 * 60) return `${Math.floor(m / 60)} h ago`;
   return `${Math.floor(m / 1440)} d ago`;
-}
-
-/** One calm line for the top of First hour and the live strip. */
-export function firstHourLine(p: FirstHourPost, now: number = Date.now()): string {
-  const age = minutesSince(p.post.published_at, now);
-  const waiting = p.waiting > 0 ? `${p.waiting} ${p.waiting === 1 ? "reply" : "replies"} waiting · ` : "";
-  return `${waiting}your post is ${age < 1 ? "just out" : `${age} min old`}`;
 }
 
 export function compactCount(n: number | null | undefined): string {

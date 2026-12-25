@@ -28,6 +28,7 @@ pub struct QueueItem {
     /// 0-based index inside the thread; null when not part of a thread.
     pub thread_index: Option<i64>,
     pub draft: OgcDraft,
+    pub earlier_parts: Vec<OgcDraft>,
 }
 
 const COLS: &str = "q.id, q.draft_id, q.scheduled_for, q.position, q.created_at, q.thread_id, q.thread_index";
@@ -54,6 +55,13 @@ fn next_position(conn: &Connection, profile_id: &str) -> AppResult<i64> {
     Ok(max.unwrap_or(0) + 1)
 }
 
+fn earlier_parts(conn: &Connection, profile_id: &str, thread_id: Option<&str>, thread_index: Option<i64>) -> AppResult<Vec<OgcDraft>> {
+    let mut stmt = conn.prepare("SELECT draft_id FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = ?2 AND thread_index < ?3 ORDER BY thread_index")?;
+    let ids = stmt.query_map(params![profile_id, thread_id, thread_index], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    let parts = ids.iter().map(|id| drafts::get(conn, profile_id, id)).collect::<AppResult<Vec<_>>>()?;
+    Ok(parts.into_iter().flatten().filter(|d| matches!(d.status.as_str(), "published" | "publishing" | "unconfirmed")).collect())
+}
+
 fn load_item(conn: &Connection, profile_id: &str, queue_id: &str) -> AppResult<QueueItem> {
     let (id, draft_id, scheduled_for, position, created_at, thread_id, thread_index) = conn
         .query_row(
@@ -63,7 +71,8 @@ fn load_item(conn: &Connection, profile_id: &str, queue_id: &str) -> AppResult<Q
         )
         .map_err(|_| AppError::Validation("queue item not found".into()))?;
     let draft = drafts::get(conn, profile_id, &draft_id)?.ok_or_else(|| AppError::Validation("draft not found".into()))?;
-    Ok(QueueItem { id, draft_id, scheduled_for, position, created_at, thread_id, thread_index, draft })
+    let earlier_parts = earlier_parts(conn, profile_id, thread_id.as_deref(), thread_index)?;
+    Ok(QueueItem { id, draft_id, scheduled_for, position, created_at, thread_id, thread_index, draft, earlier_parts })
 }
 
 /// Spaced `scheduled_for` values for a thread of `count` posts.
@@ -132,6 +141,7 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
             return Err(AppError::Validation("the same draft cannot appear twice in a thread".into()));
         }
     }
+    let tx = conn.unchecked_transaction()?;
     for id in draft_ids {
         conn.execute(
             "DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2",
@@ -164,6 +174,7 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
         )?;
         out.push(load_item(conn, profile_id, &id)?);
     }
+    tx.commit()?;
     Ok(out)
 }
 
@@ -264,7 +275,8 @@ pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<QueueItem>> {
         if !queueable(&draft.status) {
             continue;
         }
-        out.push(QueueItem { id, draft_id, scheduled_for, position, created_at, thread_id, thread_index, draft });
+        let earlier_parts = earlier_parts(conn, profile_id, thread_id.as_deref(), thread_index)?;
+        out.push(QueueItem { id, draft_id, scheduled_for, position, created_at, thread_id, thread_index, draft, earlier_parts });
     }
     Ok(out)
 }
@@ -513,6 +525,35 @@ mod tests {
         remove_for_draft(&conn, &pid, &parts[0]).unwrap();
         ensure_thread_gap(&conn, &pid, &parts[1], 0, now_epoch_secs()).expect("part two is now the first part");
         assert!(ensure_thread_gap(&conn, &pid, &parts[2], 0, now_epoch_secs()).is_err(), "part three still waits for part two");
+    }
+
+    #[test]
+    fn a_thread_that_started_tells_which_parts_are_on_x_also_after_it_goes_into_the_queue_again() {
+        let (conn, pid, _d) = db();
+        let parts = ["one", "two", "three"].map(|t| draft(&conn, &pid, t).id);
+        enqueue_thread(&conn, &pid, &parts, 0).unwrap();
+        mark_published(&conn, &pid, &parts[0], Some("https://x.com/a/status/1")).unwrap();
+        remove_for_draft(&conn, &pid, &parts[0]).unwrap();
+        let complete = || {
+            let items = list(&conn, &pid).unwrap();
+            assert_eq!(items.len(), 2, "only two parts wait for the owner");
+            items[0].earlier_parts.iter().map(|d| d.id.clone()).chain(items.iter().map(|i| i.draft_id.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(complete(), parts);
+        enqueue_thread(&conn, &pid, &complete(), 0).unwrap();
+        assert_eq!(complete(), parts);
+    }
+
+    #[test]
+    fn a_thread_that_cannot_go_into_the_queue_keeps_the_place_it_has() {
+        let (conn, pid, _d) = db();
+        let parts = ["one", "two"].map(|t| draft(&conn, &pid, t).id);
+        enqueue_thread(&conn, &pid, &parts, 0).unwrap();
+        conn.execute("UPDATE ogc_drafts SET status = 'unconfirmed' WHERE id = ?1", [&parts[0]]).unwrap();
+        assert!(enqueue_thread(&conn, &pid, &parts, 0).is_err());
+        let items = list(&conn, &pid).unwrap();
+        assert_eq!(items.iter().map(|i| i.draft_id.as_str()).collect::<Vec<_>>(), [parts[1].as_str()]);
+        assert_eq!(items[0].earlier_parts[0].status, "unconfirmed");
     }
 
     #[test]

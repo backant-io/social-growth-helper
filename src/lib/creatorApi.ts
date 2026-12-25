@@ -1,5 +1,5 @@
-import { inTauri } from "./api";
 import { askBeforeRepeat } from "./askRepeat";
+import { inTauri } from "./api";
 import { createMockCreator } from "./creatorMock";
 import type {
   AssistKind,
@@ -53,8 +53,8 @@ export interface CreatorApi {
   edit(id: string, text: string): Promise<OgcDraft>;
   setMedia(id: string, paths: string[]): Promise<OgcDraft>;
   discard(id: string): Promise<void>;
-  publish(id: string, expectedText: string): Promise<OgcDraft>;
-  publishThread(ids: string[], expectedTexts: string[]): Promise<OgcDraft[]>;
+  publish(id: string, expectedText: string, expectedMedia: string[]): Promise<OgcDraft>;
+  publishThread(ids: string[], expectedTexts: string[], expectedMedia: string[][]): Promise<OgcDraft[]>;
   queueList(): Promise<PostQueueItem[]>;
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
   /** Queue several drafts as one thread with the saved gap. Still needs Post confirm per part. */
@@ -107,8 +107,8 @@ const tauriCreator: CreatorApi = {
   edit: (id, text) => call("creator_edit", { id, text }),
   setMedia: (id, paths) => call("creator_set_media", { id, paths }),
   discard: (id) => call("creator_discard", { id }),
-  publish: (id, expectedText) => askBeforeRepeat((repeatOk) => call("creator_publish", { id, expectedText, repeatOk })),
-  publishThread: (ids, expectedTexts) => askBeforeRepeat((repeatOk) => call("creator_publish_thread", { ids, expectedTexts, repeatOk })),
+  publish: (id, expectedText, expectedMedia) => askBeforeRepeat((repeatOk) => call("creator_publish", { id, expectedText, expectedMedia, repeatOk })),
+  publishThread: (ids, expectedTexts, expectedMedia) => askBeforeRepeat((repeatOk) => call("creator_publish_thread", { ids, expectedTexts, expectedMedia, repeatOk })),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
   queueAddThread: (draftIds) => call("creator_queue_add_thread", { draftIds }),

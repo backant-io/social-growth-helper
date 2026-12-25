@@ -20,7 +20,7 @@ export interface XPostCardProps {
   text: string;
   media?: MediaItem[];
   url?: string | null;
-  metrics: CardMetrics;
+  metrics?: CardMetrics;
   /** A quiet secondary line under the engagement row, e.g. "Score 91 · High saves". */
   signal?: string | null;
   /** Hover text for the signal line (why it scored that way). */
@@ -228,7 +228,7 @@ const VERIFIED_PATH = "M12 2.5 14.4 4l2.8-.2 1 2.6 2.4 1.5-.8 2.7.8 2.7-2.4 1.5-
  */
 export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, media = [], url, metrics, signal, signalTitle, badge, children, compact, selected, onSelect, onRepostChoice, reposted, repostBusy }: XPostCardProps) {
   const when = relativeTime(postedAt ?? null);
-  const stats = (["replies", "reposts", "likes", "views", "bookmarks"] as const).filter((k) => metrics[k] != null);
+  const stats = (["replies", "reposts", "likes", "views", "bookmarks"] as const).flatMap((k) => (metrics?.[k] == null ? [] : [{ k, count: metrics[k] }]));
   const display = name || `@${handle}`;
 
   return (
@@ -270,17 +270,17 @@ export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, m
         <PostMedia media={media} postUrl={url} />
 
         <div className={`mt-3 -ml-2 flex items-center gap-3 text-[13px] ${muted}`}>
-          <ul className="flex min-w-0 max-w-md flex-1 items-center justify-between" aria-label="Engagement">
-            {stats.map((k) =>
+          <ul className="flex min-w-0 max-w-md flex-1 items-center justify-between" aria-label="Engagement" hidden={stats.length === 0}>
+            {stats.map(({ k, count }) =>
               k === "reposts" && onRepostChoice ? (
                 <li key={k} className="flex items-center" title="Repost or quote">
-                  <RepostMenu count={metrics.reposts} reposted={reposted} busy={repostBusy} onChoose={onRepostChoice} />
+                  <RepostMenu count={count} reposted={reposted} busy={repostBusy} onChoose={onRepostChoice} />
                   <span className="sr-only">{LABELS[k]}</span>
                 </li>
               ) : (
               <li key={k} className="flex min-w-12 items-center gap-1.5 px-2 py-0.5" title={LABELS[k]}>
                 {ICONS[k]}
-                <span className="tabular-nums">{compactCount(metrics[k] ?? 0)}</span>
+                <span className="tabular-nums">{compactCount(count)}</span>
                 <span className="sr-only">{LABELS[k]}</span>
               </li>
               ),

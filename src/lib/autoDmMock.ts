@@ -42,7 +42,7 @@ export function createMockAutoDm(): AutoDmApi {
     async suggest(input: SuggestInput) {
       if (!settings.enabled) throw new Error("Auto DM is off. Turn it on in Settings.");
       const handle = input.recipient_handle.trim().replace(/^@/, "");
-      if (!handle) throw new Error("enter a valid @handle");
+      if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) throw new Error("enter a valid @handle");
       const text = (input.text?.trim() || "Thanks for writing — happy to continue here.").slice(0, 1000);
       const d: AutoDmDraft = {
         id: id(),

@@ -7,7 +7,7 @@ import { btn, btnPrimary, Modal, muted, Notice } from "./ui";
 import { UnknownResultPanel } from "./UnknownResultPanel";
 
 function publish(item: NeedsAnswer): Promise<unknown> {
-  return item.kind === "post" ? creatorApi().publish(item.draft_id, item.text) : p3.publishDraft(item.draft_id, item.text, item.kind);
+  return item.kind === "post" ? creatorApi().publish(item.draft_id, item.text, item.media_paths) : p3.publishDraft(item.draft_id, item.text, item.kind);
 }
 
 function discard(item: NeedsAnswer): Promise<void> {

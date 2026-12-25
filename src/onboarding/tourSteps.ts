@@ -1,90 +1,29 @@
-import type { SectionId } from "../lib/types";
-
-export type SampleKind = "scout" | "reply" | "publish" | "creator" | "dashboard" | "learning" | "models";
+import { homeOf, type Place, type SectionId } from "../lib/place";
 
 export interface TourStep {
-  id: SampleKind;
+  id: SectionId;
   title: string;
   body: string;
-  /** Phase in which this surface becomes real; until then the tour shows sample data only. */
-  phase: number;
-  /** `data-tour` value of the UI element the coach mark points at. */
   target: string;
-  /** Screen shown behind the coach mark while this step is active. */
-  section: SectionId;
+  place: Place;
 }
+
+const step = (id: SectionId, title: string, body: string): TourStep => ({ id, title, body, target: `nav-${id}`, place: homeOf(id) });
 
 export const TOUR_STEPS: TourStep[] = [
-  {
-    id: "scout",
-    title: "Scout finds posts worth answering",
-    body: "Scout reads your own home feed in a dedicated Chrome window and ranks posts for fit, freshness and reply headroom. It only reads; nothing is posted.",
-    phase: 3,
-    target: "nav-scout",
-    section: "scout",
-  },
-  {
-    id: "reply",
-    title: "Replies are drafted inline in Scout",
-    body: "Each recommended post shows its images and videos alongside an editable AI reply in your voice. You can reply, quote, like, repost, bookmark or follow—every action is a click you make.",
-    phase: 4,
-    target: "nav-scout",
-    section: "scout",
-  },
-  {
-    id: "publish",
-    title: "Nothing goes out without you",
-    body: "Pressing Send reply dispatches your exact edited text in the background browser and records what you sent in Activity.",
-    phase: 4,
-    target: "main",
-    section: "scout",
-  },
-  {
-    id: "creator",
-    title: "Creator turns your ideas into original posts",
-    body: "Start from a topic or a viral format, write with help, and keep only what still sounds like you.",
-    phase: 5,
-    target: "nav-creator",
-    section: "creator",
-  },
-  {
-    id: "dashboard",
-    title: "Analytics shows what actually worked",
-    body: "A dashboard of your own numbers: impressions, replies, follows gained, and which formats and times performed.",
-    phase: 6,
-    target: "nav-analytics",
-    section: "analytics",
-  },
-  {
-    id: "learning",
-    title: "Learning keeps the loop honest",
-    body: "Weekly insights compare your drafts with what you posted and what performed, then suggest changes to your rubric. You approve every change.",
-    phase: 7,
-    target: "nav-learning",
-    section: "learning",
-  },
-  {
-    id: "models",
-    title: "You choose the model for each task",
-    body: "Seven tasks, each with its own model. Keys are stored in local app data on this device.",
-    phase: 2,
-    target: "nav-settings",
-    section: "settings",
-  },
+  step("today", "Start here each day", "Today shows how far you are and what to do next. Each line has one button."),
+  step("scout", "Scout finds posts to reply to", "Scout reads X in its own Chrome window and picks posts that fit your topics. Each one has a draft reply. You edit it and you click Reply. The app sends nothing without your click."),
+  step("write", "Write your own posts", "Type a post or a thread. You can also start from a template or from a post that did well. Post it now, or put it in the queue."),
+  step("inbox", "Answer people who wrote to you", "Replies, mentions and messages wait here, each with a draft."),
+  step("discover", "Find ideas", "Viral posts, saved posts and good profiles in your topics. One click starts your own draft."),
+  step("analytics", "See what worked", "Your numbers, and which of your posts and replies did better than usual."),
+  step("voice", "Sound like you", "Describe how you write and add examples. The app suggests changes from your edits. You decide on each one."),
+  step("settings", "Connect X and an AI", "The app needs one sign-in to X and one AI. The setup does both now."),
 ];
 
-export type WizardStepKind = "tour" | "preferences" | "browser" | "providers" | "style" | "rules";
+export type SetupKind = "browser" | "providers" | "style";
+export type WizardStep = { kind: "tour"; tourIndex: number } | { kind: "rules" | "preferences" | "ready" | SetupKind };
 
-export interface WizardStep {
-  kind: WizardStepKind;
-  tourIndex?: number;
-}
-
-/**
- * Order of the first-run wizard: the tour, the rules acknowledgement, then preferences and guided
- * setup (Chrome and X login, one AI connection, style). The acknowledgement comes before setup so
- * the X window can be opened for the login. Pass `rulesAcknowledged` to skip a step already done.
- */
 export function wizardOrder(rulesAcknowledged = false): WizardStep[] {
   return [
     ...TOUR_STEPS.map((_, tourIndex) => ({ kind: "tour" as const, tourIndex })),
@@ -93,22 +32,22 @@ export function wizardOrder(rulesAcknowledged = false): WizardStep[] {
     { kind: "browser" },
     { kind: "providers" },
     { kind: "style" },
+    { kind: "ready" },
   ];
 }
 
-export const SETUP_STEP_COPY: Record<"browser" | "providers" | "style", { title: string; intro: string }> = {
+export const SETUP_STEP_COPY: Record<SetupKind, { title: string; intro: string }> = {
   browser: {
-    title: "Set up the X browser window",
-    intro:
-      "Scout reads X in your own Chrome, in a dedicated window with a separate profile. Check that Chrome is detected here. Open the X window below and log in to X there once; the login is kept. The button stays available in Settings under General.",
+    title: "Sign in to X",
+    intro: "The app uses your Chrome with its own profile. Open the X window and sign in one time.",
   },
   providers: {
     title: "Connect an AI",
-    intro: "Pick one. A sensible model is chosen for every task automatically, and API providers list their live models. Keys are stored in local app data. You can do this later in Settings under AI models.",
+    intro: "Select one. The app picks a good model for each task. The key stays on this computer.",
   },
   style: {
-    title: "Write your style guide",
-    intro: "A few sentences about how you write. Drafts follow this guide. Examples, banned phrases and the test bench live in the Style section.",
+    title: "How do you write?",
+    intro: "Two or three sentences are enough. The app drafts in this voice.",
   },
 };
 
@@ -118,17 +57,14 @@ export interface SetupHint {
 }
 
 export function providerHint(providers: Array<{ status: string }>): SetupHint {
-  const n = providers.filter((p) => p.status === "connected").length;
-  return n > 0
-    ? { done: true, text: `${n} provider${n === 1 ? "" : "s"} connected. Default models are set.` }
-    : { done: false, text: "Nothing connected yet. You can skip and do this later." };
+  const count = providers.filter((p) => p.status === "connected").length;
+  return count > 0 ? { done: true, text: "Connected. A model is set for each task." } : { done: false, text: "Nothing is connected yet." };
 }
 
-export function browserHint(info: { install: unknown | null; running: boolean } | null, rulesAcknowledged: boolean): SetupHint {
-  if (!info) return { done: false, text: "Checking for Chrome..." };
-  if (!info.install) return { done: false, text: "No Chrome, Chromium or Brave found. Install one or set its path below." };
-  if (info.running) return { done: true, text: "X window is open. Log in to X there once; the login is kept." };
-  return rulesAcknowledged
-    ? { done: true, text: "Chrome found. Open the X window and log in to X once, or skip and do it later in Settings." }
-    : { done: true, text: "Chrome found. Logging in unlocks after you acknowledge the rules." };
+export function browserHint(info: { install: unknown; running: boolean; x_logged_in: boolean } | null, rulesAcknowledged: boolean): SetupHint {
+  if (!info) return { done: false, text: "Looking for Chrome…" };
+  if (!info.install) return { done: false, text: "Chrome is not on this computer. Install Google Chrome, or set the path of a different browser below." };
+  if (info.x_logged_in) return { done: true, text: "You are signed in to X." };
+  if (!rulesAcknowledged) return { done: false, text: "Confirm the rules first, then sign in to X." };
+  return { done: false, text: info.running ? "The X window is open. Sign in there." : "Chrome is ready. Open the X window and sign in." };
 }

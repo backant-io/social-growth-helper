@@ -25,7 +25,7 @@ it("writes the drafts when only the scoring of posts has a problem", async () =>
 
   const host = document.createElement("div");
   const root = createRoot(host);
-  await act(async () => root.render(<ScoutPage onGoToSettings={() => undefined} />));
+  await act(async () => root.render(<ScoutPage startOpen={false} go={() => undefined} />));
   await act(async () => vi.waitFor(() => expect(host.querySelector('[data-testid="scout-help"]')).not.toBeNull()));
   const boxes = host.querySelectorAll("textarea").length;
   expect(boxes).toBeGreaterThan(1);
@@ -44,7 +44,7 @@ it("does not ask for a reply model that the user already chose", async () => {
 
   const host = document.createElement("div");
   const root = createRoot(host);
-  await act(async () => root.render(<ScoutPage onGoToSettings={() => undefined} />));
+  await act(async () => root.render(<ScoutPage startOpen={false} go={() => undefined} />));
   await act(async () => vi.waitFor(() => expect(newReplyButtons(host).length).toBeGreaterThan(1)));
 
   expect(generate).not.toHaveBeenCalled();
@@ -68,7 +68,7 @@ it("shows one message with one action when no model can write the drafts", async
 
   const host = document.createElement("div");
   const root = createRoot(host);
-  await act(async () => root.render(<ScoutPage onGoToSettings={() => undefined} />));
+  await act(async () => root.render(<ScoutPage startOpen={false} go={() => undefined} />));
   await act(async () => vi.waitFor(() => expect(host.querySelector('[data-testid="scout-help"]')).not.toBeNull()));
 
   expect(host.querySelectorAll("textarea").length).toBeGreaterThan(1);

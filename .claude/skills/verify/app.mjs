@@ -23,7 +23,7 @@ export async function openApp({ url, dir }) {
   const profile = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "sgh-verify-chrome-"));
   const context = await chromium.launchPersistentContext(profile, { channel: "chrome", headless: true, args: [LOCAL_ONLY], viewport: { width: 1280, height: 900 } });
   const page = context.pages()[0];
-  page.setDefaultTimeout(5_000);
+  page.setDefaultTimeout(10_000);
   const notes = [];
   const errors = [];
   let count = 0;

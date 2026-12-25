@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Use when you must prove that a change of Social Growth Helper (Tauri desktop app for X) works for a user, before you say that a feature is complete, or when you need screenshots of onboarding, settings, style, creator queue or analytics.
+description: Use when you must prove that a change of Social Growth Helper (Tauri desktop app for X) works for a user, before you say that a feature is complete, or when you need screenshots of a page in light or dark.
 ---
 
 # Verify Social Growth Helper
@@ -15,7 +15,7 @@ node .gate/gate.mjs verify stop
 
 Exit codes: 0 success, 1 a check failed, 2 could not run. Evidence is in `.verify/evidence/`. Each `drive` deletes the evidence of the last one.
 
-The features and their ids are in [features/README.md](features/README.md).
+The features and their ids are in [features/README.md](features/README.md). Each page has one drive. `design` checks the contrast, the width and the Tab key of all pages, `keyboard` uses the app without a mouse.
 
 ## What runs
 
@@ -28,7 +28,7 @@ The features and their ids are in [features/README.md](features/README.md).
 - Never start the desktop app to verify. `HOME` moves its data directory, but the app also reads the API keys of the owner from the macOS Keychain (`src-tauri/src/secrets/mod.rs`), and it starts Chrome and opens X.
 - Never open x.com. The test browser can only reach 127.0.0.1.
 - Never use the Chrome profile of the owner or `~/Library/Application Support/social-growth-helper`. The drive fails if its browser has a file open there.
-- Never select `Post` in the dialog `Post this to X?`.
+- Never select `Post` in the dialog `Post this to X?`, or `Send` in the dialog `Send this message?`.
 
 ## Not covered
 

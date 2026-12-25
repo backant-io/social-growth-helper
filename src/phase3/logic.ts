@@ -1,4 +1,6 @@
-import type { ActionName, StepView } from "./types";
+import { SECTIONS } from "../components/sections";
+import { homeOf, type Place, type SectionId } from "../lib/place";
+import type { ActionName, SessionParams, StepView } from "./types";
 
 export const DURATION_PRESETS = [5, 10, 15, 30, 60];
 export const POST_PRESETS = [25, 50, 100, 200];
@@ -155,13 +157,14 @@ export interface Shortcut {
 }
 
 export const SHORTCUTS: Shortcut[] = [
-  { keys: "Cmd/Ctrl+K", label: "Open the command palette" },
-  { keys: "Cmd/Ctrl+Enter", label: "Send the reply for the current post" },
-  { keys: "J / K", label: "Next / previous queue item or draft" },
-  { keys: "D", label: "Dismiss the current queue item" },
-  { keys: "Enter", label: "Expand the selected queue item and draft a reply" },
+  { keys: "Cmd/Ctrl+K", label: "Find a page or an action" },
+  { keys: "Cmd/Ctrl+1 to 8", label: "Open a page of the sidebar" },
+  { keys: "Cmd/Ctrl+Enter", label: "Post, or send the reply that you edit" },
+  { keys: "J / K", label: "Next or previous post in Scout" },
+  { keys: "Enter", label: "Edit the reply of the selected post in Scout" },
+  { keys: "D", label: "Skip the selected post in Scout" },
   { keys: "?", label: "Show this list" },
-  { keys: "Esc", label: "Close a dialog or the palette" },
+  { keys: "Esc", label: "Close a dialog" },
 ];
 
 export interface KeyLike {
@@ -172,7 +175,7 @@ export interface KeyLike {
   target?: EventTarget | { tagName?: string; isContentEditable?: boolean } | null;
 }
 
-export type ShortcutAction = "palette" | "publish" | "next" | "prev" | "dismiss" | "open" | "help";
+export type ShortcutAction = "palette" | "next" | "prev" | "dismiss" | "open" | "help";
 
 function typing(target: KeyLike["target"]): boolean {
   const t = target as { tagName?: string; isContentEditable?: boolean } | null | undefined;
@@ -180,17 +183,30 @@ function typing(target: KeyLike["target"]): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!t?.isContentEditable;
 }
 
+function isControl(target: KeyLike["target"]): boolean {
+  const tag = target && "tagName" in target ? (target.tagName ?? "").toUpperCase() : "";
+  return ["BUTTON", "A", "SUMMARY"].includes(tag);
+}
+
+export function isDialogOpen(): boolean {
+  return document.querySelector("dialog[open]") !== null;
+}
+
+export function sectionShortcut(e: KeyLike): SectionId | null {
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || !/^[1-8]$/.test(e.key)) return null;
+  return SECTIONS[Number(e.key) - 1].id;
+}
+
 /** Maps a key event to an app shortcut. Plain keys never fire while the user is typing. */
 export function matchShortcut(e: KeyLike): ShortcutAction | null {
   const mod = !!(e.metaKey || e.ctrlKey);
   const k = e.key.toLowerCase();
   if (mod && k === "k") return "palette";
-  if (mod && e.key === "Enter") return "publish";
   if (mod || typing(e.target)) return null;
   if (k === "j") return "next";
   if (k === "k") return "prev";
   if (k === "d") return "dismiss";
-  if (e.key === "Enter") return "open";
+  if (e.key === "Enter") return isControl(e.target) ? null : "open";
   if (e.key === "?") return "help";
   return null;
 }
@@ -199,7 +215,21 @@ export interface PaletteCommand {
   id: string;
   label: string;
   hint?: string;
+  place?: Place;
 }
+
+export const APP_COMMANDS: PaletteCommand[] = [
+  ...SECTIONS.map(({ id, label }, index) => ({ id: `go:${id}`, label: `Open ${label}`, hint: `Cmd/Ctrl+${index + 1}`, place: homeOf(id) })),
+  { id: "scout:start", label: "Start a Scout session", place: { section: "scout", setup: true } },
+  { id: "write:queue", label: "Open the queue", place: { section: "write", tab: "queue" } },
+  { id: "write:drafts", label: "Open the drafts", place: { section: "write", tab: "drafts" } },
+  { id: "inbox:messages", label: "Open messages", place: { section: "inbox", tab: "messages" } },
+  { id: "discover:library", label: "Search posts for ideas", place: { section: "discover", tab: "library" } },
+  { id: "analytics:worked", label: "See what worked", place: { section: "analytics", tab: "worked" } },
+  { id: "settings:activity", label: "See the activity of the app", place: { section: "settings", tab: "activity" } },
+  { id: "help", label: "Show the keyboard shortcuts", hint: "?" },
+  { id: "tour", label: "Replay the tour" },
+];
 
 export function filterCommands(commands: PaletteCommand[], query: string): PaletteCommand[] {
   const q = query.trim().toLowerCase();
@@ -253,14 +283,25 @@ export function sameKeywords(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((k, i) => k.toLowerCase() === b[i].toLowerCase());
 }
 
-/** What Start sends: keywords travel only with a keyword session. */
-export function sessionParams(feed: ScoutFeed, target: number, threshold: number, keywords: string[], seconds: number, maxPosts: number) {
+export const DEFAULT_TARGET = 20;
+export const DEFAULT_THRESHOLD = 72;
+const SESSION_SECONDS = 3600;
+
+export function postsBudget(target: number): number {
+  return Math.min(2000, Math.max(200, target * 20));
+}
+
+export function sessionParams(feed: ScoutFeed, target: number, threshold: number, keywords: string[]): SessionParams {
   return {
     feed_source: feed,
-    max_duration_sec: seconds,
-    max_posts: maxPosts,
+    max_duration_sec: SESSION_SECONDS,
+    max_posts: postsBudget(target),
     stop_after_queued: target,
     threshold,
     ...(feed === "keywords" ? { keywords } : {}),
   };
+}
+
+export function firstSession(topics: string[]): SessionParams {
+  return sessionParams(topics.length > 0 ? "keywords" : "for_you", DEFAULT_TARGET, DEFAULT_THRESHOLD, topics.slice(0, MAX_KEYWORDS));
 }

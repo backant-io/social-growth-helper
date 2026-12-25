@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { matchShortcut, type ShortcutAction } from "./logic";
+import { isDialogOpen, matchShortcut, type ShortcutAction } from "./logic";
 
 /** Page-level shortcut handler; mounted pages register while visible. */
 export function useShortcuts(handler: (a: ShortcutAction) => boolean | void) {
@@ -7,14 +7,10 @@ export function useShortcuts(handler: (a: ShortcutAction) => boolean | void) {
   ref.current = handler;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const a = matchShortcut(e);
+      const a = isDialogOpen() ? null : matchShortcut(e);
       if (a && ref.current(a) !== false) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-}
-
-export function useAsyncError() {
-  return (e: unknown) => (e instanceof Error ? e.message : String(e));
 }

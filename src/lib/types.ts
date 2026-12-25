@@ -104,8 +104,6 @@ export interface AppInfo {
   arch: string;
 }
 
-export type SectionId = "scout" | "creator" | "analytics" | "learning" | "style" | "activity" | "settings";
-
 export type QuitGuardPayload = { kind: "needs_confirmation"; jobs: string[] } | { kind: "proceed" };
 
 // ---------------------------------------------------------------------------
@@ -129,48 +127,13 @@ export interface TaskMeta {
 }
 
 export const TASK_METAS: TaskMeta[] = [
-  {
-    id: "browser_navigation",
-    label: "Browser Navigation",
-    description: "Locates X UI elements from screenshots when DOM selectors miss (vision required).",
-    requiresVision: true,
-  },
-  {
-    id: "post_scoring",
-    label: "Post Scoring",
-    description: "Scores Scout feed posts for reply potential and relevance.",
-    requiresVision: false,
-  },
-  {
-    id: "reply_drafting",
-    label: "Reply Drafting",
-    description: "Generates voice-matched reply variants and runs Style Test Bench.",
-    requiresVision: false,
-  },
-  {
-    id: "ogc_generation",
-    label: "Post Writing",
-    description: "Drafts original posts from topic seeds and viral formats.",
-    requiresVision: false,
-  },
-  {
-    id: "format_extraction",
-    label: "Format Extraction",
-    description: "Decomposes winning posts into reusable structural blueprints.",
-    requiresVision: false,
-  },
-  {
-    id: "learning_analysis",
-    label: "Learning Analysis",
-    description: "Synthesizes engagement & edit diffs into style/rubric proposals.",
-    requiresVision: false,
-  },
-  {
-    id: "dashboard_builder",
-    label: "Dashboard Builder",
-    description: "Translates natural-language analytics questions into read-only widget specs.",
-    requiresVision: false,
-  },
+  { id: "browser_navigation", label: "Buttons on X", description: "Finds a button on a screenshot when X changes its page. Needs a model that can see.", requiresVision: true },
+  { id: "post_scoring", label: "Post ratings", description: "Rates each post that Scout reads.", requiresVision: false },
+  { id: "reply_drafting", label: "Replies", description: "Drafts replies in your voice.", requiresVision: false },
+  { id: "ogc_generation", label: "Posts", description: "Drafts your own posts, hooks and threads.", requiresVision: false },
+  { id: "format_extraction", label: "Templates", description: "Turns posts that did well into templates.", requiresVision: false },
+  { id: "learning_analysis", label: "Voice suggestions", description: "Learns from your edits and results.", requiresVision: false },
+  { id: "dashboard_builder", label: "Charts", description: "Builds a chart from your question.", requiresVision: false },
 ];
 
 export type ProviderType = "claude_cli" | "xai_oauth" | "xai_api" | "anthropic_api" | "grok_web";
@@ -569,6 +532,7 @@ export interface PostQueueItem {
   /** 0-based index inside the thread. */
   thread_index: number | null;
   draft: OgcDraft;
+  earlier_parts: OgcDraft[];
 }
 
 /** A Creator draft pinned to resume later. Never auto-posts. */

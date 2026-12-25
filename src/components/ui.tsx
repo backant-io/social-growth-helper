@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 export const panel = "border-t border-zinc-200 pt-5 pb-1 dark:border-zinc-800";
 export const btn =
@@ -10,8 +10,10 @@ export const btnGhost =
 export const btnDanger =
   "inline-flex shrink-0 items-center whitespace-nowrap justify-center gap-1.5 rounded-lg border border-red-600 bg-red-600 px-3.5 py-1.5 text-sm font-medium text-white transition-colors hover:bg-red-500 disabled:pointer-events-none disabled:opacity-40";
 export const input =
-  "min-w-0 rounded-lg border border-zinc-300 bg-transparent px-3 py-1.5 text-sm transition-colors placeholder:text-zinc-400 hover:border-zinc-400 focus:border-zinc-900 focus:outline-none dark:border-zinc-700 dark:hover:border-zinc-500 dark:focus:border-zinc-100";
+  "min-w-0 rounded-lg border border-zinc-300 bg-transparent px-3 py-1.5 text-sm transition-colors placeholder:text-zinc-500 hover:border-zinc-400 focus:border-zinc-900 focus:outline-none dark:border-zinc-700 dark:hover:border-zinc-500 dark:focus:border-zinc-100";
 export const field = `${input} w-full`;
+export const link = "underline underline-offset-2 hover:no-underline disabled:opacity-40";
+export const list = "divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800";
 export const muted = "text-zinc-600 dark:text-zinc-400";
 export const danger = "text-red-600 dark:text-red-400";
 export const sectionTitle = "font-display text-base font-semibold tracking-tight";
@@ -45,24 +47,36 @@ export function Segmented<T extends string | number>({ label, options, value, on
   );
 }
 
+function stopHeldEnter(e: KeyboardEvent) {
+  if (e.key !== "Enter" || !e.repeat || e.target instanceof HTMLTextAreaElement) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function openDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog) return;
+  if (dialog.showModal) dialog.showModal();
+  else dialog.open = true;
+  dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  return () => dialog.close?.();
+}
+
 export function Modal({ title, children, onClose, wide, actions }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean; actions?: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    ref.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-6 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label={title}>
-      <div ref={ref} tabIndex={-1} className={`max-h-[90vh] w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-[var(--bg)] p-7 shadow-xl outline-none dark:border-zinc-800 ${wide ? "max-w-2xl" : "max-w-md"}`}>
-        <h2 className="mb-3 text-lg font-semibold">{title}</h2>
-        {children}
-        {actions && <div className="mt-4 flex justify-end gap-2">{actions}</div>}
-      </div>
-    </div>
+    <dialog
+      ref={openDialog}
+      aria-label={title}
+      onKeyDownCapture={stopHeldEnter}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      className={`m-auto max-h-[90vh] w-[calc(100%-3rem)] overflow-y-auto rounded-2xl border border-zinc-200 bg-[var(--bg)] p-7 text-[var(--fg)] shadow-xl backdrop:bg-zinc-950/50 dark:border-zinc-800 ${wide ? "max-w-2xl" : "max-w-md"}`}
+    >
+      <h2 className="mb-3 text-lg font-semibold">{title}</h2>
+      {children}
+      {actions && <div className="mt-5 flex justify-end gap-2">{actions}</div>}
+    </dialog>
   );
 }
 
@@ -93,21 +107,29 @@ export interface TabItem<T extends string> {
   label: string;
 }
 
-/** Underline tabs used by every page that has sub-sections (Creator, Learning, Style, Settings). */
-export function Tabs<T extends string>({ label, tabs, active, onChange, idPrefix }: { label: string; tabs: Array<TabItem<T>>; active: T; onChange: (id: T) => void; idPrefix?: string }) {
+const TAB_STEPS: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1 };
+
+export function Tabs<T extends string>({ label, tabs, active, onChange }: { label: string; tabs: Array<TabItem<T>>; active: T; onChange: (id: T) => void }) {
+  const move = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = TAB_STEPS[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = (tabs.findIndex((t) => t.id === active) + step + tabs.length) % tabs.length;
+    e.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")[next]?.focus();
+    onChange(tabs[next].id);
+  };
   return (
-    <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 border-b border-zinc-200 dark:border-zinc-800">
+    <div role="tablist" aria-label={label} onKeyDown={move} className="flex flex-wrap gap-1 border-b border-zinc-200 dark:border-zinc-800">
       {tabs.map((t) => (
         <button
           key={t.id}
           type="button"
           role="tab"
-          id={idPrefix ? `${idPrefix}-tab-${t.id}` : undefined}
           aria-selected={active === t.id}
-          aria-controls={idPrefix ? `${idPrefix}-panel-${t.id}` : undefined}
+          tabIndex={active === t.id ? 0 : -1}
           onClick={() => onChange(t.id)}
           className={`-mb-px border-b-2 px-3 py-2 text-sm transition-colors ${
-            active === t.id ? "border-zinc-950 font-medium dark:border-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-100"
+            active === t.id ? "border-zinc-950 font-medium dark:border-zinc-100" : "border-transparent text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100"
           }`}
         >
           {t.label}

@@ -345,7 +345,7 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
                         formatCompact(cell.value)
                       )
                     ) : (
-                      <span className="text-zinc-300 dark:text-zinc-700">—</span>
+                      <span className="text-zinc-500">—</span>
                     )}
                   </td>
                 );

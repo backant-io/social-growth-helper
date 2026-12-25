@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, normalizeBundle, replyInFlight, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
+import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, sectionShortcut, normalizeBundle, replyInFlight, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
+import { SECTIONS } from "../components/sections";
 
 describe("bundles", () => {
   it("orders actions and keeps one text action", () => {
@@ -50,9 +51,17 @@ describe("relativeTime", () => {
 });
 
 describe("shortcuts", () => {
-  it("recognises the palette and publish combos anywhere", () => {
-    expect(matchShortcut({ key: "k", metaKey: true })).toBe("palette");
-    expect(matchShortcut({ key: "Enter", ctrlKey: true, target: { tagName: "TEXTAREA" } })).toBe("publish");
+  it("opens the palette and each page of the sidebar from any field", () => {
+    const field = { tagName: "TEXTAREA" };
+    expect(matchShortcut({ key: "k", metaKey: true, target: field })).toBe("palette");
+    expect(SECTIONS.map((_, index) => sectionShortcut({ key: String(index + 1), ctrlKey: true, target: field }))).toEqual(SECTIONS.map(({ id }) => id));
+    expect(sectionShortcut({ key: "9", metaKey: true })).toBeNull();
+    expect(sectionShortcut({ key: "1" })).toBeNull();
+  });
+
+  it("leaves Enter to the button or link that has the focus", () => {
+    expect(matchShortcut({ key: "Enter", target: { tagName: "BUTTON" } })).toBeNull();
+    expect(matchShortcut({ key: "Enter", target: { tagName: "BODY" } })).toBe("open");
   });
 
   it("ignores plain keys while typing", () => {
