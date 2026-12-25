@@ -423,33 +423,31 @@ return null;
     )
 }
 
-/// Text currently in the composer, for the read-back check before posting.
-pub fn composer_text_js() -> String {
+fn compose_window() -> String {
     format!(
-        "(() => {{ {prelude} const c = $all({c}, document.querySelector('[role=\"dialog\"]')) || $all({c}); return c ? c.innerText : null; }})()",
-        prelude = prelude(),
+        r#"const composeWindow = [...document.querySelectorAll('[role="dialog"]')].find(d => $all({c}, d)) || null;"#,
         c = list(&sel::COMPOSER)
     )
 }
 
-/// Whether an enabled submit button is present.
-pub fn submit_ready_js() -> String {
+pub fn composer_text_js() -> String {
     format!(
-        "(() => {{ {prelude} for (const s of {s}) {{ for (const b of document.querySelectorAll(s)) {{ if (visible(b) && b.getAttribute('aria-disabled') !== 'true' && !b.disabled) return true; }} }} return false; }})()",
+        "(() => {{ {prelude} {window} const c = composeWindow && $all({c}, composeWindow); return c ? c.innerText : null; }})()",
         prelude = prelude(),
-        s = list(&sel::SUBMIT)
+        window = compose_window(),
+        c = list(&sel::COMPOSER)
     )
 }
 
-/// Rect of the first enabled submit button.
 pub fn submit_rect_js() -> String {
     format!(
-        r#"(() => {{ {prelude}
-for (const s of {s}) {{ for (const b of document.querySelectorAll(s)) {{
+        r#"(() => {{ {prelude} {window}
+for (const s of {s}) {{ for (const b of composeWindow ? composeWindow.querySelectorAll(s) : []) {{
   if (visible(b) && b.getAttribute('aria-disabled') !== 'true' && !b.disabled) {{ const r = b.getBoundingClientRect(); return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }}; }}
 }} }}
 return null; }})()"#,
         prelude = prelude(),
+        window = compose_window(),
         s = list(&sel::SUBMIT)
     )
 }
@@ -494,7 +492,7 @@ mod tests {
 
     #[test]
     fn read_scripts_never_mutate_or_click() {
-        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), composer_text_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
+        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), composer_text_js(), submit_rect_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
             for banned in [".click(", ".submit(", "dispatchEvent", "fetch(", "XMLHttpRequest", "innerHTML =", "textContent =", ".value ="] {
                 assert!(!js.contains(banned), "script contains {banned}");
             }

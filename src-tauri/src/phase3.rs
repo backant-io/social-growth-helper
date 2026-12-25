@@ -31,9 +31,30 @@ pub struct Phase3 {
     completion: RwLock<Arc<dyn CompletionProvider>>,
     pub scout: Mutex<Option<RunningScout>>,
     pub publish: PublishQueue,
-    pub publish_start: tokio::sync::Mutex<()>,
+    publish_start: tokio::sync::Mutex<()>,
+    clicks_waiting: tokio::sync::watch::Sender<usize>,
     notify_targets: Mutex<NotifyTargets>,
     next_notify_id: AtomicI32,
+}
+
+pub struct SearchTurn<'a> {
+    _turn: tokio::sync::MutexGuard<'a, ()>,
+    clicks_waiting: tokio::sync::watch::Receiver<usize>,
+}
+
+impl SearchTurn<'_> {
+    pub fn is_wanted_by_a_click(&self) -> bool {
+        *self.clicks_waiting.borrow() > 0
+    }
+
+    pub async fn until_a_click_waits<T>(&self, look: impl std::future::Future<Output = T>) -> Option<T> {
+        let mut clicks_waiting = self.clicks_waiting.clone();
+        tokio::select! {
+            biased;
+            _ = clicks_waiting.wait_for(|n| *n > 0) => None,
+            found = look => Some(found),
+        }
+    }
 }
 
 /// Which app section each shown OS notification points at, so a click can open the relevant one.
@@ -62,15 +83,23 @@ impl Phase3 {
             scout: Mutex::new(None),
             publish: PublishQueue::new(),
             publish_start: tokio::sync::Mutex::new(()),
+            clicks_waiting: tokio::sync::watch::Sender::new(0),
             notify_targets: Mutex::new(NotifyTargets::default()),
             next_notify_id: AtomicI32::new(1),
         }
     }
 
     pub async fn wait_for_publish_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.clicks_waiting.send_modify(|n| *n += 1);
         let turn = self.publish_start.lock().await;
+        self.clicks_waiting.send_modify(|n| *n -= 1);
         self.publish.wait_idle().await;
         turn
+    }
+
+    pub fn try_search_turn(&self) -> Option<SearchTurn<'_>> {
+        let turn = self.publish_start.try_lock().ok()?;
+        (self.publish.pending() == 0).then(|| SearchTurn { _turn: turn, clicks_waiting: self.clicks_waiting.subscribe() })
     }
 
     /// Reserves an id for a notification about to be shown and remembers where a click on it should go.

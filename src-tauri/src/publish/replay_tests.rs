@@ -206,6 +206,7 @@ pub(super) struct Compose {
     pub shown_as: Arc<Mutex<Option<String>>>,
     pub feed: Arc<Mutex<Option<Vec<Value>>>>,
     pub scrolls: Arc<AtomicUsize>,
+    pub toast: Arc<Mutex<Option<String>>>,
 }
 
 impl Compose {
@@ -230,7 +231,8 @@ impl Compose {
             cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.shown_as.lock().unwrap().clone().unwrap_or_else(|| self.text.lock().unwrap().clone()), now)));
             cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
-        json!({ "path": path, "me": "me", "cards": cards })
+        let sent = self.posts.load(SeqCst) > 0;
+        json!({ "path": path, "me": "me", "cards": cards, "toast_text": self.toast.lock().unwrap().clone().filter(|_| sent) })
     }
 }
 
@@ -326,7 +328,7 @@ pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, pag
 }
 
 pub(super) fn compose(fault: Fault) -> Compose {
-    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default(), me: Arc::new(Mutex::new("me".into())), shown_as: Arc::default(), feed: Arc::default(), scrolls: Arc::default() }
+    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default(), me: Arc::new(Mutex::new("me".into())), shown_as: Arc::default(), feed: Arc::default(), scrolls: Arc::default(), toast: Arc::default() }
 }
 
 #[tokio::test]
@@ -405,10 +407,10 @@ async fn a_reply_is_not_stuck_when_chrome_does_not_start() {
         repo::save_edit(&conn, &d, "my words").unwrap();
         d
     };
-    let first = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply).await.map_err(|e| e.to_string());
+    let first = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply, None).await.map_err(|e| e.to_string());
     assert!(first.is_err());
     let jobs = app.state::<crate::phase3::Phase3>().publish.pending();
-    let again = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply).await.map_err(|e| e.to_string());
+    let again = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply, None).await.map_err(|e| e.to_string());
     let status = repo::get_view(&st.db.lock().unwrap(), &d).unwrap().status;
     assert_ne!(status, "queued_for_publish", "jobs={jobs} first={first:?} again={again:?}");
 }
@@ -420,7 +422,7 @@ async fn an_own_post_is_not_stuck_when_chrome_does_not_start() {
     let app = app_without_chrome(dir.path());
     let st = app.state::<crate::state::AppState>();
     let id = own_post(&st.db.lock().unwrap(), &st.profile_id, "my own post");
-    let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into()).await.map(|_| ()).map_err(|e| e.to_string());
+    let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), None).await.map(|_| ()).map_err(|e| e.to_string());
     assert!(first.is_err());
     let conn = st.db.lock().unwrap();
     super::outcome::recover_interrupted(&conn).unwrap();

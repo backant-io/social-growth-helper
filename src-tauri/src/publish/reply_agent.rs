@@ -8,6 +8,7 @@ const MAX_TURNS: usize = 10;
 const CONFIRM_TURNS: usize = 3;
 const MAX_SCROLL: f64 = 1200.0;
 const CAPTURE_TRIES: usize = 3;
+const FOCUSED_TEXT_JS: &str = "(() => { const c = document.activeElement; return c && c.isContentEditable ? c.innerText : null; })()";
 pub const MODEL_NEEDED: &str = "a browser model is needed to post the reply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +105,18 @@ pub async fn prepare_reply(
     open_composer(provider, d, kill, handle, post_id, text).await?;
     d.insert_text(text).await?;
     confirm_text(provider, d, kill, handle, post_id, text).await?;
-    find_submit(provider, d, kill, handle, post_id, text).await
+    let button = find_submit(provider, d, kill, handle, post_id, text).await?;
+    refuse_more_than_the_approved_text(d, text).await?;
+    Ok(button)
+}
+
+async fn refuse_more_than_the_approved_text(d: &dyn BrowserDriver, text: &str) -> Result<(), NotPosted> {
+    let length = |s: &str| s.split_whitespace().map(|word| word.chars().count()).sum::<usize>();
+    let shown = d.eval_json(FOCUSED_TEXT_JS).await?;
+    if shown.as_str().is_some_and(|shown| length(shown) > length(text)) {
+        return Err(NotPosted::because("the composer has more than the approved text; nothing was posted"));
+    }
+    Ok(())
 }
 
 pub async fn confirm_posted(
@@ -315,6 +327,16 @@ mod tests {
             Err(e) => panic!("{}", e.reason()),
         }
         assert!(driver.calls().iter().any(|c| c == "insert hello"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_the_agent_typed_two_times_is_not_sent() {
+        for (shown, sent) in [("hello\n", true), ("hellohello", false), ("an old draft hello", false)] {
+            let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(move |js| if js.contains("innerWidth") { json!([100, 100]) } else if js.contains("activeElement") { json!(shown) } else { json!(null) });
+            let provider = ScriptedProvider::new(vec![r#"{"action":"composer_ready"}"#, r#"{"action":"text_ok"}"#, r#"{"action":"submit","x":17,"y":5}"#]);
+            let button = prepare_reply(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await;
+            assert_eq!(button.is_ok(), sent, "{shown}");
+        }
     }
 
     #[tokio::test]

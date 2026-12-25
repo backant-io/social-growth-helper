@@ -353,6 +353,16 @@ async fn quote_goes_through_the_repost_menu() {
     assert!(!r.fake.0.lock().unwrap().repost, "quote is not a plain repost");
 }
 
+#[tokio::test]
+async fn a_quote_never_goes_out_as_a_reply_when_the_quote_window_stays_closed() {
+    let r = rig(&["quote"], |s| s.quote_window_stays_closed = true);
+    let result = r.publish().await;
+    assert!(!result.ok);
+    assert!(result.message.unwrap().contains("the quote window did not open"));
+    assert_eq!((r.fake.inserts(), r.fake.clicks().iter().filter(|c| *c == "submit").count()), (0, 0));
+    assert_eq!(r.status(), "failed");
+}
+
 #[test]
 fn only_the_command_layer_can_approve_and_scout_or_drafts_cannot_publish() {
     use std::path::Path;
@@ -375,6 +385,7 @@ fn only_the_command_layer_can_approve_and_scout_or_drafts_cannot_publish() {
         let prod: String = text.split("#[cfg(test)]").next().unwrap_or("").lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
         let approves = prod.contains("approve_bundle(")
             || prod.contains("approve_confirmed(")
+            || prod.contains("approve_confirmed_post(")
             || prod.contains("approve_action(")
             || prod.contains("approve_top_level(")
             || prod.contains("approve_dm(");

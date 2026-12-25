@@ -6,6 +6,7 @@ use super::needs_answer::{self, NeedsAnswer};
 use super::outcome;
 use super::pacing::{self, PacingConfig, PacingUsage};
 use super::queue::JobRunner;
+use super::reconfirm;
 use super::repo::{self as prepo, ActionState};
 use crate::control::EventSink;
 use crate::drafts::bundle::{ActionKind, TextMode};
@@ -14,9 +15,12 @@ use crate::error::{AppError, AppResult};
 use crate::phase3::{Phase3, TauriSink};
 use crate::state::AppState;
 use serde::Serialize;
+use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 
 pub const WORKER_STOPPED: &str = "the publish worker stopped";
+const LOOKS_AFTER_START: [u64; 3] = [0, 8, 20];
+const LOOKS_AFTER_PUBLISH: [u64; 3] = [45, 240, 1500];
 
 pub struct AppRunner {
     pub handle: AppHandle,
@@ -60,7 +64,7 @@ impl JobRunner for AppRunner {
         };
         let surface = match super::ready::choose_surface(&self.handle, &state).await {
             Ok(s) => s,
-            Err(e) => return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}")),
+            Err(e) => return executor::not_started(&env, a, &e),
         };
         let env = PublishEnv {
             browser: super::ready::browser_for(&state, surface),
@@ -75,68 +79,58 @@ impl JobRunner for AppRunner {
 
     fn finished(&self, a: &Approval) {
         if let Some(draft_id) = a.draft_id().or(a.top_level().map(|(id, _, _)| id)) {
-            TauriSink(self.handle.clone()).emit("publish:update", serde_json::json!({ "draft_id": draft_id }));
+            tell_open_pages(&self.handle, draft_id);
+            look_again(&self.handle, &LOOKS_AFTER_PUBLISH);
         }
     }
 }
 
 pub async fn reconfirm_now(app: &AppHandle) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    if BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let recent = LAST.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(20));
-    if recent {
-        BUSY.store(false, Ordering::SeqCst);
+    use std::time::Instant;
+    static LAST: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+    let Ok(mut last) = LAST.try_lock() else { return };
+    if last.is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
         return;
     }
     let state = app.state::<AppState>();
     let p3 = app.state::<Phase3>();
-    if p3.publish.pending() > 0 {
-        BUSY.store(false, Ordering::SeqCst);
-        return;
-    }
-    let Ok(_turn) = p3.publish_start.try_lock() else {
-        BUSY.store(false, Ordering::SeqCst);
-        return;
-    };
-    let open = match crate::drafts::attempts::unknown_open(&state.db.lock().unwrap(), &state.profile_id) {
-        Ok(open) => open,
-        Err(e) => {
-            log::error!("unconfirmed drafts could not be listed ({e})");
-            BUSY.store(false, Ordering::SeqCst);
-            return;
-        }
-    };
-    if open.is_empty() {
-        BUSY.store(false, Ordering::SeqCst);
-        return;
+    let Some(turn) = p3.try_search_turn() else { return };
+    let needed = reconfirm::is_needed(&state.db.lock().unwrap(), &state.profile_id);
+    match needed {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return log::error!("posts without a result or a link could not be listed ({e})"),
     }
     let surface = match super::ready::choose_surface(app, &state).await {
         Ok(surface) => surface,
-        Err(e) => {
-            log::warn!("could not open X to recheck unconfirmed drafts ({e})");
-            BUSY.store(false, Ordering::SeqCst);
-            return;
-        }
+        Err(e) => return log::warn!("could not open X to look for posts ({e})"),
     };
     let relauncher = PublishRelauncher { handle: app.clone() };
     let relaunch = (surface == super::ready::PublishSurface::Publish).then_some(&relauncher as &dyn crate::scout::session::BrowserRelauncher);
-    *LAST.lock().unwrap() = Some(Instant::now());
-    match super::reconfirm::open_drafts(&state.db, super::ready::browser_for(&state, surface), &p3.kill, &state.profile_id, Timing::LIVE, relaunch).await {
-        Ok(ids) => {
-            let sink = TauriSink(app.clone());
-            for draft_id in ids {
+    *last = Some(Instant::now());
+    let browser = super::ready::browser_for(&state, surface);
+    let confirmed = reconfirm::open_drafts(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, relaunch, &turn).await;
+    let linked = reconfirm::missing_links(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, &turn).await;
+    let sink = TauriSink(app.clone());
+    for (what, result) in [("unconfirmed drafts", confirmed), ("posts without a link", linked)] {
+        match result {
+            Ok(ids) => ids.iter().for_each(|draft_id| {
                 sink.emit("publish:update", serde_json::json!({ "draft_id": draft_id, "status": "published" }));
-            }
+                sink.emit("analytics:updated", serde_json::json!({ "source": "publish" }));
+            }),
+            Err(e) => log::warn!("{what} were not checked ({e})"),
         }
-        Err(e) => log::warn!("unconfirmed drafts were not rechecked ({e})"),
     }
-    BUSY.store(false, Ordering::SeqCst);
+}
+
+fn look_again(app: &AppHandle, waits: &'static [u64]) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for secs in waits {
+            tokio::time::sleep(Duration::from_secs(*secs)).await;
+            reconfirm_now(&handle).await;
+        }
+    });
 }
 
 /// Starts the serial worker. Called once from setup.
@@ -149,26 +143,18 @@ pub fn spawn_worker(app: &AppHandle) {
             p3.publish.run_worker(rx, &runner).await;
         }
     });
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        for delay in [0_u64, 8, 20] {
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-            }
-            reconfirm_now(&handle).await;
-        }
-    });
+    look_again(app, &LOOKS_AFTER_START);
 }
 
 /// The user pressed Publish and confirmed the exact text. Queues the whole approved bundle
 /// on the separate invisible publish browser (sharing cookies/profile state with the Scout browser).
 #[tauri::command]
-pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode) -> AppResult<()> {
+pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode, repeat_ok: Option<bool>) -> AppResult<()> {
     let _turn = p3.wait_for_publish_turn().await;
     let alive = p3.publish.keep_alive(&draft_id);
     let approval = {
         let db = state.db.lock().unwrap();
-        gate::approve_confirmed(&db, &state.profile_id, &draft_id, &gate::Confirmed { text: confirmed_text, mode: confirmed_mode }, p3.kill.is_engaged())?
+        gate::approve_confirmed(&db, &state.profile_id, &draft_id, &gate::Confirmed { text: confirmed_text, mode: confirmed_mode, repeat_ok: repeat_ok.unwrap_or(false) }, p3.kill.is_engaged())?
     };
     if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
         outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;
@@ -189,19 +175,28 @@ pub fn needs_answer(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppRes
 }
 
 #[tauri::command]
-pub fn publish_is_on_x(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, link: Option<String>) -> AppResult<()> {
+pub fn publish_is_on_x(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, link: Option<String>) -> AppResult<()> {
     let link = link.filter(|l| !l.trim().is_empty()).map(|l| crate::commands::x_post_permalink(&l)).transpose()?;
     let db = state.db.lock().unwrap();
     require_finished(&p3, &draft_id)?;
     outcome::owner_says_on_x(&db, &state.profile_id, &draft_id, link.as_deref())?;
-    crate::creator::commands::after_own_post(&db, &state.profile_id, &draft_id)
+    crate::creator::commands::after_own_post(&db, &state.profile_id, &draft_id)?;
+    tell_open_pages(&app, &draft_id);
+    look_again(&app, &LOOKS_AFTER_PUBLISH);
+    Ok(())
+}
+
+pub fn tell_open_pages(app: &AppHandle, draft_id: &str) {
+    TauriSink(app.clone()).emit("publish:update", serde_json::json!({ "draft_id": draft_id }));
 }
 
 #[tauri::command]
-pub fn publish_is_not_on_x(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String) -> AppResult<()> {
+pub fn publish_is_not_on_x(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String) -> AppResult<()> {
     let db = state.db.lock().unwrap();
     require_finished(&p3, &draft_id)?;
-    outcome::owner_says_not_on_x(&db, &draft_id)
+    outcome::owner_says_not_on_x(&db, &draft_id)?;
+    tell_open_pages(&app, &draft_id);
+    Ok(())
 }
 
 fn require_finished(p3: &Phase3, draft_id: &str) -> AppResult<()> {

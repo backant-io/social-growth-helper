@@ -74,7 +74,7 @@ async fn publish_from_queue(pause: bool) -> (String, usize, usize, usize) {
     let rx = p3.publish.take_receiver().unwrap();
     let d = tokio::select! {
         _ = p3.publish.run_worker(rx, &runner) => unreachable!(),
-        d = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into()) => d.unwrap(),
+        d = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), None) => d.unwrap(),
     };
     let c = st.db.lock().unwrap();
     assert_eq!(ogc::get(&c, &pid, &id).unwrap().unwrap().status, d.status);
@@ -134,7 +134,7 @@ fn owner_says_not_on_x_for(conn: &rusqlite::Connection, pid: &str, draft_id: &st
 fn a_draft_goes_out_only_in_the_mode_that_the_owner_saw() {
     let r = Rig::new("quote", Fault::None);
     let c = r.db.lock().unwrap();
-    let seen = |mode| Confirmed { text: "my words".into(), mode };
+    let seen = |mode| Confirmed { text: "my words".into(), mode, repeat_ok: false };
     let why = approve_confirmed(&c, &r.pid, &r.draft, &seen(TextMode::Reply), false).unwrap_err().to_string();
     assert!(why.contains("now a quote"), "{why}");
     let a = approve_confirmed(&c, &r.pid, &r.draft, &seen(TextMode::Quote), false).unwrap();

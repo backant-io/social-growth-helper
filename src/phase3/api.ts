@@ -1,4 +1,5 @@
 import { inTauri, listen } from "../lib/api";
+import { askBeforeRepeat } from "../lib/askRepeat";
 import { refreshNeedsAnswer } from "../lib/needsAnswer";
 import type {
   ActionName,
@@ -264,7 +265,7 @@ export const p3 = {
   },
 
   async publishDraft(draftId: string, confirmedText: string, confirmedMode: ComposeMode): Promise<void> {
-    if (inTauri()) return call<void>("publish_draft", { draftId, confirmedText, confirmedMode }).finally(refreshNeedsAnswer);
+    if (inTauri()) return askBeforeRepeat((repeatOk) => call<void>("publish_draft", { draftId, confirmedText, confirmedMode, repeatOk })).finally(refreshNeedsAnswer);
     const d = mem.drafts.get(draftId)!;
     const url = "https://x.com/i/status/9001";
     put({

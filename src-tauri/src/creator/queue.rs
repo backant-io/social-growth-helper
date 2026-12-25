@@ -6,9 +6,9 @@
 //!
 //! Thread Delay (roadmap P2): when several drafts are queued as one thread, later slots are spaced
 //! by the user-set gap, and publishing a later part waits that gap after the previous part posted.
-//! The delay never auto-sends — each part still needs Post + confirm.
 
 use super::drafts::{self, OgcDraft};
+use crate::drafts::attempts::{self, Standing};
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
 use crate::util::{format_unix, new_id, now_epoch_secs, now_rfc3339};
@@ -144,7 +144,9 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
     let mut out = Vec::with_capacity(draft_ids.len());
     for (i, draft_id) in draft_ids.iter().enumerate() {
         let draft = drafts::get(conn, profile_id, draft_id)?.ok_or_else(|| AppError::Validation("draft not found".into()))?;
-        if !queueable(&draft.status) {
+        if draft.status == "published" {
+            require_answer_to(conn, &draft, out.last().map(|item: &QueueItem| &item.draft))?;
+        } else if !queueable(&draft.status) {
             return Err(AppError::Validation(format!("a {} draft cannot be queued", draft.status)));
         }
         if draft.edited_text.trim().is_empty() {
@@ -163,6 +165,26 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
         out.push(load_item(conn, profile_id, &id)?);
     }
     Ok(out)
+}
+
+pub fn require_answer_to(conn: &Connection, posted: &OgcDraft, before: Option<&OgcDraft>) -> AppResult<()> {
+    let Some(before) = before else { return Ok(()) };
+    let before_id = before.published_url.as_deref().and_then(drafts::extract_status_id_from_url);
+    match attempts::standing(conn, &posted.id)? {
+        Standing::OnX(on_x) if before_id.is_some_and(|id| id == on_x.submission.target_post_id) => Ok(()),
+        _ => Err(AppError::Validation("It is already on X as a separate post. Take it out of the thread.".into())),
+    }
+}
+
+pub fn keep_as_thread(conn: &Connection, profile_id: &str, draft_ids: &[String]) -> AppResult<()> {
+    let mut stored = conn.prepare(
+        "SELECT draft_id FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = (SELECT thread_id FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2) ORDER BY thread_index",
+    )?;
+    let same = stored.query_map(params![profile_id, draft_ids.first()], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    if same != draft_ids {
+        enqueue_thread(conn, profile_id, draft_ids, 0)?;
+    }
+    Ok(())
 }
 
 fn find_by_draft(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<Option<QueueItem>> {
@@ -195,18 +217,13 @@ fn thread_has_open_parts(conn: &Connection, profile_id: &str, thread_id: &str) -
     Ok(false)
 }
 
-/// When `draft_id` is a later part of a thread, ensure the previous part has posted and the gap has passed.
-/// Lone queue items and the first thread part are always ready. Never auto-sends.
-pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, delay_sec: u32, now_unix: i64) -> AppResult<()> {
+pub fn previous_part(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<Option<OgcDraft>> {
     let Some(item) = find_by_draft(conn, profile_id, draft_id)? else {
-        return Ok(());
+        return Ok(None);
     };
     let (Some(thread_id), Some(index)) = (item.thread_id.as_deref(), item.thread_index) else {
-        return Ok(());
+        return Ok(None);
     };
-    if index <= 0 {
-        return Ok(());
-    }
     let prev_id: Option<String> = conn
         .query_row(
             "SELECT q.draft_id FROM ogc_post_queue q JOIN ogc_drafts d ON d.id = q.draft_id
@@ -216,10 +233,13 @@ pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, de
             |r| r.get(0),
         )
         .optional()?;
-    let Some(prev_id) = prev_id else {
+    prev_id.map_or(Ok(None), |id| drafts::get(conn, profile_id, &id))
+}
+
+pub fn ensure_thread_gap(conn: &Connection, profile_id: &str, draft_id: &str, delay_sec: u32, now_unix: i64) -> AppResult<()> {
+    let Some(prev) = previous_part(conn, profile_id, draft_id)? else {
         return Ok(());
     };
-    let prev = drafts::get(conn, profile_id, &prev_id)?.ok_or_else(|| AppError::Validation("post the earlier thread part first".into()))?;
     if prev.published_at.is_none() {
         return Err(AppError::Validation("post the earlier thread part first".into()));
     }

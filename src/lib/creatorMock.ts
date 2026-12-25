@@ -302,7 +302,7 @@ export function createMockCreator(): CreatorApi {
     drafts: async () => drafts.filter((d) => d.status !== "discarded"),
     edit: async (did, text) => {
       const d = find(did);
-      return replaceDraft({ ...d, edited_text: text, status: "draft", edit_distance: Math.abs(text.length - d.initial_text.length) });
+      return replaceDraft({ ...d, edited_text: text, status: d.status === "failed" ? "failed" : "draft", edit_distance: Math.abs(text.length - d.initial_text.length) });
     },
     setMedia: async (did, paths) => replaceDraft({ ...find(did), media_paths: paths }),
     discard: async (did) => {
@@ -316,6 +316,13 @@ export function createMockCreator(): CreatorApi {
       queue = queue.filter((q) => q.draft_id !== did);
       saves = saves.filter((s) => s.draft_id !== did);
       return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+    },
+    publishThread: async (ids, expected) => {
+      ids.forEach((did, i) => {
+        if (find(did).edited_text !== expected[i]) throw new Error(`Part ${i + 1}: the draft changed since you last looked at it; review it and publish again`);
+      });
+      replaceDraft({ ...find(ids[0]), status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
+      return ids.map(find);
     },
     queueList: async () =>
       queue

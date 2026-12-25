@@ -27,6 +27,9 @@ mod fake;
 mod flow_tests;
 
 #[cfg(test)]
+mod link_tests;
+
+#[cfg(test)]
 mod replay_tests;
 
 #[cfg(test)]
@@ -40,3 +43,6 @@ mod review_tests;
 
 #[cfg(test)]
 mod third_review_tests;
+
+#[cfg(test)]
+mod thread_tests;

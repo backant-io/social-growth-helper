@@ -1,8 +1,10 @@
 use super::super::cdp::CleanCdpSession;
 use super::super::{AnalyticsPageCapture, AnalyticsPageRequest, BrowserError, CapturedNetworkResponse};
+use super::nav_tab::is_net_navigation_error;
 use super::ChromeCdpDriver;
 use base64::Engine;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,13 +50,17 @@ impl ChromeCdpDriver {
         sid: &str,
         tab_target_id: &str,
         url: &str,
-    ) -> Result<Value, BrowserError> {
-        match session.send("Page.navigate", json!({ "url": url }), Some(sid)).await {
+    ) -> Result<(), BrowserError> {
+        let answer = match session.send("Page.navigate", json!({ "url": url }), Some(sid)).await {
             Err(BrowserError::Timeout(_)) => {
                 Self::activate_capture_tab(session, tab_target_id).await;
-                session.send("Page.navigate", json!({ "url": url }), Some(sid)).await
+                session.send("Page.navigate", json!({ "url": url }), Some(sid)).await?
             }
-            other => other,
+            other => other?,
+        };
+        match answer["errorText"].as_str() {
+            Some(err) => Err(BrowserError::Other(format!("analytics navigation failed: {err}"))),
+            None => Ok(()),
         }
     }
 
@@ -171,9 +177,7 @@ impl ChromeCdpDriver {
             .as_str()
             .ok_or_else(|| BrowserError::Other("attachToTarget on analytics tab returned no sessionId".into()))?
             .to_string();
-        if let Some(over) = ua_override {
-            session.send("Emulation.setUserAgentOverride", over.clone(), Some(&sid)).await?;
-        }
+        Self::prepare_page(session, &sid, ua_override, self.live()?.skip_workers.load(Ordering::SeqCst)).await?;
         Self::activate_capture_tab(session, tab_target_id).await;
 
         let mut events_rx = session.subscribe_events();
@@ -184,16 +188,14 @@ impl ChromeCdpDriver {
             let _ = session.send("Network.enable", json!({}), Some(&sid)).await;
         }
 
-        let nav_res = Self::navigate_capture_tab(session, &sid, tab_target_id, &req.url).await;
-        if let Err(e) = nav_res {
+        let mut opened = Self::navigate_capture_tab(session, &sid, tab_target_id, &req.url).await;
+        if matches!(&opened, Err(e) if is_net_navigation_error(e)) {
+            Self::drop_site_data_from_the_page_session(session, &sid, &req.url).await?;
+            opened = Self::navigate_capture_tab(session, &sid, tab_target_id, &req.url).await;
+        }
+        if let Err(e) = opened {
             let _ = session.send("Network.disable", json!({}), Some(&sid)).await;
             return Err(e);
-        }
-        if let Ok(r) = &nav_res {
-            if let Some(err) = r["errorText"].as_str() {
-                let _ = session.send("Network.disable", json!({}), Some(&sid)).await;
-                return Err(BrowserError::Other(format!("analytics navigation failed: {err}")));
-            }
         }
 
         let mut matched: Vec<(String, String, i64)> = Vec::new();
@@ -327,6 +329,7 @@ mod tests {
             page_session: StdMutex::new("S1".into()),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
             ua_override: None,
+            skip_workers: std::sync::atomic::AtomicBool::new(false),
         });
         (driver, fake.received)
     }
