@@ -70,3 +70,14 @@ fn authors_that_scout_queued_or_we_answered_are_suggested_without_a_topic_word()
     assert_eq!(names, ["answered", "scouted"]);
     assert!(got.iter().all(|s| s.niches.is_empty()), "no topic is claimed");
 }
+
+#[test]
+fn a_profile_that_only_uses_a_similar_word_is_not_suggested() {
+    let (conn, profile) = db();
+    save_preferences(&conn, &profile, Preferences { niche_topics: vec!["startups".into()], ..Default::default() }).unwrap();
+    let daily = |handle: &str, text: &str| (0..12).map(|i| post(&format!("{handle}{i}"), text, i / 3, 30)).collect();
+    read(&conn, &profile, "lifestyle", daily("lifestyle", "Start your day with a cold shower"));
+    read(&conn, &profile, "founder", daily("founder", "Our startup has ten customers"));
+    let got = view(&conn, &profile, &GrowthSettings::default(), now()).unwrap().suggestions;
+    assert_eq!(got.iter().map(|s| s.handle.as_str()).collect::<Vec<_>>(), ["founder"]);
+}
