@@ -251,7 +251,7 @@ pub fn build_vision_stream_payload(req: &LlmRequest) -> String {
         };
         for part in &msg.parts {
             match part {
-                LlmContentPart::Text { text } => {
+                LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => {
                     let full = match role_prefix {
                         Some(p) => format!("{p}{text}"),
                         None => text.clone(),

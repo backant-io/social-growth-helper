@@ -121,8 +121,12 @@ impl CompletionProvider for RouterCompletion {
             let routed = get_task_route(&self.db.lock().unwrap(), task).ok().and_then(|r| r.temperature);
             routed.is_none_or(|t| t < floor).then_some(floor)
         });
-        let mut parts = vec![LlmContentPart::Text { text: user }];
-        parts.extend(req.images.iter().filter(|b| !b.is_empty()).map(|b| LlmContentPart::ImageBase64 { media_type: media_type(b).into(), data_base64: b.clone() }));
+        let mut parts = vec![if req.needs_images { LlmContentPart::AboutTheImages { text: user } } else { LlmContentPart::Text { text: user } }];
+        let images: Vec<LlmContentPart> = req.images.iter().filter(|b| !b.is_empty()).map(|b| LlmContentPart::ImageBase64 { media_type: media_type(b).into(), data_base64: b.clone() }).collect();
+        if !images.is_empty() && !req.image_note.is_empty() {
+            parts.push(LlmContentPart::AboutTheImages { text: req.image_note.clone() });
+        }
+        parts.extend(images);
         let llm = LlmRequest {
             task_type: task,
             model_id: String::new(),
@@ -136,6 +140,7 @@ impl CompletionProvider for RouterCompletion {
         };
         let resp = self.router.complete(&self.db, llm, override_route).await.map_err(|e| match e.kind {
             LlmErrorKind::UnsetRoute => CompletionError::NotConfigured(req.task),
+            LlmErrorKind::UnsupportedCapability if req.needs_images => CompletionError::PictureNotSeen,
             _ => CompletionError::Failed(e.to_string()),
         })?;
         let text = match (&resp.structured_json, resp.text.trim().is_empty()) {

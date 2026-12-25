@@ -117,7 +117,7 @@ pub fn build_anthropic_payload(req: &LlmRequest) -> Value {
                 .parts
                 .iter()
                 .map(|part| match part {
-                    LlmContentPart::Text { text } => json!({ "type": "text", "text": text }),
+                    LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => json!({ "type": "text", "text": text }),
                     LlmContentPart::ImageBase64 { media_type, data_base64 } => json!({
                         "type": "image",
                         "source": {

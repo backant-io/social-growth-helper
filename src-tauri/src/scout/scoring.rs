@@ -1,4 +1,4 @@
-use super::score::{apply_outlier_and_preferences, batch_images, build_scoring_prompt, heuristic_score, parse_scores, scoring_slots, Candidate, Score};
+use super::score::{apply_outlier_and_preferences, batch_images, build_scoring_prompt, heuristic_score, image_note, parse_scores, scoring_slots, Candidate, Score};
 use super::session::{record_activity, ScoutEnv};
 use crate::completion::{CompletionRequest, TaskSlot};
 use crate::storage::repo::Preferences;
@@ -39,7 +39,7 @@ async fn ask_model(env: &ScoutEnv<'_>, session_id: &str, rubric: &str, batch: &[
     }
     let ids: Vec<String> = batch.iter().filter_map(|c| c.post.id.clone()).collect();
     let (system, user) = build_scoring_prompt(rubric, batch);
-    let req = CompletionRequest::new(TaskSlot::PostScoring, system, user, true).with_slots(scoring_slots(rubric, batch)).with_images(batch_images(batch));
+    let req = CompletionRequest::new(TaskSlot::PostScoring, system, user, true).with_slots(scoring_slots(rubric, batch)).with_images(batch_images(batch)).with_image_note(image_note(batch));
     match env.cancellable(env.completion.complete(req)).await? {
         Ok(c) => {
             let scores = parse_scores(&c.text, &ids);

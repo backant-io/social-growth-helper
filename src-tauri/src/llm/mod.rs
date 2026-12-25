@@ -172,6 +172,7 @@ pub enum LlmRole {
 pub enum LlmContentPart {
     Text { text: String },
     ImageBase64 { media_type: String, data_base64: String },
+    AboutTheImages { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +194,7 @@ impl LlmMessage {
         self.parts
             .iter()
             .filter_map(|p| match p {
-                LlmContentPart::Text { text } => Some(text.as_str()),
+                LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => Some(text.as_str()),
                 LlmContentPart::ImageBase64 { .. } => None,
             })
             .collect::<Vec<_>>()
@@ -230,15 +231,12 @@ impl LlmRequest {
     }
 
     pub fn without_optional_images(&self) -> Option<Self> {
-        let has_text = self.messages.iter().any(|m| !m.text_content().trim().is_empty());
-        if self.task_type.requires_vision() || !has_text {
-            return None;
-        }
         let mut text_only = self.clone();
         for message in &mut text_only.messages {
             message.parts.retain(|p| matches!(p, LlmContentPart::Text { .. }));
         }
-        Some(text_only)
+        let has_text = text_only.messages.iter().any(|m| !m.text_content().trim().is_empty());
+        (has_text && !self.task_type.requires_vision()).then_some(text_only)
     }
 }
 

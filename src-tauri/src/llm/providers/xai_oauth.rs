@@ -338,7 +338,7 @@ pub fn build_openai_chat_payload(req: &LlmRequest) -> Value {
                 .parts
                 .iter()
                 .map(|p| match p {
-                    LlmContentPart::Text { text } => json!({ "type": "text", "text": text }),
+                    LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => json!({ "type": "text", "text": text }),
                     LlmContentPart::ImageBase64 { media_type, data_base64 } => json!({
                         "type": "image_url",
                         "image_url": { "url": format!("data:{media_type};base64,{data_base64}") }
