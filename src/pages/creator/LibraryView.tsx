@@ -137,8 +137,8 @@ export function LibraryView({
     setSaved(await g.libraryList(filter.trim() || undefined));
   }, [g, filter]);
 
-  const loadPicks = useCallback(async () => {
-    const r = await g.libraryPicked();
+  const loadPicks = useCallback(async (refresh = false) => {
+    const r = await g.libraryPicked(refresh);
     setPicks(r.picks);
     setPickNote(r.message);
     setUsedAi(r.used_ai);
@@ -199,7 +199,7 @@ export function LibraryView({
 
   const refreshPicks = () =>
     run("picks", async () => {
-      await loadPicks();
+      await loadPicks(true);
     });
 
   const saveHit = (h: SearchHit) =>

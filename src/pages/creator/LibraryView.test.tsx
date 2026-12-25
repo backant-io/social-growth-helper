@@ -1,6 +1,9 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { xPostUrl } from "../../lib/creator";
+import { growthApi } from "../../lib/growthApi";
 import { asCandidate, ExcludeChips, LibraryView, librarySignal } from "./LibraryView";
 
 describe("Library", () => {
@@ -14,6 +17,19 @@ describe("Library", () => {
     expect(html).toContain("Loading library");
     expect(html).not.toContain(">Publish<");
     expect(html).not.toContain(">Post<");
+  });
+
+  it("asks for new picks only when the user selects Refresh picks", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const picked = vi.spyOn(growthApi(), "libraryPicked");
+    const el = document.createElement("div");
+    const root = createRoot(el);
+    await act(async () => root.render(<LibraryView locked={false} />));
+    expect(picked.mock.calls).toEqual([[false]]);
+    await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Refresh picks")?.click());
+    expect(picked.mock.calls).toEqual([[false], [true]]);
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
   });
 
   it("documents Rewrite → Compose without Post/Publish when onRewrite is wired", () => {

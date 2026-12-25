@@ -231,7 +231,13 @@ fn store_picks(conn: &Connection, input: u64, r: &PickedResult) -> AppResult<()>
     set_setting(conn, PICKS_KEY, &serde_json::to_string(&stored).map_err(|e| AppError::Other(e.to_string()))?)
 }
 
-pub async fn picked(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, jobs: &JobRegistry) -> AppResult<PickedResult> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    OnNewInput,
+    Again,
+}
+
+pub async fn picked(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, jobs: &JobRegistry, ask: Ask) -> AppResult<PickedResult> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let (candidates, niches, patterns) = shortlist_picks(&db.lock().unwrap(), profile_id)?;
@@ -242,7 +248,7 @@ pub async fn picked(db: &Mutex<Connection>, profile_id: &str, llm: &dyn Structur
     let mut hasher = DefaultHasher::new();
     (profile_id, &user).hash(&mut hasher);
     let input = hasher.finish();
-    if let Some(stored) = stored_picks(&db.lock().unwrap(), input, &candidates)? {
+    if let Some(stored) = stored_picks(&db.lock().unwrap(), input, &candidates)?.filter(|_| ask == Ask::OnNewInput) {
         return Ok(stored);
     }
     let _job = jobs.register("Picking library inspiration");
@@ -256,7 +262,7 @@ pub async fn picked(db: &Mutex<Connection>, profile_id: &str, llm: &dyn Structur
         },
         Err(LlmError::NoModel(_)) => return Ok(local("Ranked from your niches and What worked. Choose a format-extraction model in Settings for AI picks.")),
         Err(e) => {
-            log::warn!("library picks: the model did not answer ({e}); the local ranking stays until the library changes");
+            log::warn!("library picks: the model did not answer ({e}); the local ranking stays until the library changes or the user selects Refresh picks");
             local("Ranked from your niches and What worked. The model did not answer.")
         }
     };
@@ -310,14 +316,14 @@ mod tests {
         let db = Mutex::new(conn);
         let jobs = JobRegistry::new();
         let none = crate::formats::llm::UnconfiguredLlm;
-        let det = picked(&db, &profile, &none, &jobs).await.unwrap();
+        let det = picked(&db, &profile, &none, &jobs, Ask::OnNewInput).await.unwrap();
         assert!(!det.used_ai);
         assert_eq!(det.picks[0].post_id, "2");
         assert!(det.picks[0].reason.to_ascii_lowercase().contains("rust"));
 
         let reply = format!(r#"{{"picks":[{{"id":"{rust_id}","reason":"Strong niche fit"}}]}}"#);
         let llm = ScriptedLlm::with(vec![Ok(reply.as_str())]);
-        let ai = picked(&db, &profile, &llm, &jobs).await.unwrap();
+        let ai = picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap();
         assert!(ai.used_ai, "a model that the user chose later is used");
         assert_eq!(ai.picks.len(), 1);
         assert_eq!(ai.picks[0].id, rust_id);
@@ -360,21 +366,21 @@ mod tests {
         let llm = SlowModel(ScriptedLlm::with(vec![Ok(reply.as_str()); 80]));
         let requests = || llm.0.requests.lock().unwrap().len();
 
-        let (a, b) = tokio::join!(picked(&db, &profile, &llm, &jobs), picked(&db, &profile, &llm, &jobs));
+        let (a, b) = tokio::join!(picked(&db, &profile, &llm, &jobs, Ask::OnNewInput), picked(&db, &profile, &llm, &jobs, Ask::OnNewInput));
         assert_eq!(a.unwrap(), b.unwrap());
         for _ in 0..60 {
-            assert_eq!(picked(&db, &profile, &llm, &jobs).await.unwrap().picks[0].reason, "Fits");
+            assert_eq!(picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap().picks[0].reason, "Fits");
         }
         assert_eq!(requests(), 1, "one hour on the home page is one request");
 
         let second = save(&db.lock().unwrap(), &profile, saved("2", "another rust post")).unwrap().id;
-        picked(&db, &profile, &llm, &jobs).await.unwrap();
-        picked(&db, &profile, &llm, &jobs).await.unwrap();
+        picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap();
+        picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap();
         assert_eq!(requests(), 2, "a new saved post is new input");
 
         unsave(&db.lock().unwrap(), &profile, &first).unwrap();
         unsave(&db.lock().unwrap(), &profile, &second).unwrap();
-        assert!(picked(&db, &profile, &llm, &jobs).await.unwrap().picks.is_empty());
+        assert!(picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap().picks.is_empty());
         assert_eq!(requests(), 2, "an empty library needs no model");
     }
 
@@ -388,9 +394,27 @@ mod tests {
         let jobs = JobRegistry::new();
         let llm = ScriptedLlm::with(vec![Err("service not available"); 80]);
         for _ in 0..60 {
-            let r = picked(&db, &profile, &llm, &jobs).await.unwrap();
+            let r = picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap();
             assert_eq!((r.picks.len(), r.used_ai), (1, false), "the local ranking stays");
         }
         assert_eq!(llm.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_picks_asks_a_model_again_that_did_not_answer() {
+        use crate::formats::llm::testing::ScriptedLlm;
+
+        let (conn, profile) = db();
+        let id = save(&conn, &profile, saved("1", "shipping rust tools locally")).unwrap().id;
+        let db = Mutex::new(conn);
+        let jobs = JobRegistry::new();
+        let reply = format!(r#"{{"picks":[{{"id":"{id}","reason":"Fits"}}]}}"#);
+        let llm = ScriptedLlm::with(vec![Err("offline"), Ok(reply.as_str())]);
+        assert!(!picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap().used_ai);
+
+        let clicked = picked(&db, &profile, &llm, &jobs, Ask::Again).await.unwrap();
+        assert_eq!((clicked.used_ai, clicked.message.as_deref(), clicked.picks[0].reason.as_str()), (true, None, "Fits"));
+        assert_eq!(picked(&db, &profile, &llm, &jobs, Ask::OnNewInput).await.unwrap(), clicked, "the home page shows the new picks");
+        assert_eq!(llm.requests.lock().unwrap().len(), 2);
     }
 }

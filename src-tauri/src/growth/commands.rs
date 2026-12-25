@@ -272,13 +272,14 @@ pub async fn growth_library_search(
 }
 
 #[tauri::command]
-pub async fn growth_library_picked(state: State<'_, AppState>) -> AppResult<library_picks::PickedResult> {
+pub async fn growth_library_picked(state: State<'_, AppState>, refresh: Option<bool>) -> AppResult<library_picks::PickedResult> {
     {
         let db = state.db.lock().unwrap();
         crate::onboarding::require_acknowledged(&db)?;
         super::library_recover::heal_saved(&db, &state.profile_id)?;
     }
-    library_picks::picked(&state.db, &state.profile_id, state.llm.as_ref(), &state.jobs).await
+    let ask = if refresh == Some(true) { library_picks::Ask::Again } else { library_picks::Ask::OnNewInput };
+    library_picks::picked(&state.db, &state.profile_id, state.llm.as_ref(), &state.jobs, ask).await
 }
 
 /// Format candidate for Library Rewrite → Compose. Force-stores; never posts.
