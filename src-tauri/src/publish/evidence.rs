@@ -1,4 +1,5 @@
 use super::actions::Timing;
+use super::shown::SHOWN_TEXT_JS;
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::creator::drafts::extract_status_id_from_url;
@@ -91,14 +92,7 @@ const tweetCards = () => {{
   }}
   return out;
 }};
-const shownText = (node) => {{
-  if (node.nodeType === Node.TEXT_NODE) return node.data;
-  if (node.nodeName === 'IMG') return /\p{{Emoji}}/u.test(node.alt) ? node.alt : '';
-  if (node.nodeName === 'BR') return '\n';
-  if (!node.querySelector || !node.querySelector('img')) return node.innerText || '';
-  return [...node.childNodes].map(shownText).join('');
-}};
-const cards = tweetCards().map(({{ a, s }}) => {{
+{SHOWN_TEXT_JS}const cards = tweetCards().map(({{ a, s }}) => {{
   const body = $all({text}, a);
   const time = a.querySelector('time');
   const at = Date.parse(time ? time.getAttribute('datetime') || '' : '');
@@ -116,7 +110,7 @@ return {{ path: location.pathname, me, cards, toast_text: toast ? toast.innerTex
     )
 }
 
-fn fold(text: &str) -> String {
+pub(super) fn fold(text: &str) -> String {
     nfc(text).replace(EMOJI_STYLE_MARK, "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -18,6 +18,7 @@ pub mod ready;
 pub mod reconfirm;
 pub mod reply_agent;
 pub mod repo;
+pub mod shown;
 pub mod vision;
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
+use super::evidence::fold;
 use super::posting::{NotPosted, PostButton};
+use super::shown::reply_field_js;
 use crate::browser::BrowserDriver;
 use crate::completion::{CompletionProvider, CompletionRequest, TaskSlot};
 use crate::control::KillSwitch;
@@ -8,7 +10,6 @@ const MAX_TURNS: usize = 10;
 const CONFIRM_TURNS: usize = 3;
 const MAX_SCROLL: f64 = 1200.0;
 const CAPTURE_TRIES: usize = 3;
-const FOCUSED_TEXT_JS: &str = "(() => { const c = document.activeElement; return c && c.isContentEditable ? c.innerText : null; })()";
 pub const MODEL_NEEDED: &str = "a browser model is needed to post the reply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,15 +107,17 @@ pub async fn prepare_reply(
     d.insert_text(text).await?;
     confirm_text(provider, d, kill, handle, post_id, text).await?;
     let button = find_submit(provider, d, kill, handle, post_id, text).await?;
-    refuse_more_than_the_approved_text(d, text).await?;
+    require_the_confirmed_text(d, text).await?;
     Ok(button)
 }
 
-async fn refuse_more_than_the_approved_text(d: &dyn BrowserDriver, text: &str) -> Result<(), NotPosted> {
-    let length = |s: &str| s.split_whitespace().map(|word| word.chars().count()).sum::<usize>();
-    let shown = d.eval_json(FOCUSED_TEXT_JS).await?;
-    if shown.as_str().is_some_and(|shown| length(shown) > length(text)) {
-        return Err(NotPosted::because("the composer has more than the approved text; nothing was posted"));
+async fn require_the_confirmed_text(d: &dyn BrowserDriver, text: &str) -> Result<(), NotPosted> {
+    let shown = d.eval_json(&reply_field_js()).await?;
+    let Some(shown) = shown.as_str() else {
+        return Err(NotPosted::because("the reply field could not be read; nothing was posted"));
+    };
+    if fold(shown) != fold(text) {
+        return Err(NotPosted::because("the text in the reply field is not the text that you confirmed; nothing was posted"));
     }
     Ok(())
 }
@@ -310,13 +313,7 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_reply_uses_the_agent_and_inserts_only_the_approved_text() {
-        let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(|js| {
-            if js.contains("innerWidth") {
-                json!([100, 100])
-            } else {
-                json!(null)
-            }
-        });
+        let driver = page_with_reply_field(json!("hello"));
         let provider = ScriptedProvider::new(vec![
             r#"{"action":"composer_ready"}"#,
             r#"{"action":"text_ok"}"#,
@@ -329,25 +326,46 @@ mod tests {
         assert!(driver.calls().iter().any(|c| c == "insert hello"));
     }
 
+    fn page_with_reply_field(field: serde_json::Value) -> MockDriver {
+        MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(move |js| match js {
+            _ if js == reply_field_js() => field.clone(),
+            _ if js.contains("innerWidth") => json!([100, 100]),
+            _ => json!(null),
+        })
+    }
+
     #[tokio::test]
-    async fn a_reply_that_the_agent_typed_two_times_is_not_sent() {
-        for (shown, sent) in [("hello\n", true), ("hellohello", false), ("an old draft hello", false)] {
-            let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(move |js| if js.contains("innerWidth") { json!([100, 100]) } else if js.contains("activeElement") { json!(shown) } else { json!(null) });
+    async fn only_the_confirmed_text_in_the_reply_field_is_sent() {
+        for (confirmed, field, sent) in [
+            ("hello", json!("hello\n"), true),
+            ("one two\n\nthree", json!("one  two\nthree"), true),
+            ("I \u{2764}\u{FE0F} Rust \u{1F680}", json!("I \u{2764} Rust \u{1F680}"), true),
+            ("hello", json!(null), false),
+            ("hello", json!(""), false),
+            ("hello", json!("hallo"), false),
+            ("hello", json!("Hello"), false),
+            ("hello", json!("hellohello"), false),
+            ("hello", json!("an old draft hello"), false),
+            ("hello there", json!("hellothere"), false),
+            ("Shipping \u{1F680}", json!("Shipping"), false),
+            ("Shipping \u{1F680}", json!("Shipping \u{1F389}"), false),
+        ] {
             let provider = ScriptedProvider::new(vec![r#"{"action":"composer_ready"}"#, r#"{"action":"text_ok"}"#, r#"{"action":"submit","x":17,"y":5}"#]);
-            let button = prepare_reply(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await;
-            assert_eq!(button.is_ok(), sent, "{shown}");
+            let button = prepare_reply(Some(&provider), &page_with_reply_field(field.clone()), &KillSwitch::default(), "naval", "111", confirmed).await;
+            assert_eq!(button.is_ok(), sent, "confirmed {confirmed:?}, field {field}");
         }
     }
 
     #[tokio::test]
+    async fn a_reply_is_not_sent_when_the_page_does_not_answer_about_the_field() {
+        let driver = page_with_reply_field(json!("hello")).with_eval_failure(|js| js == reply_field_js());
+        let provider = ScriptedProvider::new(vec![r#"{"action":"composer_ready"}"#, r#"{"action":"text_ok"}"#, r#"{"action":"submit","x":17,"y":5}"#]);
+        assert!(prepare_reply(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await.is_err());
+    }
+
+    #[tokio::test]
     async fn prepare_reply_recaptures_an_empty_screenshot_then_posts() {
-        let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(|js| {
-            if js.contains("innerWidth") {
-                json!([100, 100])
-            } else {
-                json!(null)
-            }
-        });
+        let driver = page_with_reply_field(json!("hello"));
         driver.empty_next_screenshots(1);
         let provider = ScriptedProvider::new(vec![
             r#"{"action":"composer_ready"}"#,
@@ -364,13 +382,7 @@ mod tests {
 
     #[tokio::test]
     async fn confirm_posted_does_not_click_away_from_the_post() {
-        let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(|js| {
-            if js.contains("innerWidth") {
-                json!([100, 100])
-            } else {
-                json!(null)
-            }
-        });
+        let driver = page_with_reply_field(json!("hello"));
         let provider = ScriptedProvider::new(vec![r#"{"action":"click","x":10,"y":20}"#, r#"{"action":"posted"}"#]);
         assert!(confirm_posted(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await.unwrap());
         assert!(!driver.calls().iter().any(|c| c.starts_with("click")), "verification must not click");

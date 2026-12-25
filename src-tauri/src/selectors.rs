@@ -424,7 +424,7 @@ return null;
     )
 }
 
-fn compose_window() -> String {
+pub(crate) fn compose_window() -> String {
     format!(
         r#"const composeWindow = [...document.querySelectorAll('[role="dialog"]')].find(d => $all({c}, d)) || null;"#,
         c = list(&sel::COMPOSER)
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn read_scripts_never_mutate_or_click() {
-        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), composer_text_js(), submit_rect_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
+        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), composer_text_js(), submit_rect_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js(), crate::publish::shown::reply_field_js()] {
             for banned in [".click(", ".submit(", "dispatchEvent", "fetch(", "XMLHttpRequest", "innerHTML =", "textContent =", ".value ="] {
                 assert!(!js.contains(banned), "script contains {banned}");
             }

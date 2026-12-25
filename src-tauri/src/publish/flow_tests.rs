@@ -213,14 +213,13 @@ async fn text_that_does_not_read_back_identically_is_never_submitted() {
 }
 
 #[tokio::test]
-async fn reply_heals_through_the_agent_when_the_composer_detector_misses() {
+async fn a_reply_is_not_sent_when_the_agent_sees_the_text_but_the_app_cannot_read_the_field() {
     let r = rig(&["like", "reply"], |s| s.hide_composer_probe = true);
     let res = r.publish().await;
-    assert!(res.ok, "{:?}", res.message);
-    assert_eq!(r.status(), "published");
-    assert_eq!(r.fake.0.lock().unwrap().published, vec![("9001".to_string(), "my considered reply".to_string())]);
-    assert!(r.fake.inserts() >= 1);
-    assert!(r.fake.clicks().contains(&"submit".to_string()));
+    assert!(res.message.unwrap_or_default().contains("the reply field could not be read"));
+    assert_eq!(r.status(), "failed");
+    assert!(r.fake.0.lock().unwrap().published.is_empty());
+    assert!(!r.fake.clicks().contains(&"submit".to_string()));
 }
 
 #[tokio::test]
