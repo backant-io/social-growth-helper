@@ -20,7 +20,7 @@ Command: `node .gate/gate.mjs verify drive write`
 | Add an emoji, an image and a second part, select `Post` | `Post these 2 parts to X?` with both texts and `With 1 image` |
 | `Back`, then `Queue` | `In the queue.`, the field is empty |
 | `Hook ideas`, `Use version 1`, `Save` | The hook is in the field, then `Saved in Drafts.` |
-| `Close` on the hook ideas | `Drafts (1)`: the saved hook is still there |
+| `Close` on the hook ideas | `Drafts (2)` at the end: the saved hook is still there |
 | Queue: `Best time` | The post is under `Today` or `Tomorrow` |
 | `Edit`, then `Clear` | The field is empty, `Queue (1)`: the thread is still there |
 | `Move to drafts`, Drafts: `Continue` | Both parts are in the field again |

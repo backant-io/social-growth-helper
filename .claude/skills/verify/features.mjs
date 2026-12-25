@@ -165,7 +165,6 @@ async function driveWrite(app) {
   await page.getByRole("status").filter({ hasText: "Saved in Drafts." }).waitFor();
   assert.equal(await text.inputValue(), "", "The field is not empty after Save");
   await button(page.getByRole("region", { name: "Hook ideas" }), "Close").click();
-  await tab(page, "Drafts (1)").waitFor();
 
   await tab(page, "Queue (1)").click();
   await page.getByText("Best times for you").waitFor();
