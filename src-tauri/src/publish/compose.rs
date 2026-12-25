@@ -14,10 +14,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const COMPOSE_URL: &str = "https://x.com/compose/post";
-const COMPOSER: &str = "[data-testid=\"tweetTextarea_0\"]";
-const FILE_INPUT: &str = "input[data-testid=\"fileInput\"]";
-const ATTACHMENTS: &str = "[data-testid=\"attachments\"]";
-const POST_BUTTON: &str = "[data-testid=\"tweetButton\"]";
+const COMPOSER: &str = "[role=\"dialog\"] [data-testid=\"tweetTextarea_0\"]";
+const FILE_INPUT: &str = "[role=\"dialog\"] input[data-testid=\"fileInput\"]";
+const ATTACHMENTS: &str = "[role=\"dialog\"] [data-testid=\"attachments\"]";
+const POST_BUTTON: &str = "[role=\"dialog\"] [data-testid=\"tweetButton\"]";
 
 #[derive(Clone, Copy)]
 pub struct ComposeTiming {
