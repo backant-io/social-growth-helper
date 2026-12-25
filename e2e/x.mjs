@@ -151,7 +151,7 @@ function change(patch) {
   return report();
 }
 
-const report = () => ({ me: ME, lang: world.lang, faults: world.faults, clicks: world.clicks, bad_answers: world.bad_answers, bad_workers: world.bad_workers, sent: world.posts.filter((p) => p.by_test), dms: world.dms.filter((m) => m.by_test), uploads: world.uploads, following: [...world.following], opened: world.opened, eyes: world.eyes, posts: world.posts.map(card) });
+const report = () => ({ me: ME, lang: world.lang, faults: world.faults, clicks: world.clicks.toSorted((a, b) => a.at - b.at), bad_answers: world.bad_answers, bad_workers: world.bad_workers, sent: world.posts.filter((p) => p.by_test), dms: world.dms.filter((m) => m.by_test), uploads: world.uploads, following: [...world.following], opened: world.opened, eyes: world.eyes, posts: world.posts.map(card) });
 
 const ACTIONS = {
   "/i/api/view": look,

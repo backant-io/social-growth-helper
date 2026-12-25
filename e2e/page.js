@@ -41,6 +41,8 @@ async function call(path, value) {
 }
 
 const tell = (path, value) => navigator.sendBeacon(path, JSON.stringify(value));
+const clicked = (what, more) => tell("/__test/click", { what, at: performance.timeOrigin + performance.now(), page: performance.timeOrigin, ...more });
+addEventListener("pointerdown", (e) => clicked("pointer", { on: e.target.closest("[data-testid]")?.dataset.testid ?? e.target.localName }), true);
 
 const load = (url) => call("/i/api/view", { url: String(url) });
 const statusUrl = (p) => `/${p.handle}/status/${p.id}`;
@@ -65,7 +67,7 @@ function toggle(post, what, words, icon, count) {
     "aria-label": `${NUMBER.format(count)} ${words[0]}. ${on ? words[2] : words[1]}`,
     onclick: async (e) => {
       const button = e.currentTarget;
-      tell("/__test/click", { what: on ? done : what, id: post.id });
+      clicked(on ? done : what, { id: post.id });
       const next = await call("/i/api/act", { id: post.id, what, on: !on });
       button.closest("article").replaceWith(card(next));
     },
@@ -75,7 +77,7 @@ function toggle(post, what, words, icon, count) {
 function repostButton(post) {
   const on = Boolean(post.mine.repost);
   const choose = async (article) => {
-    tell("/__test/click", { what: on ? "unretweetConfirm" : "retweetConfirm", id: post.id });
+    clicked(on ? "unretweetConfirm" : "retweetConfirm", { id: post.id });
     menu?.remove();
     article.replaceWith(card(await call("/i/api/act", { id: post.id, what: "repost", on: !on })));
   };
@@ -149,7 +151,7 @@ function composer({ reply_to = null, quote = null, inline = false, text = "", do
   };
   const press = async () => {
     const texts = parts.map((p) => p.innerText.trim());
-    tell("/__test/click", { what: "send", text: texts[0], enabled: ready() });
+    clicked("send", { text: texts[0], enabled: ready() });
     if (!ready()) return;
     let parent = reply_to?.id ?? null;
     let first = null;
@@ -234,7 +236,7 @@ const VIEWS = {
     const { person, following } = view;
     const own = person.handle === me.handle;
     const follow = h("button", { testid: `${person.id}-${following ? "unfollow" : "follow"}`, "aria-label": `${following ? W.unfollow : W.follow} @${person.handle}`, onclick: async () => {
-      tell("/__test/click", { what: "follow", id: person.handle });
+      clicked("follow", { id: person.handle });
       await call("/i/api/act", { id: person.handle, what: "follow", on: !following });
       await render();
     } }, following ? W.unfollow : W.follow);
@@ -250,7 +252,7 @@ const VIEWS = {
     const box = h("div", { testid: "dmComposerTextInput", role: "textbox", contenteditable: "true", "aria-label": W.start, "data-hint": W.start, oninput: () => send.setAttribute("aria-disabled", String(box.innerText.trim() === "")) });
     const send = h("button", { testid: "dmComposerSendButton", "aria-label": W.send, "aria-disabled": "true", onclick: async () => {
       const text = box.innerText.trim();
-      tell("/__test/click", { what: "dm", text, enabled: text !== "" });
+      clicked("dm", { text, enabled: text !== "" });
       if (text === "") return;
       await call("/i/api/dm", { to: view.person.handle, text });
       if (faults.confirm !== "none") entries.append(h("div", { testid: "messageEntry", class: "row", "data-from": me.handle }, text));

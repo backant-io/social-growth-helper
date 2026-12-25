@@ -64,15 +64,23 @@ impl LocalX {
         self.state().await["opened"][path].as_u64().unwrap_or(0)
     }
 
-    pub async fn posts_and_clicks(&self, text: &str) -> (Vec<Value>, usize) {
+    pub async fn clicks_since(&self, what: &str) -> Vec<Value> {
+        since(&self.state().await, |c| c["what"] == what)
+    }
+
+    pub async fn posts_and_clicks(&self, text: &str) -> (Vec<Value>, Vec<Value>) {
         let state = self.state().await;
-        let of = |list: &str| state[list].as_array().expect("a list").iter().filter(|p| p["text"] == text).cloned().collect::<Vec<_>>();
-        (of("sent"), of("clicks").len())
+        let posts = state["sent"].as_array().expect("a list").iter().filter(|p| p["text"] == text).cloned().collect();
+        (posts, since(&state, |c| c["what"] == "send" && c["text"] == text))
     }
 
     pub async fn sent_one_time(&self, text: &str) -> Value {
         let (posts, clicks) = self.posts_and_clicks(text).await;
-        assert_eq!((posts.len(), clicks), (1, 1), "posts and clicks for {text:?}: {posts:?}");
+        assert_eq!((posts.len(), clicks.len()), (1, 1), "posts, and clicks from the click on Post to the end, for {text:?}: {posts:?} {clicks:?}");
         posts[0].clone()
     }
+}
+
+fn since(state: &Value, first: impl Fn(&Value) -> bool) -> Vec<Value> {
+    state["clicks"].as_array().expect("a list of clicks").iter().skip_while(|c| !first(c)).cloned().collect()
 }

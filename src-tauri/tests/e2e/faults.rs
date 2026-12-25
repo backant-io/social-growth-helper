@@ -45,7 +45,7 @@ pub async fn changed_selectors(d: Desk) {
     assert_eq!(shown["status"], "failed", "{shown}");
     assert!(shown["error_message"].as_str().is_some_and(|m| m.contains("compose box")), "{shown}");
     let (posts, clicks) = d.x.posts_and_clicks(text).await;
-    assert_eq!((posts.len(), clicks), (0, 0));
+    assert_eq!((posts.len(), clicks.len()), (0, 0));
 }
 
 pub async fn no_confirmation(d: Desk) {
@@ -92,7 +92,7 @@ pub async fn link_comes_later(d: Desk) {
     d.x.sent_one_time(text).await;
 }
 
-pub async fn two_clicks_are_two_posts(d: Desk) {
+pub async fn copy_shows_each_click(d: Desk) {
     d.log_in().await;
     d.call("browser_launch_x", json!({})).await;
     let state = d.state();
@@ -106,6 +106,32 @@ pub async fn two_clicks_are_two_posts(d: Desk) {
     page.click_point(button.0, button.1).await.expect("the second click");
     until("two posts on the copy", 10, || async { (d.x.posts_and_clicks(text).await.0.len() == 2).then_some(()) }).await;
     assert_eq!(d.x.clicks("send").await, 2, "the copy must show a double click, or no test can find one");
+
+    until("the end of the compose window", 10, || async { page.eval_json("!document.querySelector('[role=dialog]')").await.ok().filter(|v| *v == true) }).await;
+    let before = d.x.posts_and_clicks(text).await.1.len();
+    page.click_point(button.0, button.1).await.expect("a late click on the page behind the window");
+    until("the late click in the list of the copy", 5, || async { (d.x.posts_and_clicks(text).await.1.len() > before).then_some(()) }).await;
+}
+
+pub async fn options_of_cargo_test(_: Desk) {
+    let run = |args: &[&str]| {
+        let program = std::env::current_exe().expect("this program");
+        std::process::Command::new(program).env_remove(crate::runner::PART).arg("--list").args(args).output().expect("the list of the parts")
+    };
+    let list = |args: &[&str]| String::from_utf8(run(args).stdout).expect("text").lines().map(|l| l.trim_end_matches(": test").to_string()).collect::<Vec<_>>();
+    let all: Vec<&str> = crate::parts::PARTS.iter().map(|p| p.name).collect();
+    for args in [&["--skip", "publish::"][..], &["--test-threads", "1"], &["--test-threads=1", "--nocapture"], &["--format", "terse", "--color", "never"]] {
+        assert_eq!(list(args), all, "{args:?} must not take a part away");
+    }
+    let without = |word: &str| all.iter().copied().filter(|n| !n.contains(word)).collect::<Vec<_>>();
+    assert_eq!(list(&["--skip", "scout"]), without("scout"));
+    assert_eq!(list(&["--skip=scout"]), without("scout"));
+    assert_eq!(list(&["thread"]), ["thread_continues_after_a_failed_part", "thread"]);
+    assert_eq!(list(&["thread", "--exact"]), ["thread"]);
+    assert!(list(&["--ignored"]).is_empty(), "no end-to-end test has the ignore mark");
+    for args in [&["--skpi", "scout"][..], &["--skip"], &["--test-threads", "many"]] {
+        assert!(!run(args).status.success(), "{args:?} must stop the run, not run nothing and be green");
+    }
 }
 
 pub async fn only_the_copy_answers(d: Desk) {

@@ -33,12 +33,12 @@ cargo test --manifest-path src-tauri/Cargo.toml --test live_chrome -- --ignored 
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml --test e2e            # all parts, in parallel, about one minute
-cargo test --manifest-path src-tauri/Cargo.toml --test e2e -- thread  # only the parts with this word in the name
+cargo test --manifest-path src-tauri/Cargo.toml --test e2e -- thread  # only the parts with this word in the name (also: --skip, --exact, --test-threads)
 ```
 
 The tests call the real Tauri commands by name, with a temporary data folder and real headless Chrome. They need macOS, Google Chrome, Node and `openssl`. Nothing goes to X: `e2e/x.mjs` serves a copy of its pages on 127.0.0.1, Chrome opens it as `x.com` (`--host-resolver-rules`), and all other hosts are blocked. The app itself also has no network in these tests. Its keys are only in memory, so the app and Chrome do not use the Keychain.
 
-- `e2e/x.mjs` and `e2e/page.js`: login, home, search, post, composer, reply, quote, thread, mentions, messages, profile, post analytics and account analytics, in English and German. The copy never ignores a second click on Post: two clicks make two posts, so a test can see them.
+- `e2e/x.mjs` and `e2e/page.js`: login, home, search, post, composer, reply, quote, thread, mentions, messages, profile, post analytics and account analytics, in English and German. Two fast clicks on Post make two posts. The copy also keeps a list of each click on its pages, so a test also fails when a second click comes late and falls on the page behind the closed window.
 - Faults that a test can switch on: `invalid_response`, `bad_worker`, `slow_ms`, `selectors`, `confirm` (`toast` or `none`) and `refuse`.
 - `src-tauri/tests/e2e/parts.rs`: the list of the parts. A part in `NOT_BUILT_YET` waits for work that is not on this branch. When that work arrives, the run is red until you delete the name from that list.
 

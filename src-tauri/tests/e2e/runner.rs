@@ -3,14 +3,17 @@ use crate::parts::{NOT_BUILT_YET, PARTS};
 use social_growth_helper_lib::browser::quit::close_app_owned_profiles_now;
 use social_growth_helper_lib::state::AppPaths;
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Instant;
 
-const PART: &str = "E2E_PART";
+pub const PART: &str = "E2E_PART";
 const INTERNAL_DISK: &str = "/private/tmp";
 const NO_NETWORK: &str = "http://127.0.0.1:9";
+const IGNORED_FLAGS: [&str; 7] = ["--nocapture", "--no-capture", "--show-output", "--quiet", "-q", "--include-ignored", "--test"];
+const IGNORED_WITH_VALUE: [&str; 2] = ["--format", "--color"];
 
 pub fn main() {
     if let Ok(name) = std::env::var(PART) {
@@ -18,14 +21,16 @@ pub fn main() {
         let home = std::env::var("HOME").expect("the folder of the part");
         return desk::run(Path::new(&home), part);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let wanted: Vec<&str> = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect();
-    let names: VecDeque<&str> = PARTS.iter().map(|p| p.name).filter(|n| wanted.is_empty() || wanted.iter().any(|w| n.contains(w))).collect();
-    if args.iter().any(|a| a == "--list") {
+    let options = Options::read(std::env::args().skip(1)).unwrap_or_else(|why| {
+        eprintln!("e2e: {why}");
+        std::process::exit(2)
+    });
+    let names: VecDeque<&str> = PARTS.iter().map(|p| p.name).filter(|n| options.wants(n)).collect();
+    if options.list {
         names.iter().for_each(|n| println!("{n}: test"));
         return;
     }
-    let at_once = std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2).clamp(2, 6);
+    let at_once = options.at_once.unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2).clamp(2, 6));
     let (total, start) = (names.len(), Instant::now());
     let (waiting, ended) = (Mutex::new(names), Mutex::new(vec![]));
     std::thread::scope(|scope| {
@@ -44,6 +49,46 @@ pub fn main() {
     if passed.len() + not_built.len() != total {
         println!("e2e: failed: {}", failed.join(", "));
         std::process::exit(1);
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    list: bool,
+    exact: bool,
+    only_ignored: bool,
+    at_once: Option<usize>,
+    wanted: Vec<String>,
+    skipped: Vec<String>,
+}
+
+impl Options {
+    fn read(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self::default();
+        while let Some(arg) = args.next() {
+            if !arg.starts_with('-') {
+                options.wanted.push(arg);
+                continue;
+            }
+            let (name, given) = arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value.to_string())));
+            let mut value = || given.clone().or_else(|| args.next()).ok_or(format!("{name} needs a value"));
+            match name {
+                "--list" => options.list = true,
+                "--exact" => options.exact = true,
+                "--ignored" => options.only_ignored = true,
+                "--skip" => options.skipped.push(value()?),
+                "--test-threads" => options.at_once = Some(value()?.parse::<NonZeroUsize>().map_err(|e| format!("{name}: {e}"))?.get()),
+                _ if IGNORED_WITH_VALUE.contains(&name) => drop(value()?),
+                _ if IGNORED_FLAGS.contains(&name) => {}
+                _ => return Err(format!("the end-to-end tests do not know the option {name}")),
+            }
+        }
+        Ok(options)
+    }
+
+    fn wants(&self, name: &str) -> bool {
+        let fits = |word: &String| if self.exact { name == word } else { name.contains(word.as_str()) };
+        !self.only_ignored && (self.wanted.is_empty() || self.wanted.iter().any(fits)) && !self.skipped.iter().any(fits)
     }
 }
 

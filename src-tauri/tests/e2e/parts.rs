@@ -33,7 +33,8 @@ pub const PARTS: &[Part] = parts![
     faults::slow_page,
     faults::bad_answers_of_x,
     faults::bad_service_worker,
-    faults::two_clicks_are_two_posts,
+    faults::copy_shows_each_click,
+    faults::options_of_cargo_test,
     faults::only_the_copy_answers,
 ];
 

@@ -74,6 +74,9 @@ pub async fn post_with_media(d: Desk) {
 const PARTS: [&str; 3] = ["Three things I learned in 30 days.", "First: answer people, not posts.", "Second: write down what worked."];
 
 async fn thread_drafts(d: &Desk) -> Value {
+    let mut settings = d.call("creator_get_settings", json!({})).await;
+    settings["thread_delay_sec"] = json!(1);
+    d.call("creator_save_settings", json!({ "settings": settings })).await;
     let mut ids = vec![];
     for text in PARTS {
         ids.push(d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone());
@@ -84,8 +87,10 @@ async fn thread_drafts(d: &Desk) -> Value {
 async fn is_one_thread(d: &Desk) -> Vec<Value> {
     let mut thread: Vec<Value> = vec![];
     for (i, text) in PARTS.iter().enumerate() {
-        let (posts, _) = d.x.posts_and_clicks(text).await;
+        let (posts, clicks) = d.x.posts_and_clicks(text).await;
         assert_eq!(posts.len(), 1, "part {} is on X {} times", i + 1, posts.len());
+        let again: Vec<&Value> = clicks.iter().skip(1).filter(|c| c["page"] == clicks[0]["page"]).collect();
+        assert!(again.is_empty(), "the app clicked again on the page after it sent part {}: {again:?}", i + 1);
         assert_eq!(posts[0]["reply_to"], thread.last().map_or(Value::Null, |above| above["id"].clone()), "part {} answers the part before it", i + 1);
         thread.push(posts[0].clone());
     }
@@ -132,9 +137,9 @@ pub async fn direct_message(d: Desk) {
     }
     let messages: Vec<(&Value, &Value)> = state["dms"].as_array().expect("a list").iter().map(|m| (&m["with"], &m["text"])).collect();
     assert_eq!(messages, [(&json!("cleo_ships"), &json!(text))], "{shown}");
-    assert_eq!((&shown["status"], d.x.clicks("dm").await), (&json!("sent"), 1), "{shown}");
+    assert_eq!((&shown["status"], d.x.clicks_since("dm").await.len()), (&json!("sent"), 1), "{shown}");
     let again = d.try_call("auto_dm_send", json!({ "id": draft["id"], "expectedText": text })).await;
-    assert_eq!((again.is_err(), d.x.clicks("dm").await), (true, 1), "a second click sends nothing");
+    assert_eq!((again.is_err(), d.x.clicks_since("dm").await.len()), (true, 1), "a second click sends nothing");
 }
 
 pub async fn buttons(d: Desk) {
@@ -148,7 +153,7 @@ pub async fn buttons(d: Desk) {
     for (action, control, undo) in [("like", "like", "unlike"), ("bookmark", "bookmark", "removeBookmark"), ("repost", "retweetConfirm", "unretweetConfirm")] {
         for (undone, what) in [(false, control), (true, undo)] {
             let result = press(action, undone).await;
-            assert_eq!((&result["ok"], d.x.clicks(what).await), (&json!(true), 1), "{action} undo={undone}: {result}");
+            assert_eq!((&result["ok"], d.x.clicks_since(what).await.len()), (&json!(true), 1), "{action} undo={undone}: {result}");
             let state = d.x.state().await;
             let mine = state["posts"].as_array().expect("posts").iter().find(|p| p["id"] == post["platform_post_id"]).expect("the post")["mine"][action].clone();
             assert_eq!(mine, json!(!undone), "{action} on X");
