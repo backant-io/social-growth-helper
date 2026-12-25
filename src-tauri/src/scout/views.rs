@@ -1,6 +1,7 @@
 use super::model::parse_view_count;
 use super::score::Candidate;
 use super::session::ScoutEnv;
+use crate::browser::service::BrowserService;
 use crate::browser::AnalyticsPageRequest;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ fn retry_delay() -> Duration {
     Duration::from_millis(if cfg!(test) { 1 } else { 800 })
 }
 
-pub fn status_views_js(post_id: &str) -> String {
+pub(super) fn status_views_js(post_id: &str) -> String {
     let id = serde_json::to_string(post_id).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"(() => {{
@@ -21,19 +22,21 @@ const needle = '/status/' + id;
 const article = [...document.querySelectorAll('article')].find(el => el.querySelector('a[href*="' + needle + '"]'));
 if (!article) return {{ views: null, marker: 'statusViews' }};
 const groups = [...article.querySelectorAll('[role="group"]')].map(g => (g.getAttribute('aria-label') || '').trim());
-const group = groups.find(label => /\d/.test(label) && /view|aufruf|impression|visualiz|\bvues?\b|ansicht/i.test(label));
+const VIEW_KIND = /view|aufruf|impression|visualiz|\bvues?\b|ansicht|angezeigt/i;
+const group = groups.find(label => /\d/.test(label) && VIEW_KIND.test(label));
 const link = article.querySelector('a[href*="/analytics"]');
 const linkText = link ? ((link.getAttribute('aria-label') || link.innerText || '').trim()) : '';
-return {{ views: group || linkText || null, marker: 'statusViews' }};
+const named = /\d/.test(linkText) && !VIEW_KIND.test(linkText) ? linkText + ' views' : linkText;
+return {{ views: group || named || null, marker: 'statusViews' }};
 }})()"#
     )
 }
 
-pub async fn read_status_views(browser: &crate::browser::service::BrowserService, handle: &str, id: &str) -> Result<u64, String> {
+pub(super) async fn read_status_page(browser: &BrowserService, handle: &str, id: &str, dom_script: String) -> Result<serde_json::Value, String> {
     let req = AnalyticsPageRequest {
         url: format!("https://x.com/{handle}/status/{id}"),
         network_url_filters: vec![],
-        dom_script: status_views_js(id),
+        dom_script,
         settle_ms: SETTLE_MS,
         pre_click_locator_js: None,
         post_click_settle_ms: 0,
@@ -47,8 +50,12 @@ pub async fn read_status_views(browser: &crate::browser::service::BrowserService
     })
     .await
     .map_err(|_| "reading the status page timed out".to_string())??;
-    let raw = capture.dom_result.get("views").and_then(|v| v.as_str()).unwrap_or("");
-    parse_view_count(raw).ok_or_else(|| "the status page did not show a view count".to_string())
+    Ok(capture.dom_result)
+}
+
+pub async fn read_status_views(browser: &BrowserService, handle: &str, id: &str) -> Result<u64, String> {
+    let page = read_status_page(browser, handle, id, status_views_js(id)).await?;
+    page["views"].as_str().and_then(parse_view_count).ok_or_else(|| "the status page did not show a view count".to_string())
 }
 
 async fn read_status_views_retrying(env: &ScoutEnv<'_>, session_id: &str, handle: &str, id: &str) -> Option<Result<u64, String>> {
@@ -71,16 +78,16 @@ async fn read_status_views_retrying(env: &ScoutEnv<'_>, session_id: &str, handle
     Some(Err(last))
 }
 
-pub(crate) async fn fill_missing_views(env: &ScoutEnv<'_>, session_id: &str, candidates: &mut Vec<Candidate>) -> bool {
+pub(crate) async fn fill_missing_views(env: &ScoutEnv<'_>, session_id: &str, candidates: &mut Vec<Candidate>) -> Option<u32> {
     for c in candidates.iter_mut() {
         if env.should_stop() {
-            return false;
+            return None;
         }
         if c.metrics.views > 0 {
             continue;
         }
         let (Some(id), Some(handle)) = (c.post.id.clone(), c.post.handle.clone()) else { continue };
-        let Some(result) = read_status_views_retrying(env, session_id, &handle, &id).await else { return false };
+        let result = read_status_views_retrying(env, session_id, &handle, &id).await?;
         match result {
             Ok(views) => {
                 c.metrics.views = views;
@@ -89,15 +96,15 @@ pub(crate) async fn fill_missing_views(env: &ScoutEnv<'_>, session_id: &str, can
             Err(e) => log::info!("scout {session_id}: skipped storing {id} with views 0 after a failed status read: {e}"),
         }
     }
+    let read = candidates.len();
     candidates.retain(|c| c.metrics.views > 0);
-    true
+    u32::try_from(read - candidates.len()).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::browser::mock::MockDriver;
-    use crate::browser::service::BrowserService;
     use crate::browser::ChromeLaunchConfig;
     use crate::completion::UnconfiguredProvider;
     use crate::control::{KillSwitch, StopSignal};

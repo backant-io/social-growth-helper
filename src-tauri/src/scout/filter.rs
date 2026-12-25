@@ -29,6 +29,7 @@ pub struct FilterCounts {
     pub avoided: u32,
     pub language: u32,
     pub sensitive: u32,
+    pub no_views: u32,
 }
 
 impl FilterCounts {
@@ -47,7 +48,7 @@ impl FilterCounts {
     }
 
     pub fn total(&self) -> u32 {
-        self.invalid + self.promoted + self.own + self.seen + self.stale + self.reply_restricted + self.avoided + self.language + self.sensitive
+        self.invalid + self.promoted + self.own + self.seen + self.stale + self.reply_restricted + self.avoided + self.language + self.sensitive + self.no_views
     }
 }
 

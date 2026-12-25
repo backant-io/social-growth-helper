@@ -10,6 +10,7 @@ use serde_json::json;
 
 pub const BATCH_SIZE: usize = 10;
 pub const PREFERRED_BOOST: f64 = 10.0;
+pub const HEURISTIC_REASON: &str = "Local heuristic";
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -194,11 +195,11 @@ pub fn heuristic_score(c: &Candidate, prefs: &Preferences) -> Score {
     let id = c.post.id.clone().unwrap_or_default();
     let reason = if c.outlier.why.is_empty() {
         format!(
-            "Local heuristic (no model chosen for post scoring): {:.1} engagement/min, {} min old, {} niche match(es).",
+            "{HEURISTIC_REASON} (no AI score): {:.1} engagement/min, {} min old, {} niche match(es).",
             c.velocity, c.age_minutes, hits
         )
     } else {
-        format!("Local heuristic: {} ({} niche match(es)).", c.outlier.why.trim_end_matches('.'), hits)
+        format!("{HEURISTIC_REASON}: {} ({} niche match(es)).", c.outlier.why.trim_end_matches('.'), hits)
     };
     Score {
         id,

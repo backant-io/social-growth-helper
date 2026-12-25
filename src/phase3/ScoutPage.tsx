@@ -8,7 +8,9 @@ import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
 import { replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
 import { ReplyBox } from "./ReplyBox";
-import type { CompletionStatus, QueueItem, ScoutProgress } from "./types";
+import { emptySessionHelp, modelHelp, type HelpStep } from "./scoutHelp";
+import { ScoutHelpNotice } from "./ScoutHelpNotice";
+import type { CompletionStatus, EmptyReason, ModelProblem, QueueItem, ScoutProgress, SessionView } from "./types";
 import { ReplyVoicePanel } from "./ReplyVoicePanel";
 import { btn, btnPrimary, input, muted, Notice } from "./ui";
 
@@ -42,7 +44,10 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const [startError, setStartError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
-  const [completion, setCompletion] = useState<CompletionStatus>({ scoring: true, drafting: true, browser_navigation: true });
+  const [completion, setCompletion] = useState<CompletionStatus>({ scoring: true, drafting: true, browser_navigation: true, problem: null });
+  const [last, setLast] = useState<SessionView>();
+  const [helping, setHelping] = useState(false);
+  const [draftRound, setDraftRound] = useState(0);
   const [quoteTurns, setQuoteTurns] = useState<Record<string, number>>({});
   const [reposted, setReposted] = useState<Record<string, boolean>>({});
   const [repostBusy, setRepostBusy] = useState<Record<string, boolean>>({});
@@ -53,6 +58,8 @@ export function ScoutPage({ onGoToSettings }: Props) {
   const [sessionTarget, setSessionTarget] = useState(20);
 
   const refreshQueue = useCallback(() => void p3.scoutQueue().then(setQueue).catch(() => undefined), []);
+  const refreshCompletion = useCallback(() => void p3.completionStatus().then(setCompletion).catch(() => undefined), []);
+  const showModelProblem = useCallback((problem: ModelProblem) => setCompletion((c) => ({ ...c, problem })), []);
   const visible = queue.filter((item) => item.draft_status !== "published" && !replyInFlight(item.draft_status));
 
   const reload = useCallback(async () => {
@@ -71,6 +78,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
       stoppingRef.current = false;
     }
     setCompletion(comp);
+    setLast(status.recent[0]);
     setThreshold(status.threshold);
     if (!remembered.current && status.last_params) {
       remembered.current = true;
@@ -92,11 +100,13 @@ export function ScoutPage({ onGoToSettings }: Props) {
         setPaused(false);
         setWaiting(false);
         refreshQueue();
+        refreshCompletion();
       }),
       listen("scout:waiting", () => {
         if (!stoppingRef.current) setWaiting(true);
       }),
-      listen("scout:finished", () => {
+      listen<{ summary: { why: EmptyReason | null } }>("scout:finished", (e) => {
+        if (e.summary.why) setError(null);
         reloadSeq.current += 1;
         stoppingRef.current = false;
         setStopping(false);
@@ -114,7 +124,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
       listen("publish:update", () => refreshQueue()),
     ];
     return () => offs.forEach((o) => void o.then((f) => f()));
-  }, [reload, refreshQueue]);
+  }, [reload, refreshQueue, refreshCompletion]);
 
   const openSetup = () => {
     setStartError(null);
@@ -227,6 +237,30 @@ export function ScoutPage({ onGoToSettings }: Props) {
     else return false;
   });
 
+  const takeStep = async (step: HelpStep) => {
+    if (step.kind === "start_again") return openSetup();
+    if (step.kind === "open_models" || step.kind === "open_preferences") return onGoToSettings();
+    setHelping(true);
+    setError(null);
+    try {
+      if (step.kind === "open_x") await api.launchX();
+      if (step.kind === "lower_limit") await p3.setThreshold(step.limit);
+      if (step.kind === "check_model") {
+        await api.llmHealthCheckProvider(step.accountId);
+        setDraftRound((round) => round + 1);
+      }
+      await reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setHelping(false);
+    }
+  };
+
+  const help = completion.problem ? modelHelp(completion.problem) : running ? null : emptySessionHelp(last, queue);
+  const canDraft = completion.drafting && !completion.problem;
+  const guardHasTheSameFix = !completion.drafting && help?.step.kind === "open_models";
+
   const { found, goal } = sessionCounts(progress, queue, sessionId, sessionTarget);
 
   return (
@@ -253,6 +287,7 @@ export function ScoutPage({ onGoToSettings }: Props) {
 
       {error && <Notice tone="error">{error}</Notice>}
       {paused && <Notice tone="info">Paused while you use the X window. It resumes a few seconds after you stop.</Notice>}
+      {loaded && help && !guardHasTheSameFix && <ScoutHelpNotice help={help} busy={helping} onStep={() => void takeStep(help.step)} />}
       {!completion.drafting && <InlineModelGuard taskType="reply_drafting" onAssigned={reload} onGoToSettings={onGoToSettings} hint="Assign a reply model so every post gets a drafted reply." />}
 
       {running && (
@@ -343,9 +378,10 @@ export function ScoutPage({ onGoToSettings }: Props) {
                 repostBusy={Boolean(repostBusy[item.evaluation_id])}
               >
                 <ReplyBox
-                  key={quoteTurns[item.evaluation_id] ?? 0}
+                  key={`${quoteTurns[item.evaluation_id] ?? 0}-${draftRound}`}
                   item={item}
-                  canDraft={completion.drafting}
+                  canDraft={canDraft}
+                  onModelProblem={showModelProblem}
                   onDismiss={(reason) => void dismiss(item, reason)}
                   onChanged={refreshQueue}
                 />

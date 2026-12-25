@@ -87,6 +87,14 @@ export interface SessionView {
   posts_scanned: number;
   posts_queued: number;
   summary: SessionSummary | null;
+  why: EmptyReason | null;
+}
+
+export type NextStep = { kind: "open_x" } | { kind: "start_again" } | { kind: "open_models" } | { kind: "open_preferences" } | { kind: "lower_limit"; limit: number };
+
+export interface EmptyReason {
+  message: string;
+  next: NextStep;
 }
 
 export interface ScoutStatus {
@@ -215,6 +223,13 @@ export interface CompletionStatus {
   scoring: boolean;
   drafting: boolean;
   browser_navigation: boolean;
+  problem: ModelProblem | null;
+}
+
+export interface ModelProblem {
+  message: string;
+  fix: "open_models" | "try_again";
+  account_id: string;
 }
 
 export interface ActivityEntry {

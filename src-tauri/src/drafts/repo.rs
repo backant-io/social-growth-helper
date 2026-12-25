@@ -581,6 +581,8 @@ mod tests {
             model_hint: None,
             context: None,
             why_working: None,
+            media: &[],
+            image: None,
         };
         let g = generate(&provider, &r).await.unwrap();
         assert_eq!(g.variants.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), vec!["Use PgBouncer, transaction mode.", "Cap the pool."]);

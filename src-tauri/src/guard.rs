@@ -19,13 +19,17 @@ const MAX_POST_CHARS: usize = 600;
 
 /// Strips control characters and fence look-alikes and caps the length.
 pub fn neutralize(text: &str) -> String {
+    neutralize_up_to(text, MAX_POST_CHARS)
+}
+
+pub fn neutralize_up_to(text: &str, max_chars: usize) -> String {
     let cleaned: String = text
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .map(|c| if c == '<' { '\u{2039}' } else if c == '>' { '\u{203a}' } else { c })
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(MAX_POST_CHARS).collect()
+    collapsed.chars().take(max_chars).collect()
 }
 
 /// True when `text` repeats a run of at least `window` characters from `secret` (a style-guide leak).

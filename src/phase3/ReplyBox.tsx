@@ -5,7 +5,7 @@ import { p3 } from "./api";
 import { enqueueGeneration } from "./genQueue";
 import { charInfo, publishLine } from "./logic";
 import { enqueueSend, waitUntilDraftSettles } from "./sendQueue";
-import type { DraftView, QueueItem } from "./types";
+import type { DraftView, ModelProblem, QueueItem } from "./types";
 import { muted, Notice } from "./ui";
 
 interface Props {
@@ -18,12 +18,13 @@ interface Props {
   openDraft?: () => Promise<DraftView>;
   /** False leaves the box empty until the user asks for a draft. */
   autoDraft?: boolean;
+  onModelProblem?: (problem: ModelProblem) => void;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The reply that sits under a post card: pre-filled, editable in place, one control for a fresh version. */
-export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true }: Props) {
+export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true, onModelProblem }: Props) {
   const evalId = item.evaluation_id;
   const openRef = useRef(openDraft);
   openRef.current = openDraft;
@@ -65,12 +66,14 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
         dirty.current = false;
         setWarnings([]);
       } catch (e) {
-        setError(message(e));
+        const problem = await p3.completionStatus().then((c) => c.problem, () => null);
+        if (problem && onModelProblem) onModelProblem(problem);
+        else setError(problem?.message ?? message(e));
       } finally {
         setGenerating(false);
       }
     },
-    [],
+    [onModelProblem],
   );
 
   useEffect(() => {
