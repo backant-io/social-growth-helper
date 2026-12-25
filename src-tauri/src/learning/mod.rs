@@ -7,6 +7,7 @@ pub mod analyzers;
 pub mod commands;
 pub mod outcomes;
 pub mod patch;
+pub mod readiness;
 pub mod reflection;
 pub mod store;
 pub mod textdiff;

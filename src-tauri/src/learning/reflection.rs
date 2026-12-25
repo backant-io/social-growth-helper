@@ -1,13 +1,11 @@
 //! The reflection pass (LRN-05): runs when you ask for it or when the app opens and a pass is due. There is
 //! no background daemon. It only ever creates proposed insights; it never changes a rubric or style guide
 //! and never touches X.
-//!
-//! The light pass reads edit diffs and dismissals. The deep pass adds outcomes (timing, tier, rubric
-//! evolution, anti-patterns, winners) and, when an analysis model is connected, a model-written synthesis.
 
 use super::analyzers::*;
 use super::outcomes::{self, OutcomeItem};
 use super::patch::{self, Patch};
+use super::readiness;
 use super::store;
 use crate::error::{AppError, AppResult};
 use crate::llm::router::LlmRouter;
@@ -77,6 +75,7 @@ pub struct Signals {
     pub weakest: Vec<OutcomeBrief>,
     pub last_run: Option<ReflectionSummary>,
     pub proposed: i64,
+    pub missing: Vec<String>,
 }
 
 fn brief(i: &OutcomeItem) -> OutcomeBrief {
@@ -116,13 +115,15 @@ pub fn compute_signals(conn: &Connection, profile_id: &str) -> AppResult<Signals
     let min = store::min_sample(conn)?;
     let mut scored: Vec<&OutcomeItem> = items.iter().filter(|i| i.normalized.is_some()).collect();
     scored.sort_by(|a, b| b.normalized.partial_cmp(&a.normalized).unwrap());
+    let edit = edit_report(&samples);
     Ok(Signals {
+        missing: readiness::missing_data(conn, profile_id, &items, &edit)?,
         published_items: items.len(),
         mature_items: items.iter().filter(|i| i.mature).count(),
         baseline_impressions: baseline,
         min_sample: min,
         low_confidence: items.len() < min,
-        edit: edit_report(&samples),
+        edit,
         dismissal: dismissal_report(&dismissals),
         models: model_report(&samples, &items),
         timing: timing_report(&items),
@@ -144,21 +145,17 @@ fn existing_examples(conn: &Connection, profile_id: &str) -> AppResult<HashSet<S
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Rule-based proposals for the given mode. Pure reads.
-pub fn rule_proposals(conn: &Connection, profile_id: &str, mode: Mode) -> AppResult<Vec<InsightDraft>> {
+pub fn rule_proposals(conn: &Connection, profile_id: &str, items: &[OutcomeItem]) -> AppResult<Vec<InsightDraft>> {
     let style = patch::active_style(conn, profile_id)?;
     let rubric = patch::active_rubric(conn, profile_id)?;
     let samples = load_edit_samples(conn, profile_id, None)?;
     let dismissals = load_dismissals(conn, profile_id, None)?;
     let mut out = edit_insights(&edit_report(&samples), &style);
     out.extend(dismissal_insights(&dismissal_report(&dismissals), &dismissals, &rubric.text));
-    if mode == Mode::Deep {
-        let (items, _) = outcomes::load(conn, profile_id)?;
-        out.extend(timing_insights(&timing_report(&items), &rubric.text));
-        out.extend(rubric_insights(&items, &rubric.text, &niche_topics(conn, profile_id)?));
-        out.extend(flop_insights(&items, &style));
-        out.extend(winner_insights(&items, &existing_examples(conn, profile_id)?));
-    }
+    out.extend(timing_insights(&timing_report(items), &rubric.text));
+    out.extend(rubric_insights(items, &rubric.text, &niche_topics(conn, profile_id)?));
+    out.extend(flop_insights(items, &style));
+    out.extend(winner_insights(items, &existing_examples(conn, profile_id)?));
     Ok(out)
 }
 
@@ -170,7 +167,7 @@ pub fn run(conn: &Connection, profile_id: &str, mode: Mode, extra: Vec<InsightDr
     let (items, _) = outcomes::load(&tx, profile_id)?;
     let published = items.len();
     let used_llm = !extra.is_empty();
-    let mut proposals = rule_proposals(&tx, profile_id, mode)?;
+    let mut proposals = rule_proposals(&tx, profile_id, &items)?;
     proposals.extend(extra);
     let now = now_rfc3339();
     let cycle = now.split('T').next().unwrap_or("").to_string();
@@ -182,10 +179,10 @@ pub fn run(conn: &Connection, profile_id: &str, mode: Mode, extra: Vec<InsightDr
     }
     let mut note = String::new();
     if published < min {
-        note.push_str(&format!("Only {published} published replies so far (minimum {min}); suggestions are marked low confidence. "));
+        note.push_str(&format!("Only {published} published replies so far (minimum {min}){}. ", if created > 0 { "; suggestions are marked low confidence" } else { "" }));
     }
     if created == 0 {
-        note.push_str("Nothing new to suggest. ");
+        note.push_str(&format!("{} ", readiness::why_nothing_new(&tx, profile_id, &items)?));
     }
     if let Some(n) = note_extra {
         note.push_str(n);

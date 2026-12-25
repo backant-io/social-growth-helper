@@ -3,7 +3,7 @@ import { DiffView } from "./DiffView";
 import { InsightCard } from "./InsightCard";
 import { learningApi } from "./api";
 import { diffSummary, targetLabel } from "./model";
-import type { ChangelogEntry, ExampleInfo, Insight, LearningOverview, Patch, ReflectionMode, VersionInfo } from "./types";
+import type { ChangelogEntry, ExampleInfo, Insight, LearningOverview, Patch, ReflectionMode, Signals, VersionInfo } from "./types";
 import { EmptyBlock, LoadingBlock, Notice, Page, PageHeader, Tabs } from "../components/ui";
 import { btn, btnPrimary, panel } from "./ui";
 
@@ -16,6 +16,11 @@ interface Props {
 function fmtDate(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function emptyText({ missing, last_run }: Signals): string {
+  if (missing.length > 0) return missing.join(" ");
+  return last_run ? `No new pattern in your results. Last checked ${fmtDate(last_run.started_at)}.` : "Press Reflect to look for suggestions.";
 }
 
 export function LearningPage({ onProposedChange }: Props) {
@@ -53,7 +58,7 @@ export function LearningPage({ onProposedChange }: Props) {
   const reflect = (mode: ReflectionMode) =>
     run(async () => {
       const r = await learningApi.reflect(mode);
-      return r.insights_created > 0 ? `${r.insights_created} new suggestion(s). ${r.note}` : r.note;
+      return r.insights_created > 0 ? `${r.insights_created} new ${r.insights_created === 1 ? "suggestion" : "suggestions"}. ${r.note}` : r.note;
     });
 
   const accept = (i: Insight, edited: Patch | null) =>
@@ -102,8 +107,8 @@ export function LearningPage({ onProposedChange }: Props) {
       {tab === "suggestions" && (
         <div className="space-y-3" role="tabpanel" aria-label="Suggestions">
           {data.proposed.length === 0 ? (
-            <EmptyBlock title="Nothing to review">
-              {signals.last_run ? `Last checked ${fmtDate(signals.last_run.started_at)}.` : "Press Reflect to look for suggestions."}
+            <EmptyBlock title={signals.missing.length > 0 ? "Not enough data yet" : "Nothing to review"}>
+              {message ? null : emptyText(signals)}
             </EmptyBlock>
           ) : (
             data.proposed.map((i) => <InsightCard key={i.id} insight={i} busy={busy} onAccept={accept} onReject={reject} />)
