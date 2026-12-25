@@ -3,7 +3,7 @@
 //! Tokens live in local app data via `SecretsService`. SQLite stores only `keychain_ref`.
 
 use super::super::{
-    classify_reqwest_error, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
+    classify_reqwest_error, kind_of_http_failure, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
     LlmRole, LlmUsage, ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
 };
 use crate::secrets::SecretsService;
@@ -516,7 +516,7 @@ impl LlmProvider for XaiOAuthProvider {
         }
         if !status.is_success() {
             return Err(LlmError::new(
-                LlmErrorKind::ProviderDown,
+                kind_of_http_failure(status.as_u16(), &body.to_string()),
                 format!("xAI OAuth HTTP {status}: {body}"),
             ));
         }

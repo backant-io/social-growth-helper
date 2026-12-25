@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const REST_AFTER_FAILURE: Duration = Duration::from_secs(300);
+const REJECTIONS_BEFORE_REST: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelChoice {
@@ -38,9 +39,11 @@ fn default_model(account: &ProviderAccount, task: TaskType, except: Option<&str>
 }
 
 fn unattended_choices(primary: &ModelChoice, accounts: &[ProviderAccount], task: TaskType, temperature: Option<f32>) -> Vec<ModelChoice> {
+    let is_paid_already = accounts.iter().any(|a| a.id == primary.account_id && a.billing_lane == BillingLane::Api);
     let mut usable: Vec<&ProviderAccount> = accounts
         .iter()
         .filter(|a| a.provider_type != ProviderType::GrokWeb && (a.id == primary.account_id || !needs_the_user_first(&a.status)))
+        .filter(|a| is_paid_already || a.billing_lane == BillingLane::Subscription)
         .collect();
     usable.sort_by_key(|a| (a.id != primary.account_id, a.billing_lane == BillingLane::Api));
     usable
@@ -85,7 +88,7 @@ enum Scope {
 
 fn scope_of(kind: LlmErrorKind, choice: &ModelChoice) -> Option<Scope> {
     match kind {
-        LlmErrorKind::ProviderDown | LlmErrorKind::RateLimited => Some(Scope::Model(choice.account_id.clone(), choice.model_id.clone())),
+        LlmErrorKind::ProviderDown | LlmErrorKind::RateLimited | LlmErrorKind::RequestRejected => Some(Scope::Model(choice.account_id.clone(), choice.model_id.clone())),
         LlmErrorKind::Offline | LlmErrorKind::AuthExpired | LlmErrorKind::NotLoggedIn | LlmErrorKind::InvalidConfig | LlmErrorKind::BrowserNotRunning => {
             Some(Scope::Account(choice.account_id.clone()))
         }
@@ -96,13 +99,23 @@ fn scope_of(kind: LlmErrorKind, choice: &ModelChoice) -> Option<Scope> {
 #[derive(Default)]
 pub struct RestingModels {
     failures: Mutex<HashMap<Scope, (Instant, LlmError)>>,
+    rejections: Mutex<HashMap<Scope, u32>>,
 }
 
 impl RestingModels {
     pub fn rest(&self, choice: &ModelChoice, error: &LlmError, now: Instant) {
-        if let Some(scope) = scope_of(error.kind, choice) {
-            self.failures.lock().unwrap().insert(scope, (now + REST_AFTER_FAILURE, error.clone()));
+        let Some(scope) = scope_of(error.kind, choice) else { return };
+        if error.kind == LlmErrorKind::RequestRejected && self.count_rejection(&scope) < REJECTIONS_BEFORE_REST {
+            return;
         }
+        self.failures.lock().unwrap().insert(scope, (now + REST_AFTER_FAILURE, error.clone()));
+    }
+
+    fn count_rejection(&self, scope: &Scope) -> u32 {
+        let mut rejections = self.rejections.lock().unwrap();
+        let count = rejections.entry(scope.clone()).or_default();
+        *count += 1;
+        *count
     }
 
     pub fn error(&self, choice: &ModelChoice, now: Instant) -> Option<LlmError> {
@@ -113,19 +126,24 @@ impl RestingModels {
     }
 
     pub fn answered(&self, choice: &ModelChoice) {
+        let model = Scope::Model(choice.account_id.clone(), choice.model_id.clone());
+        self.rejections.lock().unwrap().remove(&model);
         let mut failures = self.failures.lock().unwrap();
         failures.remove(&Scope::Account(choice.account_id.clone()));
-        failures.remove(&Scope::Model(choice.account_id.clone(), choice.model_id.clone()));
+        failures.remove(&model);
     }
 
     pub fn wake_account(&self, id: &str) {
-        self.failures.lock().unwrap().retain(|scope, _| match scope {
+        let is_other = |scope: &Scope| match scope {
             Scope::Account(account) | Scope::Model(account, _) => account != id,
-        });
+        };
+        self.failures.lock().unwrap().retain(|scope, _| is_other(scope));
+        self.rejections.lock().unwrap().retain(|scope, _| is_other(scope));
     }
 
     pub fn wake_all(&self) {
         self.failures.lock().unwrap().clear();
+        self.rejections.lock().unwrap().clear();
     }
 }
 
@@ -148,6 +166,7 @@ impl ModelProblem {
         let (message, fix) = match kind {
             LlmErrorKind::AuthExpired | LlmErrorKind::NotLoggedIn | LlmErrorKind::InvalidConfig => (format!("{label} needs a new sign-in or API key."), ModelFix::OpenModels),
             LlmErrorKind::RateLimited => (format!("{label} is at its usage limit."), ModelFix::OpenModels),
+            LlmErrorKind::RequestRejected => (format!("{label} does not accept the requests of the app."), ModelFix::OpenModels),
             LlmErrorKind::BrowserNotRunning => (format!("{label} needs the X window, and it is closed."), ModelFix::OpenModels),
             LlmErrorKind::UnsetRoute | LlmErrorKind::UnsupportedCapability => (format!("{label} has no model for this work."), ModelFix::OpenModels),
             LlmErrorKind::RateGuardBlocked => ("The AI is at the hourly limit that you set.".to_string(), ModelFix::OpenModels),

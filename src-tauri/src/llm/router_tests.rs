@@ -185,13 +185,51 @@ async fn another_model_of_the_same_account_answers_when_only_the_model_is_down()
 }
 
 #[tokio::test]
+async fn a_subscription_never_changes_to_a_paid_account_that_the_user_did_not_choose() {
+    let (_d, db, router) = setup();
+    add_account(&db, "sub", ProviderType::XaiOAuth);
+    add_account(&db, "api", ProviderType::XaiApi);
+    route(&db, TaskType::ReplyDrafting, ("sub", "grok-4.6"), None);
+    let sub = mock(&router, "sub", ProviderType::XaiOAuth);
+    let api = mock(&router, "api", ProviderType::XaiApi);
+    for _ in 0..2 {
+        sub.push_err(LlmError::new(LlmErrorKind::RateLimited, "429 quota"));
+    }
+    let err = router.complete(&db, basic_req(TaskType::ReplyDrafting), None).await.unwrap_err();
+    assert_eq!((err.kind, api.recorded_calls().len()), (LlmErrorKind::RateLimited, 0));
+    let problem = router.problem(&db.lock().unwrap(), TaskType::ReplyDrafting).unwrap().unwrap();
+    assert_eq!((problem.message.as_str(), problem.fix), ("sub label is at its usage limit.", ModelFix::OpenModels));
+
+    route(&db, TaskType::ReplyDrafting, ("sub", "grok-4.6"), Some(("api", "grok-4.6")));
+    let res = router.complete(&db, basic_req(TaskType::ReplyDrafting), None).await.unwrap();
+    assert_eq!((res.billing_lane, res.used_fallback), (BillingLane::Api, true));
+    assert_eq!(router.problem(&db.lock().unwrap(), TaskType::ReplyDrafting).unwrap(), None);
+}
+
+#[tokio::test]
+async fn one_bad_request_does_not_stop_a_good_model() {
+    let (_d, db, router) = setup();
+    add_account(&db, "api", ProviderType::AnthropicApi);
+    route(&db, TaskType::PostScoring, ("api", "claude-sonnet-4-5"), None);
+    let api = mock(&router, "api", ProviderType::AnthropicApi);
+    for _ in 0..2 {
+        api.push_err(LlmError::new(LlmErrorKind::RequestRejected, "HTTP 400 Bad Request: Could not process image"));
+    }
+    let err = router.complete(&db, basic_req(TaskType::PostScoring), None).await.unwrap_err();
+    assert_eq!((err.kind, api.recorded_calls().len()), (LlmErrorKind::RequestRejected, 2));
+    assert_eq!(router.problem(&db.lock().unwrap(), TaskType::PostScoring).unwrap(), None);
+    let next = router.complete(&db, basic_req(TaskType::PostScoring), None).await.unwrap();
+    assert_eq!((next.model_id.as_str(), next.used_fallback), ("claude-sonnet-4-5", false));
+}
+
+#[tokio::test]
 async fn one_clear_problem_with_one_fix_remains_when_no_model_works() {
     let (_d, db, router) = setup();
     add_account(&db, "cli", ProviderType::ClaudeCli);
-    add_account(&db, "xai", ProviderType::XaiApi);
+    add_account(&db, "xai", ProviderType::XaiOAuth);
     route(&db, TaskType::ReplyDrafting, ("cli", "sonnet"), None);
     let cli = mock(&router, "cli", ProviderType::ClaudeCli);
-    let xai = mock(&router, "xai", ProviderType::XaiApi);
+    let xai = mock(&router, "xai", ProviderType::XaiOAuth);
     cli.push_err(fail(LlmErrorKind::NotLoggedIn));
     xai.push_err(fail(LlmErrorKind::Offline));
 
