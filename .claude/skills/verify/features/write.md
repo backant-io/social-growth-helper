@@ -1,28 +1,28 @@
-# Write a post and put it in the queue
+# Write, queue and keep a post
 
-A user writes a post, puts it in the queue and decides later.
+A user writes a post or a thread and decides later when it goes out.
 
 ## Behaviors
-- An empty text cannot go to the queue. A text above 280 characters cannot be posted.
-- The queue shows the post. Nothing goes out without the dialog `Post this to X?`.
-- `Back` keeps the post in the queue. `Remove` deletes it from the queue.
-
-## Entry points
-- `Creator` home, select a template, `Start blank`.
+- The field is empty and has the focus. An empty text or a text above 280 characters cannot leave the field.
+- Media, emoji and parts belong to one post. One dialog shows all parts of a thread.
+- Post, Queue and Save empty the field.
+- The queue shows the day and the best times. `Move to drafts` keeps the text.
+- Versions of the AI go into the field with one click.
 
 ## Drive
-Command: `node .gate/gate.mjs verify drive creator-queue`
+Command: `node .gate/gate.mjs verify drive write`
 
 | User action | Result that proves it |
 |---|---|
-| Write 281 characters | `281/280`, `Post` is not active |
-| Write a short post, select `Queue` | `Queue · 1` with the text |
-| Select `Post` in the queue, then `Back` | The dialog shows the text, after it the queue still has 1 post |
-| Select `Remove` | The post is not in the queue |
+| Open Write, type 281 characters | `281/280`, `Post` is not active |
+| Add an emoji, an image and a second part, select `Post` | `Post these 2 parts to X?` with both texts and `With 1 image` |
+| `Back`, then `Queue` | `In the queue.`, the field is empty |
+| `Hook ideas`, `Use version 1`, `Save` | The hook is in the field, then `Saved in Drafts.` |
+| Queue: `Best time` | The post is under `Today` or `Tomorrow` |
+| `Move to drafts`, Drafts: `Continue` | Both parts are in the field again |
 
-Evidence: `text-too-long`, `draft-in-queue`, `confirmation`, `removed-from-queue`, `rust.txt`
-Not driven: the confirmation of a post, threads, schedule times, media, drafts of an AI model.
+Evidence: `empty-field`, `text-too-long`, `thread-with-media`, `confirmation-of-a-thread`, `hook-ideas`, `queue-with-a-time`, `drafts`, `rust.txt`
+Not driven: the confirmation of a post, a real AI model.
 
 ## Traps
-- The preview keeps drafts in memory only. A reload deletes them, so this drive cannot prove a restart.
-- Known errors of real publishing: https://github.com/backant-io/social-growth-helper/issues/114
+- The preview keeps drafts in memory only. A reload deletes them, but the typed text stays in the browser.

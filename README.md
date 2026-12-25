@@ -2,9 +2,18 @@
 
 A local desktop app that helps you grow on X without giving up your voice. It is a guideline and a tool: you read, you decide and you click. It does not spam and it does not post AI slop for you.
 
-Phase 1 (this branch) is the foundation: app shell, local database, local app-data secrets, a clean real-Chrome browser driver and the first-run tour. Scout, Reply Studio, Analytics and Learning are empty states for now.
+| Page | What you do there |
+|---|---|
+| Today | See your progress and the next actions |
+| Scout | Reply to posts that fit your topics |
+| Write | Write a post or a thread, queue it, keep drafts |
+| Inbox | Answer replies, mentions and messages |
+| Discover | Start from viral posts, saved posts, profiles and research |
+| Analytics | See your numbers and what worked |
+| Voice | Teach the app how you write |
+| Settings | Connect X and an AI, see the activity |
 
-Phase 5 adds the Creator: it finds posts that over-perform, turns them into reusable formats, and drafts three original versions in your voice. Publishing needs your click. See [docs/phase-5-verification.md](docs/phase-5-verification.md).
+The rules for each page are in [docs/design-system.md](docs/design-system.md).
 
 ## Stack
 

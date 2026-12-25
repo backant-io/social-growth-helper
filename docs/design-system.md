@@ -18,7 +18,7 @@ Monochrome, quiet, typographic. Tokens live in `src/index.css`; components and p
 ## Tokens
 
 - **Type**: Bricolage Grotesque (display: h1-h3, brand), Instrument Sans (body), JetBrains Mono (eyebrows, code). Bundled with `@fontsource-variable/*`, so the CSP needs no network.
-- **Colour**: `--bg`, `--bg-subtle`, `--fg`, `--fg-muted`, `--fg-faint`, `--line`, `--line-strong`. Light and dark follow the OS. The Tailwind `zinc`, `sky`, `violet`, `blue`, `indigo` scales and the status colours are redefined in `@theme`, so every utility resolves to the neutral palette. Use colour only for status.
+- **Colour**: `--bg`, `--bg-subtle`, `--fg`, `--fg-muted`, `--fg-faint`, `--line`, `--line-strong`. Each text has a contrast of 4.5:1 or more on each background; `verify drive design` measures it. Light and dark follow the OS. The Tailwind `zinc`, `sky`, `violet`, `blue`, `indigo` scales and the status colours are redefined in `@theme`, so every utility resolves to the neutral palette. Use colour only for status.
 - **Space and shape**: 4px grid (`--space-*`), small radii (`--radius-*`), 1px borders.
 - **Atmosphere**: `.atmosphere` (top glow and fading dot grid), `.sidebar-surface` (soft gradient). Avoid flat empty areas.
 
@@ -30,13 +30,15 @@ Build every screen from these. Do not hand-roll replacements.
 | --- | --- |
 | `Page` (`wide` for two columns) | Outer wrapper: centred column, `space-y-8`. |
 | `PageHeader` | Title, optional one-line description, optional right-aligned actions (one primary at most). |
-| `Tabs` | Underline tabs for 2 to 4 sibling views of the same subject. |
+| `Tabs` | Underline tabs for 2 to 4 sibling views of the same subject. The arrow keys change the tab. |
 | `Segmented` | A single either/or choice (for example For You / Following). |
 | `Disclosure` | One closed section for rare controls. |
 | `Notice` | Left-bar message for a problem or a result. Only when needed. |
 | `EmptyBlock` / `LoadingBlock` | Empty and loading states. |
-| `panel` | A section with a top rule, not a box. |
-| `btnPrimary`, `btn`, `btnGhost`, `btnDanger`, `input`, `field`, `chip`, `Modal` | Controls. One `btnPrimary` per view. |
+| `panel`, `list` | A section with a top rule, not a box. A list with rules between its rows: text on the left, one `btn` on the right. |
+| `Modal` | A native `dialog`: the focus stays inside, Escape closes it, the focus goes back. Put `data-autofocus` on the first control. |
+| `btnPrimary`, `btn`, `btnGhost`, `btnDanger`, `input`, `field`, `link` | Controls. One `btnPrimary` per view. A tool is never a text link: `link` is only for places outside the page. |
+| `useLoaded` (`src/lib/useLoaded.ts`) | Reads data, reads it again after an event, and keeps the old value when a read fails. |
 
 A typical page:
 
@@ -48,19 +50,32 @@ A typical page:
 </Page>
 ```
 
-## What the app shows today
+## Pages
 
-- **Scout**: Start / Stop, For You / Following, queue. Selected post: angle, Draft reply, View on X, Dismiss.
-- **Reply Studio**: the draft, Copy / Open on X, Regenerate.
-- **Creator**: Write and Sources; no filters.
-- **Learning**: insights with Accept / Dismiss.
-- **Analytics**: the numbers; sync banner only when sync fails.
-- **Style**: Voice, Examples, Try it; limits and version history in disclosures.
-- **Activity**: a plain list that refreshes itself.
-- **Settings**: General (Scout preferences, X window), AI models, Advanced.
+The sidebar has eight pages (`src/components/sections.ts`). `src/lib/place.ts` names each page and tab; every link, shortcut, notification and tour step uses a `Place`.
 
-## Intro, skip and window
+| Page | Job | Tabs |
+| --- | --- | --- |
+| **Today** | See the progress and the next actions, at most five, one button each. When all is done, it says so. | |
+| **Scout** | Reply to posts that Scout found. | |
+| **Write** | Write a post or a thread. The text field is empty and has the focus. Below it: writing help, versions, templates and picked posts. | Write, Queue, Drafts |
+| **Inbox** | Answer people. Each reply has a draft and one click. | Replies, Messages |
+| **Discover** | Find a post to start from. Each post has `Write from this`. | Viral posts, Library, Profiles, Research |
+| **Analytics** | See the numbers and what worked. | Numbers, What worked |
+| **Voice** | Teach the app how the user writes. | Your voice, Replies, Examples, Suggestions |
+| **Settings** | Connect and limit. | General, AI models, Activity, Advanced |
 
-- **Intro**: `Spotlight` (`src/onboarding/Spotlight.tsx`) dims the app and rings the control named by `data-tour`. Click the ring, Enter or arrows advance.
-- **Skip setup**: Skip is on the welcome screen and every step. It unlocks the screens (`isLocked` in `setupSkip.ts`); Settings shows "Finish setup" until the rules are acknowledged. The backend still refuses every X action until then.
+- One text is in the composer at a time (`src/pages/write/compose.ts`). It leaves by Post, Queue or Save, and then the field is empty again. The text survives a change of the page and a restart.
+- Post always opens `PostDialog` with the exact text. A thread has one dialog for all parts.
+- A failure is one sentence and one button. Text that the user wrote stays.
+
+## Keyboard
+
+`Cmd/Ctrl+K` finds a page or an action. `Cmd/Ctrl+1` to `8` opens a page. `Cmd/Ctrl+Enter` posts or replies. `?` shows all shortcuts (`SHORTCUTS` in `src/phase3/logic.ts`). `verify drive keyboard` uses the app without a mouse.
+
+## Setup, tour and window
+
+- **Tour**: `Spotlight` (`src/onboarding/Spotlight.tsx`) dims the app and rings one sidebar item for each page. Click the ring, Enter or arrows advance.
+- **Setup**: rules, topics, X, AI, voice, and then the first Scout session. If X or the AI is missing, the last step names it, and Today shows it until it is done.
+- **Skip setup**: Skip is on the welcome screen and every step. It unlocks the screens (`isLocked` in `setupSkip.ts`); Today shows "Finish setup" until the rules are acknowledged. The backend still refuses every X action until then.
 - **Window menu**: the default in-window menu is removed on Linux and Windows; macOS keeps its system menu bar.
