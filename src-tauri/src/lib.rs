@@ -320,6 +320,7 @@ pub fn run() {
             growth::commands::growth_library_candidate,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
+            growth::commands::growth_follow_up,
             today::commands::today_summary,
             today::commands::today_set_goals,
             inbox::commands::inbox_list,

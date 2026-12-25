@@ -1,7 +1,7 @@
 //! Tauri commands for Creator > Growth hacking. Opening a view reads SQLite only; browser reads and the Follow
 //! action happen on explicit clicks (or in the paced background worker).
 
-use super::{first_hour, get_settings, library, library_picks, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
+use super::{first_hour, follow_up, get_settings, library, library_picks, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
 use crate::drafts::repo::{self as drepo, DraftView};
 use crate::error::{AppError, AppResult};
 use crate::phase3::Phase3;
@@ -297,4 +297,9 @@ pub fn growth_what_worked(state: State<'_, AppState>) -> AppResult<what_worked::
 #[tauri::command]
 pub fn growth_own_post_candidate(state: State<'_, AppState>, post_id: String) -> AppResult<String> {
     what_worked::own_candidate(&state.db.lock().unwrap(), &state.profile_id, &post_id)
+}
+
+#[tauri::command]
+pub fn growth_follow_up(state: State<'_, AppState>, post_id: String) -> AppResult<Option<follow_up::FollowUp>> {
+    follow_up::offer(&state.db.lock().unwrap(), &state.profile_id, &post_id, now_unix())
 }

@@ -18,7 +18,7 @@ const EARLY_BELOW: usize = 10;
 const MIN_GROUP: usize = 2;
 
 /// Same spirit as Research `Sample.weighted`: replies and saves beat likes; reposts still count.
-fn depth_weighted(p: &OwnPost) -> f64 {
+pub(super) fn depth_weighted(p: &OwnPost) -> f64 {
     5.0 * p.replies as f64 + p.reposts as f64 + 3.5 * p.bookmarks as f64 + 0.7 * p.likes as f64
 }
 
