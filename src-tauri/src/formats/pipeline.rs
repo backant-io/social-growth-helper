@@ -4,16 +4,20 @@
 //! scan, or a manual add. It costs one arithmetic check and one insert, so it can run on every post.
 //! Model calls happen only in [`process_candidate`], on demand.
 
+use super::backlog;
 use super::cluster::{find_match, MERGE_THRESHOLD};
 use super::detect::{evaluate, PostMetrics, PostSignals, ViralThresholds, ViralVerdict};
 use super::extract::{extract_blueprint, ExtractError};
-use super::llm::{LlmError, StructuredLlm};
+use super::llm::StructuredLlm;
 use super::repo::{self, Candidate, FormatRecord, FormatSource, NewCandidate};
 use crate::error::{AppError, AppResult};
 use crate::scout::model::MediaItem;
+use crate::util::now_epoch_secs;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::Mutex;
+
+pub(super) const ADDED_BY_HAND: &str = "Added by hand; it is below the automatic viral thresholds.";
 
 #[derive(Debug, Clone, Default)]
 pub struct PostInput {
@@ -75,7 +79,7 @@ pub fn consider_post(
     }
     let mut reasons = verdict.reasons.clone();
     if !verdict.flagged {
-        reasons.push("Added by hand; it is below the automatic viral thresholds.".into());
+        reasons.push(ADDED_BY_HAND.into());
     }
     let candidate = repo::insert_candidate(
         conn,
@@ -127,8 +131,7 @@ pub async fn process_candidate(
     let blueprint = match extract_blueprint(llm, &candidate.text).await {
         Ok(bp) => bp,
         Err(e) => {
-            // A missing model is the user's to fix, not a property of the post, so the candidate stays pending.
-            if !matches!(e, ExtractError::Llm(LlmError::NoModel(_))) {
+            if let ExtractError::Invalid(_) = e {
                 let conn = db.lock().unwrap();
                 repo::set_candidate_status(&conn, profile_id, candidate_id, "failed", None, Some(&e.to_string()))?;
             }
@@ -162,27 +165,33 @@ pub struct BatchSummary {
     pub created: usize,
     pub merged: usize,
     pub failed: usize,
-    /// Set when the batch stopped early because no model is chosen.
     pub stopped_reason: Option<String>,
 }
 
 pub async fn process_pending(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, limit: usize) -> AppResult<BatchSummary> {
-    let pending = {
+    let mut best = {
         let conn = db.lock().unwrap();
-        repo::list_candidates(&conn, profile_id, "pending", limit)?
+        backlog::tidy(&conn, profile_id, now_epoch_secs())?;
+        backlog::waiting(&conn, profile_id)?
     };
+    best.truncate(limit);
+    process(db, profile_id, llm, best).await
+}
+
+pub(super) async fn process(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, posts: Vec<Candidate>) -> AppResult<BatchSummary> {
     let mut summary = BatchSummary::default();
-    for c in pending {
+    for c in posts {
         match process_candidate(db, profile_id, llm, &c.id).await {
             Ok(p) if p.merged => summary.merged += 1,
             Ok(_) => summary.created += 1,
             Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("No model is chosen") {
-                    summary.stopped_reason = Some(msg);
-                    break;
+                let stored = repo::get_candidate(&db.lock().unwrap(), profile_id, &c.id)?;
+                if stored.is_some_and(|c| c.status == "failed") {
+                    summary.failed += 1;
+                    continue;
                 }
-                summary.failed += 1;
+                summary.stopped_reason = Some(format!("{}.", e.to_string().trim_end_matches('.')));
+                break;
             }
         }
     }
@@ -273,6 +282,20 @@ mod tests {
         assert!(summary.stopped_reason.unwrap().contains("No model is chosen"));
         let conn = db.lock().unwrap();
         assert_eq!(repo::list_candidates(&conn, &pid, "pending", 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_does_not_answer_stops_the_batch_and_loses_no_post() {
+        let (conn, pid, _d) = db();
+        for id in ["1", "2", "3"] {
+            consider_post(&conn, &pid, &post(id, 900, 2_000), PostSource::Scout, &ViralThresholds::default(), false).unwrap();
+        }
+        let db = Mutex::new(conn);
+        let llm = ScriptedLlm::with(vec![Err("service not available"); 3]);
+        let summary = process_pending(&db, &pid, &llm, 10).await.unwrap();
+        assert!(summary.stopped_reason.unwrap().contains("service not available"));
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "no series of failures");
+        assert_eq!(repo::list_candidates(&db.lock().unwrap(), &pid, "pending", 10).unwrap().len(), 3);
     }
 
     #[tokio::test]

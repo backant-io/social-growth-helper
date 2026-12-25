@@ -63,6 +63,15 @@ async fn tick(app: &AppHandle) {
     if let Some(handle) = next {
         let _ = read_and_store(app, &handle, false).await;
     }
+    match crate::formats::backlog::prepare_new(&state.db, &state.profile_id, state.llm.as_ref(), now).await {
+        Ok(batch) if batch.created + batch.merged > 0 => log::info!("templates: {} new, {} matched one in the library", batch.created, batch.merged),
+        Ok(batch) => {
+            if let Some(why) = batch.stopped_reason {
+                log::warn!("templates: the next batch is tomorrow ({why})");
+            }
+        }
+        Err(e) => log::error!("templates: the waiting viral posts were not read ({e})"),
+    }
 }
 
 /// Reads replies under each post. Returns how many replies are new. Errors are stored per post, never raised.
