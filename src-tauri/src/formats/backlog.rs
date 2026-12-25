@@ -21,7 +21,7 @@ fn has_structure(text: &str) -> bool {
 }
 
 fn by_hand(c: &Candidate) -> bool {
-    c.reasons.iter().any(|r| r == ADDED_BY_HAND)
+    c.reasons.iter().any(|r| r.starts_with(ADDED_BY_HAND))
 }
 
 fn ranked(conn: &Connection, profile_id: &str) -> AppResult<Vec<(bool, Candidate)>> {
@@ -43,7 +43,7 @@ pub fn tidy(conn: &Connection, profile_id: &str, now: i64) -> AppResult<usize> {
     let mut kept = 0;
     let mut left = 0;
     for (_, c) in ranked(conn, profile_id)? {
-        if c.created_at > too_old && (by_hand(&c) || (has_structure(&c.text) && kept < MAX_WAITING)) {
+        if by_hand(&c) || (c.created_at > too_old && has_structure(&c.text) && kept < MAX_WAITING) {
             kept += 1;
             continue;
         }
@@ -79,6 +79,8 @@ mod tests {
     use super::*;
     use crate::formats::detect::PostMetrics;
     use crate::formats::llm::testing::ScriptedLlm;
+    use crate::formats::llm::{JsonRequest, LlmError};
+    use crate::formats::pipeline::{PostInput, PostSource};
     use crate::formats::repo::testing::db;
     use crate::formats::repo::NewCandidate;
     use crate::storage::repo::{save_preferences, Preferences};
@@ -145,11 +147,60 @@ mod tests {
         for i in 0..60 {
             add(&conn, &pid, &format!("1{i}"), "My cat sleeps on the keyboard all day long", 90.0, 1);
         }
-        let mine = crate::formats::pipeline::PostInput { platform_post_id: "mine".into(), author_handle: "bob".into(), text: "Short one".into(), ..Default::default() };
-        pipeline::consider_post(&conn, &pid, &mine, pipeline::PostSource::Manual, &Default::default(), true).unwrap();
+        let mine = PostInput { platform_post_id: "mine".into(), author_handle: "bob".into(), text: "Short one".into(), ..Default::default() };
+        pipeline::consider_post(&conn, &pid, &mine, PostSource::Manual, &Default::default(), true).unwrap();
         conn.execute("UPDATE format_candidates SET created_at = ?1 WHERE platform_post_id = 'mine'", [format_unix(NOW)]).unwrap();
         tidy(&conn, &pid, NOW).unwrap();
         assert_eq!(ids(waiting(&conn, &pid).unwrap())[0], "mine");
+    }
+
+    #[test]
+    fn a_strong_post_that_the_user_added_by_hand_stays_also_after_weeks() {
+        let (conn, pid, _d) = db();
+        let strong = PostMetrics { likes: 9_000, ..Default::default() };
+        let mine = PostInput { platform_post_id: "mine".into(), author_handle: "bob".into(), author_followers: Some(1_000), text: "Ship it. Now.".into(), metrics: strong.clone(), ..Default::default() };
+        let found = PostInput { platform_post_id: "found".into(), ..mine.clone() };
+        assert!(pipeline::consider_post(&conn, &pid, &mine, PostSource::Manual, &Default::default(), true).unwrap().verdict.flagged);
+        pipeline::consider_post(&conn, &pid, &found, PostSource::Manual, &Default::default(), false).unwrap();
+        conn.execute("UPDATE format_candidates SET created_at = ?1", [format_unix(NOW - 60 * DAY)]).unwrap();
+        assert_eq!(tidy(&conn, &pid, NOW).unwrap(), 1, "a post from a search is not a post that the user added");
+        assert_eq!(ids(waiting(&conn, &pid).unwrap()), ["mine"]);
+    }
+
+    struct SlowModel(ScriptedLlm);
+
+    #[async_trait::async_trait]
+    impl StructuredLlm for SlowModel {
+        async fn complete_json(&self, req: JsonRequest) -> Result<String, LlmError> {
+            let answer = self.0.complete_json(req).await;
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            answer
+        }
+    }
+
+    #[tokio::test]
+    async fn two_batches_at_the_same_time_send_each_post_to_the_model_one_time() {
+        let (conn, pid, _d) = db();
+        for i in 0..5 {
+            add(&conn, &pid, &format!("5{i}"), "Rust taught our team to ship with less fear", 50.0 + i as f64, 0);
+        }
+        conn.execute("UPDATE format_candidates SET created_at = ?1", [crate::util::now_rfc3339()]).unwrap();
+        let db = Mutex::new(conn);
+        let replies: Vec<String> = (0..20).map(template).collect();
+        let llm = SlowModel(ScriptedLlm::with(replies.iter().map(|r| Ok(r.as_str())).collect()));
+        let now = crate::util::now_epoch_secs();
+        let clicked = repo::list_candidates(&db.lock().unwrap(), &pid, "pending", 1).unwrap().remove(0);
+
+        let (a, b, one) = tokio::join!(prepare_new(&db, &pid, &llm, now), pipeline::process_pending(&db, &pid, &llm, 5), pipeline::process_candidate(&db, &pid, &llm, &clicked.id));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(llm.0.requests.lock().unwrap().len(), 5);
+        assert_eq!((a.stopped_reason, b.stopped_reason), (None, None));
+        let stored = repo::get_candidate(&db.lock().unwrap(), &pid, &clicked.id).unwrap().unwrap();
+        assert_eq!(one.unwrap().format.id, stored.format_id.unwrap(), "a click on a post that is ready opens its template");
+        let formats = repo::list_formats(&db.lock().unwrap(), &pid, true, repo::FormatSort::Recent).unwrap();
+        assert_eq!(formats.iter().map(|f| f.observation_count).sum::<i64>(), 5, "each post counts one time");
     }
 
     #[tokio::test]

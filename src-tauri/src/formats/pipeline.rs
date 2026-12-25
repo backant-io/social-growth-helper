@@ -17,7 +17,8 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::Mutex;
 
-pub(super) const ADDED_BY_HAND: &str = "Added by hand; it is below the automatic viral thresholds.";
+pub(super) const ADDED_BY_HAND: &str = "Added by hand";
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Default)]
 pub struct PostInput {
@@ -78,8 +79,8 @@ pub fn consider_post(
         return Ok(Detection { verdict, candidate: None, already_known: false });
     }
     let mut reasons = verdict.reasons.clone();
-    if !verdict.flagged {
-        reasons.push(ADDED_BY_HAND.into());
+    if force {
+        reasons.push(format!("{ADDED_BY_HAND}{}", if verdict.flagged { "." } else { "; it is below the automatic viral thresholds." }));
     }
     let candidate = repo::insert_candidate(
         conn,
@@ -120,12 +121,19 @@ pub async fn process_candidate(
     llm: &dyn StructuredLlm,
     candidate_id: &str,
 ) -> Result<Processed, AppError> {
-    let candidate = {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    extract(db, profile_id, llm, candidate_id).await
+}
+
+async fn extract(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, candidate_id: &str) -> AppResult<Processed> {
+    let (candidate, ready) = {
         let conn = db.lock().unwrap();
-        repo::get_candidate(&conn, profile_id, candidate_id)?.ok_or_else(|| AppError::Validation("candidate not found".into()))?
+        let candidate = repo::get_candidate(&conn, profile_id, candidate_id)?.ok_or_else(|| AppError::Validation("candidate not found".into()))?;
+        let ready = candidate.format_id.as_deref().map(|id| repo::get_format(&conn, profile_id, id)).transpose()?.flatten();
+        (candidate, ready)
     };
-    if candidate.status == "extracted" {
-        return Err(AppError::Validation("this post has already been turned into a format".into()));
+    if let Some(format) = ready {
+        return Ok(Processed { candidate_id: candidate_id.to_string(), format, merged: true, similarity: None });
     }
 
     let blueprint = match extract_blueprint(llm, &candidate.text).await {
@@ -181,7 +189,12 @@ pub async fn process_pending(db: &Mutex<Connection>, profile_id: &str, llm: &dyn
 pub(super) async fn process(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, posts: Vec<Candidate>) -> AppResult<BatchSummary> {
     let mut summary = BatchSummary::default();
     for c in posts {
-        match process_candidate(db, profile_id, llm, &c.id).await {
+        let _turn = ONE_AT_A_TIME.lock().await;
+        let status = repo::get_candidate(&db.lock().unwrap(), profile_id, &c.id)?.map(|c| c.status);
+        if status.as_deref() != Some("pending") {
+            continue;
+        }
+        match extract(db, profile_id, llm, &c.id).await {
             Ok(p) if p.merged => summary.merged += 1,
             Ok(_) => summary.created += 1,
             Err(e) => {
