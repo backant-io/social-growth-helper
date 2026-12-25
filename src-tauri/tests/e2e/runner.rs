@@ -27,26 +27,34 @@ pub fn main() {
     }
     let at_once = std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2).clamp(2, 6);
     let (total, start) = (names.len(), Instant::now());
-    let (waiting, failed) = (Mutex::new(names), Mutex::new(vec![]));
+    let (waiting, ended) = (Mutex::new(names), Mutex::new(vec![]));
     std::thread::scope(|scope| {
         for _ in 0..at_once {
             scope.spawn(|| loop {
                 let Some(name) = waiting.lock().unwrap().pop_front() else { return };
-                if !passes(name) {
-                    failed.lock().unwrap().push(name);
-                }
+                let end = run_alone(name);
+                ended.lock().unwrap().push((name, end));
             });
         }
     });
-    let failed = failed.into_inner().unwrap();
-    println!("e2e: {} of {total} parts passed in {} s", total - failed.len(), start.elapsed().as_secs());
-    if !failed.is_empty() {
+    let ended = ended.into_inner().unwrap();
+    let of = |end: End| ended.iter().filter(|(_, e)| *e == end).map(|(name, _)| *name).collect::<Vec<_>>();
+    let (passed, not_built, failed) = (of(End::Passed), of(End::NotBuilt), of(End::Failed));
+    println!("e2e: {total} parts in {} s: {} passed, {} not built yet, {} failed", start.elapsed().as_secs(), passed.len(), not_built.len(), failed.len());
+    if passed.len() + not_built.len() != total {
         println!("e2e: failed: {}", failed.join(", "));
         std::process::exit(1);
     }
 }
 
-fn passes(name: &str) -> bool {
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Passed,
+    NotBuilt,
+    Failed,
+}
+
+fn run_alone(name: &str) -> End {
     let start = Instant::now();
     let home = tempfile::Builder::new().prefix("sgh-e2e-").tempdir_in(INTERNAL_DISK).expect("a temporary folder");
     let done = Command::new(std::env::current_exe().expect("this program"))
@@ -58,16 +66,16 @@ fn passes(name: &str) -> bool {
         .expect("the part starts");
     close_app_owned_profiles_now(&AppPaths::under(desk::data_dir(home.path())).managed_browser_profile_dirs());
     let text = [done.stdout, done.stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).concat();
-    let (passed, word) = match (done.status.code(), NOT_BUILT_YET.contains(&name)) {
-        (Some(0), false) => (true, "ok"),
-        (Some(0), true) => (false, "FAILED: it is built now, so delete it from NOT_BUILT_YET in parts.rs"),
-        (Some(desk::NOT_BUILT), true) => (true, "NOT BUILT YET"),
-        (Some(desk::NOT_BUILT), false) => (false, "FAILED: a command is missing"),
-        _ => (false, "FAILED"),
+    let (end, word) = match (done.status.code(), NOT_BUILT_YET.contains(&name)) {
+        (Some(0), false) => (End::Passed, "ok"),
+        (Some(0), true) => (End::Failed, "FAILED: it is built now, so delete it from NOT_BUILT_YET in parts.rs"),
+        (Some(desk::NOT_BUILT), true) => (End::NotBuilt, "NOT BUILT YET"),
+        (Some(desk::NOT_BUILT), false) => (End::Failed, "FAILED: it is not built"),
+        _ => (End::Failed, "FAILED"),
     };
     println!("test {name} ... {word} ({} s)", start.elapsed().as_secs());
-    if word != "ok" {
+    if end != End::Passed {
         text.lines().for_each(|line| println!("    {line}"));
     }
-    passed
+    end
 }
