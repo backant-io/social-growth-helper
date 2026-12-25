@@ -291,7 +291,7 @@ pub fn mark_published(conn: &Connection, profile_id: &str, id: &str, url: Option
 /// `unconfirmed` means the post button was clicked but success was not seen: it may be live, so it is never retried automatically.
 pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str, unconfirmed: bool) -> AppResult<()> {
     conn.execute(
-        "UPDATE ogc_drafts SET status=?1, error_message=?2 WHERE id=?3 AND profile_id=?4",
+        "UPDATE ogc_drafts SET status=?1, error_message=?2 WHERE id=?3 AND profile_id=?4 AND status NOT IN ('discarded', 'published', 'unconfirmed')",
         params![if unconfirmed { "unconfirmed" } else { "failed" }, message, id, profile_id],
     )?;
     Ok(())

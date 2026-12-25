@@ -165,21 +165,25 @@ pub fn check_thread(conn: &Connection, profile_id: &str, parts: &[(String, Confi
     if parts.len() < 2 {
         return Err(AppError::Validation("A thread needs at least two parts.".into()));
     }
+    let mut before: Option<ogc::OgcDraft> = None;
     for (i, (draft_id, seen)) in parts.iter().enumerate() {
         let draft = ogc::get(conn, profile_id, draft_id)?.ok_or_else(|| AppError::Validation(format!("Part {} was not found.", i + 1)))?;
-        if draft.status == "published" {
-            continue;
-        }
         let in_part = |e: AppError| match e {
             AppError::Validation(why) => AppError::Validation(format!("Part {}: {why}", i + 1)),
             other => other,
         };
+        if draft.status == "published" {
+            crate::creator::queue::require_answer_to(conn, &draft, before.as_ref()).map_err(in_part)?;
+            before = Some(draft);
+            continue;
+        }
         if parts[..i].iter().any(|(id, earlier)| id == draft_id || attempts::same_text(&earlier.text, &seen.text)) {
             return Err(in_part(AppError::Validation("It has the same text as an earlier part.".into())));
         }
         require_own_post_can_go_out(conn, profile_id, draft_id, &seen.text, max_chars, kill_engaged).map_err(in_part)?;
         ogc::check_claim(&draft, &seen.text, max_chars).map_err(in_part)?;
         ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
+        before = Some(draft);
     }
     Ok(())
 }

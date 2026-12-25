@@ -16,6 +16,8 @@ use crate::state::AppState;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 use tauri::{AppHandle, State};
 
 #[derive(Serialize)]
@@ -243,25 +245,44 @@ pub async fn creator_publish_thread(state: State<'_, AppState>, p3: State<'_, Ph
     if ids.len() != expected_texts.len() {
         return Err(AppError::Validation("Each part of the thread needs its confirmed text.".into()));
     }
-    let _turn = p3.wait_for_publish_turn().await;
+    let _job = state.jobs.register("Posting a thread");
     let repeat_ok = repeat_ok.unwrap_or(false);
     let parts: Vec<_> = ids.iter().cloned().zip(expected_texts.into_iter().map(|text| gate::ConfirmedPost { text, repeat_ok })).collect();
     {
+        let _turn = p3.wait_for_publish_turn().await;
         let db = state.db.lock().unwrap();
         let settings = super::get_settings(&db)?;
         gate::check_thread(&db, &state.profile_id, &parts, settings.max_chars, p3.kill.is_engaged())?;
         queue::keep_as_thread(&db, &state.profile_id, &ids)?;
     }
+    let mut before = None;
     for (id, seen) in &parts {
-        if !publish_part(&state, &p3, id, &seen.text).await? {
+        wait_between_parts(&state, &p3, id).await?;
+        let _turn = p3.wait_for_publish_turn().await;
+        if !publish_part(&state, &p3, before, id, &seen.text).await? {
             break;
         }
+        before = Some(id.as_str());
     }
     let db = state.db.lock().unwrap();
     ids.iter().map(|id| drafts::get(&db, &state.profile_id, id)?.ok_or_else(|| AppError::Other("draft vanished".into()))).collect()
 }
 
-async fn publish_part(state: &AppState, p3: &Phase3, id: &str, text: &str) -> AppResult<bool> {
+async fn wait_between_parts(state: &AppState, p3: &Phase3, id: &str) -> AppResult<()> {
+    let secs = {
+        let db = state.db.lock().unwrap();
+        if drafts::get(&db, &state.profile_id, id)?.is_some_and(|d| d.status == "published") {
+            return Ok(());
+        }
+        let before = queue::previous_part(&db, &state.profile_id, id)?;
+        let gap = super::get_settings(&db)?.thread_delay_sec;
+        queue::thread_wait_remaining(before.and_then(|d| d.published_at).as_deref(), crate::util::now_epoch_secs(), gap)
+    };
+    p3.kill.sleep(Duration::from_secs(secs.into()), &AtomicBool::new(false)).await;
+    Ok(())
+}
+
+async fn publish_part(state: &AppState, p3: &Phase3, before: Option<&str>, id: &str, text: &str) -> AppResult<bool> {
     let alive = p3.publish.keep_alive(id);
     let approval = {
         let db = state.db.lock().unwrap();
@@ -269,7 +290,13 @@ async fn publish_part(state: &AppState, p3: &Phase3, id: &str, text: &str) -> Ap
             return Ok(true);
         }
         let max_chars = super::get_settings(&db)?.max_chars;
-        match gate::approve_top_level(&db, &state.profile_id, id, text, max_chars, p3.kill.is_engaged()) {
+        let is_in_place = queue::previous_part(&db, &state.profile_id, id)?.map(|d| d.id).as_deref() == before;
+        let approval = if is_in_place {
+            gate::approve_top_level(&db, &state.profile_id, id, text, max_chars, p3.kill.is_engaged())
+        } else {
+            Err(AppError::Validation("The thread changed after you confirmed it. Look at it and confirm again.".into()))
+        };
+        match approval {
             Ok(approval) => approval,
             Err(why) => {
                 drafts::mark_failed(&db, &state.profile_id, id, &why.to_string(), false)?;

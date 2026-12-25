@@ -6,9 +6,9 @@
 //!
 //! Thread Delay (roadmap P2): when several drafts are queued as one thread, later slots are spaced
 //! by the user-set gap, and publishing a later part waits that gap after the previous part posted.
-//! The delay never auto-sends — each part still needs Post + confirm.
 
 use super::drafts::{self, OgcDraft};
+use crate::drafts::attempts::{self, Standing};
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
 use crate::util::{format_unix, new_id, now_epoch_secs, now_rfc3339};
@@ -144,7 +144,9 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
     let mut out = Vec::with_capacity(draft_ids.len());
     for (i, draft_id) in draft_ids.iter().enumerate() {
         let draft = drafts::get(conn, profile_id, draft_id)?.ok_or_else(|| AppError::Validation("draft not found".into()))?;
-        if !queueable(&draft.status) && draft.status != "published" {
+        if draft.status == "published" {
+            require_answer_to(conn, &draft, out.last().map(|item: &QueueItem| &item.draft))?;
+        } else if !queueable(&draft.status) {
             return Err(AppError::Validation(format!("a {} draft cannot be queued", draft.status)));
         }
         if draft.edited_text.trim().is_empty() {
@@ -163,6 +165,15 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
         out.push(load_item(conn, profile_id, &id)?);
     }
     Ok(out)
+}
+
+pub fn require_answer_to(conn: &Connection, posted: &OgcDraft, before: Option<&OgcDraft>) -> AppResult<()> {
+    let Some(before) = before else { return Ok(()) };
+    let before_id = before.published_url.as_deref().and_then(drafts::extract_status_id_from_url);
+    match attempts::standing(conn, &posted.id)? {
+        Standing::OnX(on_x) if before_id.is_some_and(|id| id == on_x.submission.target_post_id) => Ok(()),
+        _ => Err(AppError::Validation("It is already on X as a separate post. Take it out of the thread.".into())),
+    }
 }
 
 pub fn keep_as_thread(conn: &Connection, profile_id: &str, draft_ids: &[String]) -> AppResult<()> {

@@ -18,10 +18,11 @@ use crate::phase3::Phase3;
 use crate::selectors::sel;
 use crate::state::{AppPaths, AppState};
 use crate::util::now_epoch_secs;
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::test::MockRuntime;
 use tauri::Manager;
 
@@ -47,7 +48,10 @@ struct Site {
     refuses: Option<&'static str>,
     hides_links: bool,
     says: Option<Value>,
+    after_the_first_part: Option<InBetween>,
 }
+
+type InBetween = Box<dyn FnOnce(&Connection, &str) + Send>;
 
 #[derive(Clone, Default)]
 struct Page(Arc<Mutex<Site>>);
@@ -157,8 +161,17 @@ impl JobRunner for Runner<'_> {
         let browser = BrowserService::new(Box::new(self.2.clone()));
         let ms = Duration::from_millis(2);
         let env = PublishEnv { db: &self.0.db, browser: &browser, kill: &self.1.kill, sink: &NullSink, profile_id: &self.0.profile_id, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
-        execute_top_level(&env, a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await
+        let result = execute_top_level(&env, a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await;
+        let in_between = self.2 .0.lock().unwrap().after_the_first_part.take();
+        if let Some(change) = in_between {
+            change(&self.0.db.lock().unwrap(), &self.0.profile_id);
+        }
+        result
     }
+}
+
+fn set_thread_gap(conn: &Connection, thread_delay_sec: u32) {
+    crate::creator::save_settings(conn, &crate::creator::CreatorSettings { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec }).unwrap();
 }
 
 struct App {
@@ -174,6 +187,7 @@ fn app(parts: &[&str]) -> App {
     let (conn, _) = crate::storage::open(&paths.db_path, &paths.backup_dir).unwrap();
     let pid = crate::storage::repo::ensure_default_profile(&conn, "/tmp/p").unwrap();
     acknowledge(&conn);
+    set_thread_gap(&conn, 0);
     let chrome = dir.path().join("fake-browser");
     std::fs::write(&chrome, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&chrome, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -208,6 +222,13 @@ impl App {
 
     fn on_x(&self) -> Vec<(String, Option<String>)> {
         self.page.0.lock().unwrap().posts.iter().map(|p| (p.text.clone(), p.answers.clone())).collect()
+    }
+
+    async fn first_part_is_on_x(&self, p3: &Phase3) {
+        while self.on_x().is_empty() {
+            drop(p3.wait_for_publish_turn().await);
+            tokio::task::yield_now().await;
+        }
     }
 
     fn queued(&self) -> Vec<String> {
@@ -263,7 +284,6 @@ async fn a_part_that_is_posted_alone_from_the_queue_still_answers_the_part_befor
     let a = app(&PARTS);
     let st = a.app.state::<AppState>();
     queue::enqueue_thread(&st.db.lock().unwrap(), &st.profile_id, &a.ids, 0).unwrap();
-    crate::creator::save_settings(&st.db.lock().unwrap(), &crate::creator::CreatorSettings { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 }).unwrap();
     a.working(async {
         for (id, text) in a.ids.iter().zip(PARTS) {
             let shown = creator_publish(a.app.state(), a.app.state(), id.clone(), text.into(), None).await.unwrap();
@@ -330,4 +350,79 @@ async fn the_kill_switch_stops_a_thread_before_the_next_part() {
     a.app.state::<Phase3>().kill.engage();
     assert!(a.publish(&PARTS).await.unwrap_err().to_string().contains("paused"));
     assert!(a.on_x().is_empty());
+}
+
+#[tokio::test]
+async fn a_part_that_is_already_a_separate_post_cannot_be_in_a_thread() {
+    let a = app(&PARTS);
+    let why = a
+        .working(async {
+            creator_publish(a.app.state(), a.app.state(), a.ids[1].clone(), PARTS[1].into(), None).await.unwrap();
+            a.publish(&PARTS).await.map(|shown| format!("{shown:?}")).unwrap_or_else(|e| e.to_string())
+        })
+        .await;
+    assert!(why.contains("Part 2: It is already on X as a separate post"), "{why}");
+    assert_eq!(a.on_x(), [(PARTS[1].to_string(), None)], "part 1 and part 3 did not go out");
+    let st = a.app.state::<AppState>();
+    assert!(queue::enqueue_thread(&st.db.lock().unwrap(), &st.profile_id, &a.ids, 0).is_err());
+}
+
+#[tokio::test]
+async fn a_part_that_the_user_discards_during_the_thread_stays_discarded() {
+    let a = app(&PARTS);
+    let second = a.ids[1].clone();
+    a.page.0.lock().unwrap().after_the_first_part = Some(Box::new(move |conn, pid| ogc::discard(conn, pid, &second).unwrap()));
+    let shown = a.working(a.publish(&PARTS)).await.unwrap();
+    assert_eq!(statuses(&shown), ["published", "discarded", "draft"]);
+    assert_eq!(a.on_x(), chain(&PARTS[..1]));
+    let st = a.app.state::<AppState>();
+    let waiting = super::needs_answer::list(&st.db.lock().unwrap(), &st.profile_id).unwrap();
+    assert!(waiting.is_empty(), "{waiting:?}");
+}
+
+#[tokio::test]
+async fn a_part_that_leaves_the_queue_during_the_thread_does_not_go_out_as_a_separate_post() {
+    let a = app(&PARTS);
+    let second = a.ids[1].clone();
+    a.page.0.lock().unwrap().after_the_first_part = Some(Box::new(move |conn, pid| {
+        let item = queue::list(conn, pid).unwrap().into_iter().find(|i| i.draft_id == second).unwrap();
+        queue::remove(conn, pid, &item.id).unwrap();
+    }));
+    let shown = a.working(a.publish(&PARTS)).await.unwrap();
+    assert_eq!(a.on_x(), chain(&PARTS[..1]));
+    assert_eq!(statuses(&shown), ["published", "failed", "draft"]);
+    assert!(shown[1].error_message.as_deref().unwrap_or_default().contains("The thread changed"), "{shown:?}");
+}
+
+#[tokio::test]
+async fn the_time_between_the_parts_is_the_time_that_the_user_set_and_other_clicks_do_not_wait() {
+    let a = app(&PARTS[..2]);
+    set_thread_gap(&a.app.state::<AppState>().db.lock().unwrap(), 2);
+    let p3 = a.app.state::<Phase3>();
+    let start = Instant::now();
+    let a_different_click = async {
+        a.first_part_is_on_x(&p3).await;
+        a.on_x().len()
+    };
+    let (shown, parts_on_x_at_the_click) = a.working(async { tokio::join!(a.publish(&PARTS[..2]), a_different_click) }).await;
+    assert_eq!(statuses(&shown.unwrap()), ["published"; 2]);
+    assert_eq!(a.on_x(), chain(&PARTS[..2]));
+    assert!(start.elapsed() >= Duration::from_secs(1), "the app stores times in whole seconds: {:?}", start.elapsed());
+    assert_eq!(parts_on_x_at_the_click, 1, "a different post can go out between two parts");
+}
+
+#[tokio::test]
+async fn the_kill_switch_ends_the_time_between_the_parts() {
+    let a = app(&PARTS);
+    set_thread_gap(&a.app.state::<AppState>().db.lock().unwrap(), 3600);
+    let p3 = a.app.state::<Phase3>();
+    let stop = async {
+        a.first_part_is_on_x(&p3).await;
+        p3.kill.engage();
+    };
+    let (shown, ()) = tokio::time::timeout(Duration::from_secs(10), a.working(async { tokio::join!(a.publish(&PARTS), stop) })).await.unwrap();
+    let shown = shown.unwrap();
+    assert_eq!(statuses(&shown), ["published", "failed", "draft"]);
+    assert!(shown[1].error_message.as_deref().unwrap_or_default().contains("paused"), "{shown:?}");
+    assert_eq!(a.on_x(), chain(&PARTS[..1]));
 }
