@@ -14,6 +14,7 @@ pub mod layout;
 pub mod creator;
 pub mod formats;
 pub mod growth;
+pub mod inbox;
 pub mod lifecycle;
 pub mod llm;
 pub mod logging;
@@ -33,6 +34,7 @@ pub mod selectors;
 pub mod state;
 pub mod storage;
 pub mod style;
+pub mod today;
 mod tray;
 pub mod util;
 
@@ -318,6 +320,11 @@ pub fn run() {
             growth::commands::growth_library_candidate,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
+            today::commands::today_summary,
+            today::commands::today_set_goals,
+            inbox::commands::inbox_list,
+            inbox::commands::inbox_check,
+            inbox::commands::inbox_dismiss,
             auto_dm::commands::auto_dm_get_settings,
             auto_dm::commands::auto_dm_save_settings,
             auto_dm::commands::auto_dm_queue,
