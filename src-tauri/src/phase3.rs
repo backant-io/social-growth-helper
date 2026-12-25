@@ -6,6 +6,7 @@ use crate::completion::{CompletionProvider, UnconfiguredProvider};
 use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::error::{AppError, AppResult};
 use crate::publish::queue::PublishQueue;
+use crate::publish::thread::Threads;
 use crate::state::AppState;
 use crate::storage::repo::{get_setting, set_setting};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ pub struct Phase3 {
     completion: RwLock<Arc<dyn CompletionProvider>>,
     pub scout: Mutex<Option<RunningScout>>,
     pub publish: PublishQueue,
+    pub threads: Threads,
     publish_start: tokio::sync::Mutex<()>,
     clicks_waiting: tokio::sync::watch::Sender<usize>,
     notify_targets: Mutex<NotifyTargets>,
@@ -82,6 +84,7 @@ impl Phase3 {
             completion: RwLock::new(Arc::new(UnconfiguredProvider)),
             scout: Mutex::new(None),
             publish: PublishQueue::new(),
+            threads: Threads::default(),
             publish_start: tokio::sync::Mutex::new(()),
             clicks_waiting: tokio::sync::watch::Sender::new(0),
             notify_targets: Mutex::new(NotifyTargets::default()),

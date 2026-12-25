@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 use tauri::test::MockRuntime;
 use tauri::Manager;
 
+#[path = "thread_progress_tests.rs"]
+mod progress;
+
 const PARTS: [&str; 3] = ["Three things I learned.", "First: answer people.", "Second: write it down."];
 const REPLY: f64 = 3.0;
 const POST: f64 = 2.0;
@@ -49,9 +52,11 @@ struct Site {
     hides_links: bool,
     says: Option<Value>,
     after_the_first_part: Option<InBetween>,
+    while_it_types: Option<(&'static str, Click)>,
 }
 
 type InBetween = Box<dyn FnOnce(&Connection, &str) + Send>;
+type Click = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
 struct Page(Arc<Mutex<Site>>);
@@ -135,7 +140,14 @@ impl BrowserDriver for Page {
         Ok(())
     }
     async fn insert_text(&self, text: &str) -> Result<(), BrowserError> {
-        self.0.lock().unwrap().typed = text.to_string();
+        let act = {
+            let mut site = self.0.lock().unwrap();
+            site.typed = text.to_string();
+            site.while_it_types.take_if(|(part, _)| *part == text)
+        };
+        if let Some((_, act)) = act {
+            act();
+        }
         Ok(())
     }
     async fn set_bounds(&self, _: WindowBounds) -> Result<(), BrowserError> {
@@ -221,7 +233,7 @@ impl App {
     }
 
     async fn publish_with(&self, texts: &[&str], media: Vec<Vec<String>>) -> Result<Vec<OgcDraft>, AppError> {
-        creator_publish_thread(self.app.state(), self.app.state(), self.ids.clone(), texts.iter().map(|t| t.to_string()).collect(), media, None).await
+        creator_publish_thread(self.app.handle().clone(), self.app.state(), self.app.state(), self.ids.clone(), texts.iter().map(|t| t.to_string()).collect(), media, None).await
     }
 
     fn picture(&self, name: &str) -> PathBuf {

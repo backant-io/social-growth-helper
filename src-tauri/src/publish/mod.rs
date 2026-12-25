@@ -19,6 +19,7 @@ pub mod reconfirm;
 pub mod reply_agent;
 pub mod repo;
 pub mod shown;
+pub mod thread;
 pub mod vision;
 
 #[cfg(test)]
