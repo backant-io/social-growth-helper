@@ -51,7 +51,7 @@ impl CleanCdpSession {
         let (mut sink, mut stream) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let pending: Pending = Arc::default();
-        let (events, _) = broadcast::channel::<Value>(256);
+        let (events, _) = broadcast::channel::<Value>(4096);
         let closed = Arc::new(AtomicBool::new(false));
 
         tokio::spawn(async move {

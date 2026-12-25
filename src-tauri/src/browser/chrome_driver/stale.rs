@@ -1,6 +1,7 @@
 use super::super::BrowserError;
 use super::ChromeCdpDriver;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -82,11 +83,7 @@ impl ChromeCdpDriver {
             .as_str()
             .ok_or_else(|| BrowserError::Other("reattach attachToTarget returned no sessionId".into()))?
             .to_string();
-        if let Some(over) = &l.ua_override {
-            session
-                .send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session))
-                .await?;
-        }
+        Self::prepare_page(&session, &page_session, l.ua_override.as_ref(), l.skip_workers.load(Ordering::SeqCst)).await?;
         *l.page_session.lock().unwrap() = page_session;
         *self.world.lock().unwrap() = None;
         Ok(())
@@ -131,6 +128,7 @@ mod tests {
             page_session: StdMutex::new("S1".into()),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
             ua_override: None,
+            skip_workers: std::sync::atomic::AtomicBool::new(false),
         });
         (driver, fake.received)
     }

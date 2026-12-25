@@ -3,7 +3,7 @@
 
 use social_growth_helper_lib::browser::chrome_driver::ChromeCdpDriver;
 use social_growth_helper_lib::browser::discovery;
-use social_growth_helper_lib::browser::{BrowserDriver, ChromeLaunchConfig};
+use social_growth_helper_lib::browser::{AnalyticsPageRequest, BrowserDriver, ChromeLaunchConfig};
 
 #[tokio::test]
 #[ignore = "opens a real Chrome window"]
@@ -40,6 +40,90 @@ async fn chrome_launches_clean_runs_script_and_closes_gracefully() {
         .output()
         .unwrap();
     assert!(leftover.stdout.is_empty(), "no Chrome process may remain for the profile");
+}
+
+const INSTALL_WORKER: &str = "navigator.serviceWorker.register('/sw.js').then(r => new Promise(done => {
+  const worker = r.installing || r.waiting || r.active;
+  const look = () => worker.state === 'activated' && done(true);
+  worker.addEventListener('statechange', look);
+  look();
+}))";
+
+async fn local_site_with_a_bad_service_worker() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![0u8; 8192];
+                let n = socket.read(&mut request).await.unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..n]).split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (kind, body) = match path.as_str() {
+                    "/sw.js" => (
+                        "text/javascript",
+                        "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(clients.claim()));\
+                         self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(Response.error())});"
+                            .to_string(),
+                    ),
+                    "/data.json" => ("application/json", "{\"views\":42}".to_string()),
+                    _ => ("text/html", format!("<title>{path}</title><script>fetch('/data.json')</script>")),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = socket.write_all(format!("{head}{body}").as_bytes()).await;
+            });
+        }
+    });
+    origin
+}
+
+fn chrome_without_keychain(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let install = discovery::discover_system(None).expect("Chrome installed");
+    let script = dir.join("chrome.sh");
+    std::fs::write(&script, format!("#!/bin/sh\nexec '{}' --use-mock-keychain \"$@\"\n", install.path.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[tokio::test]
+#[ignore = "starts a real headless Chrome with an empty profile"]
+async fn a_bad_service_worker_does_not_stop_the_background_browser() {
+    let on_the_internal_disk = "/tmp";
+    let dir = tempfile::tempdir_in(on_the_internal_disk).unwrap();
+    let origin = local_site_with_a_bad_service_worker().await;
+    let cfg = ChromeLaunchConfig {
+        binary_path: chrome_without_keychain(dir.path()),
+        profile_dir: dir.path().join("x-test"),
+        start_url: "about:blank".into(),
+        width: 1280,
+        height: 900,
+        invisible: true,
+    };
+    let mut driver = ChromeCdpDriver::new();
+    driver.launch(cfg.clone()).await.expect("launch");
+    driver.navigate(&format!("{origin}/seed")).await.unwrap();
+    assert_eq!(driver.eval_json(INSTALL_WORKER).await.unwrap(), true);
+
+    let opens = |d: &ChromeCdpDriver| d.protocol_log().iter().filter(|m| *m == "Page.navigate").count();
+    let before = opens(&driver);
+    driver.navigate(&format!("{origin}/home")).await.unwrap();
+    assert_eq!(driver.eval_json("document.title").await.unwrap(), "/home");
+    assert_eq!(opens(&driver) - before, 1, "the background browser opens the page at the first try");
+
+    let capture = driver
+        .capture_analytics_page(AnalyticsPageRequest {
+            url: format!("{origin}/analytics"),
+            network_url_filters: vec!["data.json".into()],
+            dom_script: "document.title".into(),
+            settle_ms: 700,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(capture.dom_result, "/analytics");
+    assert_eq!(capture.network_responses.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(), ["{\"views\":42}"]);
+    driver.close_gracefully().await.unwrap();
 }
 
 #[test]

@@ -60,7 +60,7 @@ impl JobRunner for AppRunner {
         };
         let surface = match super::ready::choose_surface(&self.handle, &state).await {
             Ok(s) => s,
-            Err(e) => return executor::not_started(&env, a, &format!("Could not prepare background publish browser: {e}")),
+            Err(e) => return executor::not_started(&env, a, &e),
         };
         let env = PublishEnv {
             browser: super::ready::browser_for(&state, surface),

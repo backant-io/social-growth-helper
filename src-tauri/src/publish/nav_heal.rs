@@ -1,15 +1,21 @@
 use crate::browser::service::BrowserService;
 use crate::control::KillSwitch;
 use crate::scout::session::BrowserRelauncher;
+use crate::scout::stale_cdp::is_transient_stale_cdp_session;
 use crate::scout::transient::{is_reconnectable_disconnect, is_transient_navigation, is_transient_page_load};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const MAX_ATTEMPTS: u32 = 8;
-const REOPEN_AFTER: u32 = 3;
+const TRIES: u32 = 4;
+const FIRST_WAIT_MS: u64 = if cfg!(test) { 1 } else { 1000 };
+const STOPPED: &str = "Stopped by the kill switch before anything ran.";
 
 fn ride_out(err: &str) -> bool {
-    is_transient_navigation(err) || is_transient_page_load(err) || is_reconnectable_disconnect(err)
+    is_transient_navigation(err)
+        || is_transient_page_load(err)
+        || is_reconnectable_disconnect(err)
+        || is_transient_stale_cdp_session(err)
+        || err.to_ascii_lowercase().contains("timed out: cdp page.navigate")
 }
 
 pub async fn open_url(
@@ -18,69 +24,55 @@ pub async fn open_url(
     kill: &KillSwitch,
     relaunch: Option<&dyn BrowserRelauncher>,
 ) -> Result<(), String> {
-    let mut nav_failures: u32 = 0;
-    let mut attempt: u32 = 0;
-    let mut last = String::new();
     let stop = AtomicBool::new(false);
-
-    loop {
+    let mut reopened = false;
+    let mut last = String::new();
+    for attempt in 0..TRIES {
         if kill.is_engaged() {
-            return Err("Stopped by the kill switch before anything ran.".into());
+            return Err(STOPPED.into());
         }
-        attempt = attempt.saturating_add(1);
-        if attempt > MAX_ATTEMPTS {
-            return Err(format!("Could not open the post after {MAX_ATTEMPTS} retries ({last})"));
-        }
-
-        {
-            let d = browser.lock().await;
-            if !d.is_running() {
-                drop(d);
-                let Some(relaunch) = relaunch else {
-                    return Err("The X window is not open. Open it from the sidebar and try again.".into());
-                };
-                log::warn!("publish: browser not running while opening {url}; reopening (attempt {attempt})");
-                relaunch.relaunch().await?;
-                continue;
+        last = match try_open(browser, url, relaunch, &mut reopened).await {
+            Ok(()) => return Ok(()),
+            Err(Failure::Final(why)) => return Err(why),
+            Err(Failure::TryAgain(why)) => why,
+        };
+        if !reopened && relaunch.is_some() {
+            log::warn!("publish: {url} did not open ({last}); reopening managed Chrome with a clean profile");
+            if let Err(e) = browser.close().await {
+                log::warn!("publish: close before reopen failed ({e})");
             }
-            match d.navigate(url).await {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    last = e.to_string();
-                }
-            }
+            continue;
         }
-
-        if !ride_out(&last) {
-            return Err(format!("Could not open the post: {last}"));
-        }
-
-        nav_failures = nav_failures.saturating_add(1);
-        log::warn!("publish: navigation failed while opening {url} ({last}); retrying (attempt {nav_failures})");
-
-        let base_ms: u64 = 400;
-        let delay = (base_ms << (nav_failures - 1).min(4)).min(8_000);
-        if !kill.sleep(Duration::from_millis(delay), &stop).await {
-            return Err("Stopped by the kill switch before anything ran.".into());
-        }
-
-        if nav_failures >= REOPEN_AFTER {
-            if let Some(relaunch) = relaunch {
-                log::warn!("publish: navigation still failing after {nav_failures} tries; reopening managed Chrome");
-                if let Err(e) = browser.close().await {
-                    log::warn!("publish: close before reopen failed ({e})");
-                }
-                match relaunch.relaunch().await {
-                    Ok(()) => continue,
-                    Err(why) if ride_out(&why) => {
-                        log::warn!("publish: relaunch failed while opening {url} ({why}); will retry reopen");
-                        continue;
-                    }
-                    Err(why) => return Err(format!("Could not open the post: {why}")),
-                }
-            }
+        log::warn!("publish: {url} did not open ({last}); try {} of {TRIES}", attempt + 1);
+        if attempt + 1 < TRIES && !kill.sleep(Duration::from_millis(FIRST_WAIT_MS << attempt), &stop).await {
+            return Err(STOPPED.into());
         }
     }
+    Err(format!("Could not open the post after {TRIES} tries ({last})"))
+}
+
+enum Failure {
+    TryAgain(String),
+    Final(String),
+}
+
+fn failure(why: String) -> Failure {
+    if ride_out(&why) {
+        Failure::TryAgain(why)
+    } else {
+        Failure::Final(format!("Could not open the post: {why}"))
+    }
+}
+
+async fn try_open(browser: &BrowserService, url: &str, relaunch: Option<&dyn BrowserRelauncher>, reopened: &mut bool) -> Result<(), Failure> {
+    if !browser.is_running().await {
+        let Some(relaunch) = relaunch else {
+            return Err(Failure::Final("The X window is not open. Open it from the sidebar and try again.".into()));
+        };
+        *reopened = true;
+        relaunch.relaunch().await.map_err(failure)?;
+    }
+    browser.navigate(url).await.map_err(|e| failure(e.to_string()))
 }
 
 #[cfg(test)]
@@ -171,65 +163,69 @@ mod tests {
         }
     }
 
+    struct Rig {
+        browser: BrowserService,
+        fails: Arc<Mutex<u32>>,
+        calls: Arc<Mutex<Vec<String>>>,
+        relaunch: ClearFailsOnRelaunch,
+    }
+
+    fn rig(fails: u32, running: bool) -> Rig {
+        let (fails, calls, running) = (Arc::new(Mutex::new(fails)), Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(running)));
+        let browser = BrowserService::new(Box::new(SharedFlaky { fails_left: fails.clone(), calls: calls.clone(), running: running.clone() }));
+        let relaunch = ClearFailsOnRelaunch { fails: fails.clone(), times: AtomicU32::new(0), running };
+        Rig { browser, fails, calls, relaunch }
+    }
+
+    const POST: &str = "https://x.com/naval/status/1";
+
     #[tokio::test]
-    async fn invalid_response_retries_then_opens() {
-        let browser = BrowserService::new(Box::new(SharedFlaky {
-            fails_left: Arc::new(Mutex::new(2)),
-            calls: Arc::new(Mutex::new(vec![])),
-            running: Arc::new(Mutex::new(true)),
-        }));
-        let kill = KillSwitch::new(false);
-        open_url(&browser, "https://x.com/naval/status/1", &kill, None).await.unwrap();
+    async fn a_page_that_does_not_open_gets_one_clean_reopen_and_no_series() {
+        let r = rig(100, true);
+        open_url(&r.browser, POST, &KillSwitch::new(false), Some(&r.relaunch)).await.unwrap();
+        assert_eq!(*r.calls.lock().unwrap(), [format!("navigate {POST}"), "close".into(), format!("navigate {POST}")]);
+        assert_eq!(r.relaunch.times.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn invalid_response_reopens_managed_chrome_after_repeated_failures() {
-        let fails = Arc::new(Mutex::new(10u32));
-        let running = Arc::new(Mutex::new(true));
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let browser = BrowserService::new(Box::new(SharedFlaky {
-            fails_left: fails.clone(),
-            calls: calls.clone(),
-            running: running.clone(),
-        }));
-        let relaunch = ClearFailsOnRelaunch {
-            fails: fails.clone(),
-            times: AtomicU32::new(0),
-            running: running.clone(),
-        };
-        let kill = KillSwitch::new(false);
-        open_url(&browser, "https://x.com/naval/status/1", &kill, Some(&relaunch)).await.unwrap();
-        assert!(relaunch.times.load(Ordering::SeqCst) >= 1, "managed Chrome must reopen after repeated nav failures");
-        let log = calls.lock().unwrap().clone();
-        assert!(log.iter().any(|c| c == "close"), "close before reopen: {log:?}");
-        assert!(log.iter().filter(|c| c.starts_with("navigate")).count() >= 4, "{log:?}");
+    async fn a_dead_browser_opens_again_one_time() {
+        let r = rig(100, false);
+        open_url(&r.browser, POST, &KillSwitch::new(false), Some(&r.relaunch)).await.unwrap();
+        assert_eq!(*r.calls.lock().unwrap(), [format!("navigate {POST}")]);
+        assert_eq!(r.relaunch.times.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn poisoned_session_recovers_only_after_relaunch_not_after_retries_alone() {
-        let fails = Arc::new(Mutex::new(100u32));
-        let running = Arc::new(Mutex::new(true));
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let browser = BrowserService::new(Box::new(SharedFlaky {
-            fails_left: fails.clone(),
-            calls: calls.clone(),
-            running: running.clone(),
-        }));
-        let kill = KillSwitch::new(false);
-        let err = open_url(&browser, "https://x.com/naval/status/1", &kill, None).await.unwrap_err();
-        assert!(err.contains("after 8 retries"), "without relauncher, poison must exhaust retries: {err}");
+    async fn a_network_that_is_down_ends_after_a_few_tries_and_reopens_chrome_only_once() {
+        struct Offline(AtomicU32, Arc<Mutex<bool>>);
+        #[async_trait]
+        impl BrowserRelauncher for Offline {
+            async fn relaunch(&self) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                *self.1.lock().unwrap() = true;
+                Ok(())
+            }
+        }
+        let r = rig(100, true);
+        let relaunch = Offline(AtomicU32::new(0), r.relaunch.running.clone());
+        let err = open_url(&r.browser, POST, &KillSwitch::new(false), Some(&relaunch)).await.unwrap_err();
+        assert!(err.contains("Could not open the post after 4 tries"), "{err}");
+        assert_eq!(relaunch.0.load(Ordering::SeqCst), 1);
+        assert_eq!(100 - *r.fails.lock().unwrap(), 4);
+    }
 
-        *fails.lock().unwrap() = 100;
-        *running.lock().unwrap() = true;
-        calls.lock().unwrap().clear();
-        let relaunch = ClearFailsOnRelaunch {
-            fails: fails.clone(),
-            times: AtomicU32::new(0),
-            running: running.clone(),
-        };
-        open_url(&browser, "https://x.com/naval/status/1", &kill, Some(&relaunch)).await.unwrap();
-        assert!(relaunch.times.load(Ordering::SeqCst) >= 1);
-        assert!(calls.lock().unwrap().iter().any(|c| c == "close"));
+    #[tokio::test]
+    async fn a_short_fault_without_a_relauncher_is_waited_out() {
+        let r = rig(1, true);
+        open_url(&r.browser, POST, &KillSwitch::new(false), None).await.unwrap();
+    }
+
+    #[test]
+    fn a_lost_cdp_session_and_a_hanging_open_are_not_final() {
+        for e in ["cdp error -32001: Session with given id not found.", "browser not connected", "timed out: CDP Page.navigate", "timed out: page load"] {
+            assert!(ride_out(e), "{e}");
+        }
+        assert!(!ride_out("selector missing"));
     }
 
     #[tokio::test]
