@@ -68,6 +68,7 @@ pub mod sel {
     sel!(UNFOLLOW_CONFIRM, "[data-testid=\"confirmationSheetConfirm\"]", []);
     sel!(CARET, "[data-testid=\"caret\"]", []);
     sel!(MENU_ITEM, "[role=\"menuitem\"]", []);
+    sel!(QUOTE_ITEM, "a[role=\"menuitem\"][href*=\"/compose/post\"]", []);
     sel!(COMPOSER, "[data-testid=\"tweetTextarea_0\"]", ["[data-testid^=\"tweetTextarea\"]", "div[contenteditable=\"true\"][role=\"textbox\"]", "[role=\"dialog\"] [contenteditable=\"true\"]"]);
     sel!(SUBMIT, "[data-testid=\"tweetButton\"]", ["[data-testid=\"tweetButtonInline\"]"]);
     sel!(TOAST, "[data-testid=\"toast\"]", []);
@@ -86,7 +87,7 @@ pub fn registry() -> Vec<&'static Selector> {
         &TWEET, &TWEET_TEXT, &AUTHOR, &PERMALINK_TIME, &PROMOTED, &REPLY_RESTRICTED, &METRICS_GROUP, &MEDIA, &QUOTE_CARD, &SHOW_MORE, &IMAGE,
         &VIDEO_PLAYER, &VERIFIED, &SOCIAL_CONTEXT, &AVATAR, &PROFILE_LINK, &PROFILE_FOLLOWERS, &EMPTY_STATE,
         &ACCOUNT_SWITCHER, &LIKE, &UNLIKE, &REPLY, &RETWEET, &UNRETWEET, &RETWEET_CONFIRM, &UNRETWEET_CONFIRM,
-        &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &COMPOSER, &SUBMIT, &TOAST,
+        &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &QUOTE_ITEM, &COMPOSER, &SUBMIT, &TOAST,
         &CHALLENGE_CLOUDFLARE, &CHALLENGE_ARKOSE, &CHALLENGE_TEXT_INPUT,
     ]
 }
@@ -312,7 +313,6 @@ return window[k].last === 0 ? 1000000000 : Date.now() - window[k].last;
     )
 }
 
-/// Marks the app's own scrolling so it is not mistaken for the user.
 /// Presses X's "Retry" / "Try again" button when the timeline stopped loading ("Something went wrong").
 /// Returns whether a button was clicked. Never touches anything else.
 pub fn retry_feed_js() -> String {

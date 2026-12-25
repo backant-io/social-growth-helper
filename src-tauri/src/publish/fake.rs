@@ -174,10 +174,10 @@ impl FakeX {
             "caret"
         } else if has(js, &sel::REPLY) {
             "reply"
+        } else if has(js, &sel::QUOTE_ITEM) {
+            "menu_quote"
         } else if has(js, &sel::MENU_ITEM) {
-            if js.contains("\"quote\"") {
-                "menu_quote"
-            } else if js.contains("unfollow @") {
+            if js.contains("unfollow @") {
                 "menu_unfollow"
             } else {
                 "menu_follow"

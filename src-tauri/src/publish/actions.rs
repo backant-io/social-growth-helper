@@ -271,7 +271,7 @@ impl Page<'_> {
         if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
             return Err(NotPosted::because("the repost menu was not found"));
         }
-        if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
+        if !self.click(None, &sel::QUOTE_ITEM, None).await? {
             return Err(NotPosted::because("the Quote option was not found in the menu"));
         }
         let composer = selectors::composer_text_js();

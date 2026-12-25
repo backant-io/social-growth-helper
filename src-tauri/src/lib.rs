@@ -66,7 +66,7 @@ pub fn run() {
     let builder = builder
         .menu(menu::build)
         .on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
-    let app = builder
+    start(builder
         .setup(|app| {
             #[cfg(not(target_os = "macos"))]
             {
@@ -114,7 +114,11 @@ pub fn run() {
             // Profiles stay app-owned under browser-profiles/; cookies are not shared with the user's
             // everyday Chrome profile unless they override the binary path in Settings.
             Ok(())
-        })
+        }));
+}
+
+pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::open_external,
@@ -326,6 +330,10 @@ pub fn run() {
             auto_dm::commands::auto_dm_discard,
             auto_dm::commands::auto_dm_send,
         ])
+}
+
+fn start(builder: tauri::Builder<tauri::Wry>) {
+    let app = with_commands(builder)
         .build(tauri::generate_context!())
         .expect("error while building Social Growth Helper");
 
