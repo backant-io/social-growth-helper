@@ -127,17 +127,22 @@ pub fn owner_says_on_x(conn: &Connection, profile_id: &str, draft_id: &str, url:
 
 pub fn store_link(conn: &Connection, profile_id: &str, attempt: &Attempt, url: &str) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
-    let post_id = ogc::extract_status_id_from_url(url);
     let draft_id = &attempt.submission.draft_id;
     attempts::mark_on_x(&tx, &attempt.id, Some(url))?;
+    show_link(&tx, profile_id, draft_id, url)?;
+    tx.commit()?;
+    crate::creator::commands::after_own_post(conn, profile_id, draft_id)
+}
+
+fn show_link(conn: &Connection, profile_id: &str, draft_id: &str, url: &str) -> AppResult<()> {
+    let post_id = ogc::extract_status_id_from_url(url);
     for draft in [
         "UPDATE reply_drafts SET published_url = ?1, published_post_id = ?2 WHERE id = ?3 AND profile_id = ?4 AND status = 'published'",
         "UPDATE ogc_drafts SET published_url = ?1, published_post_id = ?2 WHERE id = ?3 AND profile_id = ?4 AND status = 'published'",
     ] {
-        tx.execute(draft, params![url, post_id, draft_id, profile_id])?;
+        conn.execute(draft, params![url, post_id, draft_id, profile_id])?;
     }
-    tx.commit()?;
-    crate::creator::commands::after_own_post(conn, profile_id, draft_id)
+    Ok(())
 }
 
 pub fn owner_says_not_on_x(conn: &Connection, draft_id: &str) -> AppResult<()> {
@@ -160,6 +165,8 @@ pub fn close_drafts_with_a_known_result(conn: &Connection, profile_id: &str) -> 
             close_engagement(conn, &draft_id, None)?;
         } else if is_open(status_of(conn, "SELECT status FROM ogc_drafts WHERE id = ?1", &draft_id)?) {
             close_own_post(conn, profile_id, &draft_id, None)?;
+        } else if let Standing::OnX(Attempt { url: Some(url), .. }) = attempts::standing(conn, &draft_id)? {
+            show_link(conn, profile_id, &draft_id, &url)?;
         }
     }
     Ok(())
