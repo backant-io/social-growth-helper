@@ -153,12 +153,13 @@ pub fn approve_confirmed(conn: &Connection, profile_id: &str, draft_id: &str, se
 
 pub struct ConfirmedPost {
     pub text: String,
+    pub media: Vec<String>,
     pub repeat_ok: bool,
 }
 
 pub fn approve_confirmed_post(conn: &Connection, profile_id: &str, draft_id: &str, seen: &ConfirmedPost, max_chars: usize, kill_engaged: bool) -> AppResult<Approval> {
     ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
-    approve_top_level(conn, profile_id, draft_id, &seen.text, max_chars, kill_engaged)
+    approve_top_level(conn, profile_id, draft_id, &seen.text, &seen.media, max_chars, kill_engaged)
 }
 
 pub fn check_thread(conn: &Connection, profile_id: &str, parts: &[(String, ConfirmedPost)], max_chars: usize, kill_engaged: bool) -> AppResult<()> {
@@ -181,7 +182,7 @@ pub fn check_thread(conn: &Connection, profile_id: &str, parts: &[(String, Confi
             return Err(in_part(AppError::Validation("It has the same text as an earlier part.".into())));
         }
         require_own_post_can_go_out(conn, profile_id, draft_id, &seen.text, max_chars, kill_engaged).map_err(in_part)?;
-        ogc::check_claim(&draft, &seen.text, max_chars).map_err(in_part)?;
+        ogc::check_claim(&draft, &seen.text, &seen.media, max_chars).map_err(in_part)?;
         ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
         before = Some(draft);
     }
@@ -242,10 +243,10 @@ pub(in crate::publish) fn approve_bundle(conn: &Connection, profile_id: &str, dr
 
 /// The user clicked Publish on a Creator draft and confirmed `expected_text`. Claims the draft atomically, so a
 /// second click cannot publish it again.
-pub fn approve_top_level(conn: &Connection, profile_id: &str, ogc_draft_id: &str, expected_text: &str, max_chars: usize, kill_engaged: bool) -> AppResult<Approval> {
+pub fn approve_top_level(conn: &Connection, profile_id: &str, ogc_draft_id: &str, expected_text: &str, expected_media: &[String], max_chars: usize, kill_engaged: bool) -> AppResult<Approval> {
     require_own_post_can_go_out(conn, profile_id, ogc_draft_id, expected_text, max_chars, kill_engaged)?;
     let target = post_to_answer(conn, profile_id, ogc_draft_id)?.unwrap_or(PostToAnswer { handle: String::new(), id: String::new() });
-    let claimed = ogc::claim(conn, profile_id, ogc_draft_id, expected_text, max_chars)?;
+    let claimed = ogc::claim(conn, profile_id, ogc_draft_id, expected_text, expected_media, max_chars)?;
     Ok(Approval {
         ref_id: new_id(),
         platform_post_id: target.id,
@@ -371,14 +372,14 @@ mod tests {
             &crate::creator::drafts::NewDraft { format_id: None, batch_id: None, topic_seed: "t", text: "hi there", model_used: "m", status: "variant", similarity: None },
         )
         .unwrap();
-        assert!(matches!(approve_top_level(&conn, &profile, &d.id, "hi there", 280, false), Err(AppError::RulesNotAcknowledged)));
+        assert!(matches!(approve_top_level(&conn, &profile, &d.id, "hi there", &[], 280, false), Err(AppError::RulesNotAcknowledged)));
         acknowledge(&conn);
-        assert!(approve_top_level(&conn, &profile, &d.id, "hi there", 280, true).unwrap_err().to_string().contains("paused"));
-        assert!(approve_top_level(&conn, &profile, &d.id, "other", 280, false).unwrap_err().to_string().contains("changed"));
-        let a = approve_top_level(&conn, &profile, &d.id, "hi there", 280, false).unwrap();
+        assert!(approve_top_level(&conn, &profile, &d.id, "hi there", &[], 280, true).unwrap_err().to_string().contains("paused"));
+        assert!(approve_top_level(&conn, &profile, &d.id, "other", &[], 280, false).unwrap_err().to_string().contains("changed"));
+        let a = approve_top_level(&conn, &profile, &d.id, "hi there", &[], 280, false).unwrap();
         assert_eq!((a.source(), a.kind(), a.draft_id(), a.text()), ("ogc_publish", "ogc", None, "hi there"));
         assert_eq!(a.top_level().map(|(id, text, media)| (id.to_string(), text.to_string(), media.len())), Some((d.id.clone(), "hi there".into(), 0)));
-        assert!(approve_top_level(&conn, &profile, &d.id, "hi there", 280, false).is_err(), "a second click cannot claim it again");
+        assert!(approve_top_level(&conn, &profile, &d.id, "hi there", &[], 280, false).is_err(), "a second click cannot claim it again");
     }
 
     fn variant(conn: &Connection, profile: &str, text: &str) -> String {
@@ -401,7 +402,7 @@ mod tests {
         )
         .unwrap();
         let d = variant(&conn, &profile, "Pure Synergy wins");
-        let err = approve_top_level(&conn, &profile, &d, "Pure Synergy wins", 280, false).unwrap_err().to_string();
+        let err = approve_top_level(&conn, &profile, &d, "Pure Synergy wins", &[], 280, false).unwrap_err().to_string();
         assert!(err.contains("banned phrase"), "{err}");
         let status: String = conn.query_row("SELECT status FROM ogc_drafts WHERE id=?1", [&d], |r| r.get(0)).unwrap();
         assert_eq!(status, "variant", "a refused approval changes nothing");
@@ -411,7 +412,7 @@ mod tests {
     fn a_text_that_is_already_on_x_goes_out_again_only_after_a_question() {
         let (conn, profile) = db();
         acknowledge(&conn);
-        let ask = |id: &str, text: &str, repeat_ok: bool| approve_confirmed_post(&conn, &profile, id, &ConfirmedPost { text: text.into(), repeat_ok }, 280, false);
+        let ask = |id: &str, text: &str, repeat_ok: bool| approve_confirmed_post(&conn, &profile, id, &ConfirmedPost { text: text.into(), media: vec![], repeat_ok }, 280, false);
         let first = variant(&conn, &profile, "Ship small, ship often");
         ogc::mark_published(&conn, &profile, &first, None).unwrap();
         let again = variant(&conn, &profile, "ship small,  ship often");

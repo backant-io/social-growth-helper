@@ -445,13 +445,13 @@ mod tests {
         assert!(after.published_at.is_none());
 
         assert!(matches!(
-            gate::approve_top_level(&conn, &pid, &d.id, "queued words", 280, false),
+            gate::approve_top_level(&conn, &pid, &d.id, "queued words", &[], 280, false),
             Err(crate::error::AppError::RulesNotAcknowledged)
         ));
         assert_eq!(drafts::get(&conn, &pid, &d.id).unwrap().unwrap().status, "draft");
 
         acknowledge(&conn);
-        let approval = gate::approve_top_level(&conn, &pid, &d.id, "queued words", 280, false).unwrap();
+        let approval = gate::approve_top_level(&conn, &pid, &d.id, "queued words", &[], 280, false).unwrap();
         assert_eq!(approval.source(), "ogc_publish");
         assert_eq!(approval.text(), "queued words");
         assert_eq!(drafts::get(&conn, &pid, &d.id).unwrap().unwrap().status, "publishing");
@@ -497,7 +497,7 @@ mod tests {
         acknowledge(&conn);
         let (a, b) = (draft(&conn, &pid, "part one"), draft(&conn, &pid, "part two"));
         enqueue_thread(&conn, &pid, &[a.id.clone(), b.id.clone()], 0).unwrap();
-        gate::approve_top_level(&conn, &pid, &a.id, "part one", 280, false).unwrap();
+        gate::approve_top_level(&conn, &pid, &a.id, "part one", &[], 280, false).unwrap();
         assert_eq!(list(&conn, &pid).unwrap().len(), 1, "only part two waits for the owner");
         mark_published(&conn, &pid, &a.id, Some("https://x.com/a/status/1")).unwrap();
         remove_for_draft(&conn, &pid, &a.id).unwrap();

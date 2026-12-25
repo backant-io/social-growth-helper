@@ -74,7 +74,7 @@ async fn publish_from_queue(pause: bool) -> (String, usize, usize, usize) {
     let rx = p3.publish.take_receiver().unwrap();
     let d = tokio::select! {
         _ = p3.publish.run_worker(rx, &runner) => unreachable!(),
-        d = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), None) => d.unwrap(),
+        d = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), vec![], None) => d.unwrap(),
     };
     let c = st.db.lock().unwrap();
     assert_eq!(ogc::get(&c, &pid, &id).unwrap().unwrap().status, d.status);

@@ -310,15 +310,17 @@ export function createMockCreator(): CreatorApi {
       saves = saves.filter((s) => s.draft_id !== did);
       replaceDraft({ ...find(did), status: "discarded" });
     },
-    publish: async (did, expected) => {
+    publish: async (did, expected, expectedMedia) => {
       const d = find(did);
+      if (d.media_paths.join() !== expectedMedia.join()) throw new Error("the media changed since you last looked at the post; review it and publish again");
       if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
       queue = queue.filter((q) => q.draft_id !== did);
       saves = saves.filter((s) => s.draft_id !== did);
       return replaceDraft({ ...d, status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
     },
-    publishThread: async (ids, expected) => {
+    publishThread: async (ids, expected, expectedMedia) => {
       ids.forEach((did, i) => {
+        if (find(did).media_paths.join() !== expectedMedia[i].join()) throw new Error(`Part ${i + 1}: the media changed since you last looked at the post; review it and publish again`);
         if (find(did).edited_text !== expected[i]) throw new Error(`Part ${i + 1}: the draft changed since you last looked at it; review it and publish again`);
       });
       replaceDraft({ ...find(ids[0]), status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });

@@ -44,9 +44,9 @@ describe("Content AI assist", () => {
 
     let published = 0;
     const realPublish = api.publish.bind(api);
-    api.publish = async (id, expected) => {
+    api.publish = async (id, expected, expectedMedia) => {
       published += 1;
-      return realPublish(id, expected);
+      return realPublish(id, expected, expectedMedia);
     };
 
     const hooks = await api.assist(formatId, "hooks", "shipping weekly");
@@ -65,7 +65,7 @@ describe("Content AI assist", () => {
     expect(listed.some((d) => d.status === "published")).toBe(false);
 
     // Publishing still requires an explicit publish call after the user confirms.
-    await api.publish(hooks.drafts[0].id, hooks.drafts[0].edited_text);
+    await api.publish(hooks.drafts[0].id, hooks.drafts[0].edited_text, []);
     expect(published).toBe(1);
   });
 });

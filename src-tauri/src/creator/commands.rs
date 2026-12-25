@@ -212,14 +212,14 @@ pub fn creator_queue_reschedule(state: State<'_, AppState>, id: String, schedule
 /// gate and serial worker as replies, so the kill switch and one-publish-at-a-time rules apply.
 /// Thread parts also honor the user-set gap after the previous part — never auto-sends.
 #[tauri::command]
-pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String, repeat_ok: Option<bool>) -> AppResult<OgcDraft> {
+pub async fn creator_publish(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String, expected_media: Vec<String>, repeat_ok: Option<bool>) -> AppResult<OgcDraft> {
     let _turn = p3.wait_for_publish_turn().await;
     let alive = p3.publish.keep_alive(&id);
     let approval = {
         let db = state.db.lock().unwrap();
         let settings = super::get_settings(&db)?;
         queue::ensure_thread_gap(&db, &state.profile_id, &id, settings.thread_delay_sec, crate::util::now_epoch_secs())?;
-        let seen = gate::ConfirmedPost { text: expected_text, repeat_ok: repeat_ok.unwrap_or(false) };
+        let seen = gate::ConfirmedPost { text: expected_text, media: expected_media, repeat_ok: repeat_ok.unwrap_or(false) };
         gate::approve_confirmed_post(&db, &state.profile_id, &id, &seen, settings.max_chars, p3.kill.is_engaged())?
     };
     send(&state, &p3, &id, approval, alive).await
@@ -241,13 +241,14 @@ async fn send(state: &AppState, p3: &Phase3, id: &str, approval: gate::Approval,
 }
 
 #[tauri::command]
-pub async fn creator_publish_thread(state: State<'_, AppState>, p3: State<'_, Phase3>, ids: Vec<String>, expected_texts: Vec<String>, repeat_ok: Option<bool>) -> AppResult<Vec<OgcDraft>> {
-    if ids.len() != expected_texts.len() {
-        return Err(AppError::Validation("Each part of the thread needs its confirmed text.".into()));
+pub async fn creator_publish_thread(state: State<'_, AppState>, p3: State<'_, Phase3>, ids: Vec<String>, expected_texts: Vec<String>, expected_media: Vec<Vec<String>>, repeat_ok: Option<bool>) -> AppResult<Vec<OgcDraft>> {
+    if ids.len() != expected_texts.len() || ids.len() != expected_media.len() {
+        return Err(AppError::Validation("Each part of the thread needs its confirmed text and media.".into()));
     }
     let _job = state.jobs.register("Posting a thread");
     let repeat_ok = repeat_ok.unwrap_or(false);
-    let parts: Vec<_> = ids.iter().cloned().zip(expected_texts.into_iter().map(|text| gate::ConfirmedPost { text, repeat_ok })).collect();
+    let seen = expected_texts.into_iter().zip(expected_media).map(|(text, media)| gate::ConfirmedPost { text, media, repeat_ok });
+    let parts: Vec<_> = ids.iter().cloned().zip(seen).collect();
     {
         let _turn = p3.wait_for_publish_turn().await;
         let db = state.db.lock().unwrap();
@@ -259,7 +260,7 @@ pub async fn creator_publish_thread(state: State<'_, AppState>, p3: State<'_, Ph
     for (id, seen) in &parts {
         wait_between_parts(&state, &p3, id).await?;
         let _turn = p3.wait_for_publish_turn().await;
-        if !publish_part(&state, &p3, before, id, &seen.text).await? {
+        if !publish_part(&state, &p3, before, id, seen).await? {
             break;
         }
         before = Some(id.as_str());
@@ -282,7 +283,7 @@ async fn wait_between_parts(state: &AppState, p3: &Phase3, id: &str) -> AppResul
     Ok(())
 }
 
-async fn publish_part(state: &AppState, p3: &Phase3, before: Option<&str>, id: &str, text: &str) -> AppResult<bool> {
+async fn publish_part(state: &AppState, p3: &Phase3, before: Option<&str>, id: &str, seen: &gate::ConfirmedPost) -> AppResult<bool> {
     let alive = p3.publish.keep_alive(id);
     let approval = {
         let db = state.db.lock().unwrap();
@@ -292,7 +293,7 @@ async fn publish_part(state: &AppState, p3: &Phase3, before: Option<&str>, id: &
         let max_chars = super::get_settings(&db)?.max_chars;
         let is_in_place = queue::previous_part(&db, &state.profile_id, id)?.map(|d| d.id).as_deref() == before;
         let approval = if is_in_place {
-            gate::approve_top_level(&db, &state.profile_id, id, text, max_chars, p3.kill.is_engaged())
+            gate::approve_top_level(&db, &state.profile_id, id, &seen.text, &seen.media, max_chars, p3.kill.is_engaged())
         } else {
             Err(AppError::Validation("The thread changed after you confirmed it. Look at it and confirm again.".into()))
         };

@@ -223,7 +223,7 @@ async fn an_own_post_that_quotes_a_post_by_its_link_is_posted_one_time_with_a_li
     let id = own_post(&db.lock().unwrap(), &pid, text);
     let page = compose(Fault::None);
     *page.shown_as.lock().unwrap() = Some("This is the best answer".into());
-    let approval = super::gate::approve_top_level(&db.lock().unwrap(), &pid, &id, text, 280, false).unwrap();
+    let approval = super::gate::approve_top_level(&db.lock().unwrap(), &pid, &id, text, &[], 280, false).unwrap();
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };

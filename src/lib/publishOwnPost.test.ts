@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { publishOwnPost } from "./publishOwnPost";
 import type { OgcDraft } from "./types";
 
@@ -31,6 +31,13 @@ describe("publishing an own post", () => {
   it("keeps the reason when the stored result cannot be read", async () => {
     const result = await publishOwnPost({ publish: () => Promise.reject(new Error("no Chrome")), drafts: () => Promise.reject(new Error("no database")) }, draft);
     expect(result).toEqual({ draft, error: "no Chrome" });
+  });
+
+  it("confirms the media of the draft that the dialog showed", async () => {
+    const shown: OgcDraft = { ...draft, media_paths: ["/tmp/one.png", "/tmp/two.png"] };
+    const publish = vi.fn(() => Promise.resolve(shown));
+    await publishOwnPost({ publish, drafts: () => Promise.resolve([]) }, shown);
+    expect(publish).toHaveBeenCalledWith("d1", "hello", ["/tmp/one.png", "/tmp/two.png"]);
   });
 
   it("gives the new draft when the command works", async () => {
