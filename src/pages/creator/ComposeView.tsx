@@ -11,6 +11,7 @@ import { TemplateMenu } from "./TemplateMenu";
 import { FormatEditor } from "./FormatEditor";
 import { QueuePanel } from "./QueuePanel";
 import { SavedDraftsPanel } from "./SavedDraftsPanel";
+import { useDrafts } from "./useDrafts";
 
 export type ComposeRequest = { kind: "batch"; drafts: OgcDraft[]; label: string } | { kind: "template"; formatId: string } | { kind: "saves" } | { kind: "queue" };
 
@@ -65,7 +66,7 @@ export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onR
   const [sort, setSort] = useState<FormatSort>("working");
   const [archived, setArchived] = useState(false);
   const [formats, setFormats] = useState<FormatRecord[] | null>(null);
-  const [drafts, setDrafts] = useState<OgcDraft[]>([]);
+  const { drafts, setDrafts, loadDrafts } = useDrafts(capi);
   const [queue, setQueue] = useState<PostQueueItem[]>([]);
   const [saves, setSaves] = useState<SavedComposeDraft[]>([]);
   const [settings, setSettings] = useState<CreatorSettings>({ similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 });
@@ -100,8 +101,7 @@ export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onR
 
   useEffect(() => {
     const loadPosts = async () => {
-      const [d, q, sv] = await Promise.all([capi.drafts(), capi.queueList(), capi.savesList()]);
-      setDrafts(d);
+      const [, q, sv] = await Promise.all([loadDrafts(), capi.queueList(), capi.savesList()]);
       setQueue(q);
       setSaves(sv);
     };
@@ -109,7 +109,7 @@ export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onR
     capi.settings().then(setSettings).catch((e) => setError(message(e)));
     const off = listen("publish:update", () => void loadPosts().catch((e) => setError(message(e))));
     return () => void off.then((stop) => stop());
-  }, [capi]);
+  }, [capi, loadDrafts]);
 
   const refreshQueue = useCallback(() => {
     capi.queueList().then(setQueue).catch((e) => setError(message(e)));
@@ -134,7 +134,7 @@ export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onR
       document.getElementById("creator-queue")?.scrollIntoView({ block: "nearest" });
     }
     onRequestHandled();
-  }, [request, onRequestHandled, update, saved.formatId]);
+  }, [request, onRequestHandled, update, saved.formatId, setDrafts]);
 
   useEffect(() => {
     if (!inTauri()) return;
@@ -162,7 +162,7 @@ export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onR
       gone = true;
       off?.();
     };
-  }, [capi]);
+  }, [capi, setDrafts]);
 
   const batch = saved.batchIds.map((id) => drafts.find((d) => d.id === id)).filter((d): d is OgcDraft => !!d && d.status !== "discarded");
   const selected = formats?.find((f) => f.id === saved.formatId) ?? null;

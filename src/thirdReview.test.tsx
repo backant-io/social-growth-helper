@@ -143,6 +143,38 @@ it("Compose shows the new status after an answer in the list", async () => {
   expect(el.querySelector('a[href="https://x.com/me/status/9"]')?.textContent).toContain("View on X");
 });
 
+it("a late answer with old drafts does not replace the text that the user saved", async () => {
+  let stored = ownDraft({ status: "draft", edited_text: "old text" });
+  let answerLate: ((drafts: unknown[]) => void) | null = null;
+  let isSlow = false;
+  invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "creator_drafts") {
+      if (!isSlow) return [stored];
+      isSlow = false;
+      return new Promise((resolve) => { answerLate = resolve; });
+    }
+    if (cmd === "creator_edit") return (stored = { ...stored, edited_text: a.text as string });
+    if (cmd === "creator_get_settings") return { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 0 };
+    return [];
+  });
+  localStorage.setItem("creator.compose", JSON.stringify({ formatId: null, topic: "", batchIds: ["d1"], label: null, step: "batch" }));
+  const el = await show(<ComposeView locked={false} pendingPosts={0} request={null} onRequestHandled={() => undefined} onFindViral={() => undefined} onCreateTemplates={() => undefined} onWatchReplies={() => undefined} />);
+  const area = el.querySelector<HTMLTextAreaElement>('[aria-label="Post text"]')!;
+  const old = [stored];
+  isSlow = true;
+  await emit("publish:update", { draft_id: "a different draft" });
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "my new text");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { area.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+  await settle();
+  expect([area.value, stored.edited_text]).toEqual(["my new text", "my new text"]);
+  await act(async () => answerLate!(old));
+  await settle();
+  expect(area.value).toBe("my new text");
+});
+
 it("an open reply box shows the new status after an answer in the list", async () => {
   const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: "unconfirmed", actions: ["reply"], kind: "reply", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null, unknown_result: null };
   invoke.mockImplementation(async () => ({ ...d }));
