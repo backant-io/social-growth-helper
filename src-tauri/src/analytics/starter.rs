@@ -68,10 +68,10 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
             },
         },
         StarterWidgetDef {
-            title: "Follower Delta",
+            title: "Follower Change",
             position: WidgetPosition { x: 8, y: 0, w: 4, h: 1 },
             spec: WidgetSpec {
-                title: "Follower Delta".into(),
+                title: "Follower Change".into(),
                 view: AllowedView::VAnalyticsAccountOverview,
                 chart_type: ChartType::Kpi,
                 group_by: vec![],
@@ -86,7 +86,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 1,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Net followers gained in selected period".into()),
+                    subtitle: Some("Followers gained or lost in this period".into()),
                     value_field: Some("net_followers".into()),
                     format: Some("signed".into()),
                     ..Default::default()
@@ -124,10 +124,10 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
             },
         },
         StarterWidgetDef {
-            title: "OGC Published",
+            title: "Posts Published",
             position: WidgetPosition { x: 4, y: 1, w: 4, h: 1 },
             spec: WidgetSpec {
-                title: "OGC Published".into(),
+                title: "Posts Published".into(),
                 view: AllowedView::VAnalyticsPostPerformance,
                 chart_type: ChartType::Kpi,
                 group_by: vec![],
@@ -146,7 +146,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 1,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Original posts tracked".into()),
+                    subtitle: Some("Your own posts".into()),
                     value_field: Some("ogc_count".into()),
                     format: Some("number".into()),
                     ..Default::default()
@@ -203,7 +203,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 120,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Daily impressions split by model family".into()),
+                    subtitle: Some("Impressions of each day by AI model".into()),
                     x_field: Some("day".into()),
                     y_field: Some("impressions".into()),
                     series_field: Some("model_family".into()),
@@ -249,7 +249,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 10,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Avg impressions, engagement & edit distance".into()),
+                    subtitle: Some("Average impressions, engagement and edits".into()),
                     x_field: Some("model_family".into()),
                     y_field: Some("avg_impressions".into()),
                     format: Some("number".into()),
@@ -259,10 +259,10 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
         },
         // Row 3 left: Timing & Target Tier Heatmap (ANL-09, ANL-22)
         StarterWidgetDef {
-            title: "Reply Timing × Target Tier",
+            title: "Reply Time and Author Size",
             position: WidgetPosition { x: 0, y: 4, w: 6, h: 2 },
             spec: WidgetSpec {
-                title: "Reply Timing × Target Tier".into(),
+                title: "Reply Time and Author Size".into(),
                 view: AllowedView::VAnalyticsTimingTier,
                 chart_type: ChartType::Heatmap,
                 group_by: vec!["timing_bucket".into(), "follower_tier".into()],
@@ -284,7 +284,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 40,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Avg impressions by reply age and author follower bucket".into()),
+                    subtitle: Some("Average impressions by age of the post and followers of its author".into()),
                     x_field: Some("timing_bucket".into()),
                     y_field: Some("follower_tier".into()),
                     value_field: Some("avg_impressions".into()),
@@ -295,10 +295,10 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
         },
         // Row 3 right: Action Bundle & Post Kind (Bar, ANL-10)
         StarterWidgetDef {
-            title: "By Action Bundle & Kind",
+            title: "Results by Post Type",
             position: WidgetPosition { x: 6, y: 4, w: 6, h: 2 },
             spec: WidgetSpec {
-                title: "By Action Bundle & Kind".into(),
+                title: "Results by Post Type".into(),
                 view: AllowedView::VAnalyticsByAction,
                 chart_type: ChartType::Bar,
                 group_by: vec!["actions_bundle".into()],
@@ -325,7 +325,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 12,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Replies vs OGC, like+reply vs reply-only, external".into()),
+                    subtitle: Some("Average impressions of replies, quotes and posts".into()),
                     x_field: Some("actions_bundle".into()),
                     y_field: Some("avg_impressions".into()),
                     format: Some("number".into()),
@@ -335,10 +335,10 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
         },
         // Row 4: By Viral Format (Table, ANL-10)
         StarterWidgetDef {
-            title: "OGC Performance by Viral Format",
+            title: "Posts by Template",
             position: WidgetPosition { x: 0, y: 6, w: 12, h: 2 },
             spec: WidgetSpec {
-                title: "OGC Performance by Viral Format".into(),
+                title: "Posts by Template".into(),
                 view: AllowedView::VAnalyticsByFormat,
                 chart_type: ChartType::Table,
                 group_by: vec!["viral_format_name".into(), "archetype".into()],
@@ -370,7 +370,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 limit: 20,
                 window_days: 30,
                 options: WidgetOptions {
-                    subtitle: Some("Which OGC templates resonate best".into()),
+                    subtitle: Some("Which templates work best".into()),
                     ..Default::default()
                 },
             },

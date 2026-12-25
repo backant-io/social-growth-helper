@@ -227,9 +227,10 @@ pub fn ensure_views(conn: &Connection) -> AppResult<()> {
     )?;
     if (present as usize) < expected.len() {
         conn.execute_batch(VIEWS_SQL)?;
+        conn.execute_batch(ACCOUNT_HISTORY_VIEW_SQL)?;
     }
     Ok(())
 }
 
 const VIEWS_SQL: &str = include_str!("../storage/migrations/0014_analytics_period_views.sql");
-
+const ACCOUNT_HISTORY_VIEW_SQL: &str = include_str!("../storage/migrations/0026_account_history_view.sql");

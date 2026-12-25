@@ -18,7 +18,7 @@ Command: `node .gate/gate.mjs verify drive analytics`
 | Select `CSV` on `Claude vs Grok Performance` | `export.csv` has the same models as the card |
 
 Evidence: `30-days`, `7-days`, `export.csv`, `steps.txt`, `rust.txt`
-Not driven: `Reprompt` (needs an AI model), layouts, the sync with X.
+Not driven: `Change` (needs an AI model), layouts, the sync with X.
 
 ## Traps
 - The numbers are preview data. The Rust tests prove the calculation.

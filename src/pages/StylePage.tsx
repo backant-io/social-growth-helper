@@ -696,7 +696,7 @@ export function StylePage({
                   onChange={(e) => setImportKind(e.target.value as ExampleKind)}
                 >
                   <option value="reply">As Reply examples</option>
-                  <option value="ogc">As OGC examples</option>
+                  <option value="ogc">As post examples</option>
                 </select>
               </div>
 

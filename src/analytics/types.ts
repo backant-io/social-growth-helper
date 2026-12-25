@@ -189,6 +189,7 @@ export interface PeriodOverview {
   profile_visits: number | null;
   followers_total: number | null;
   follower_delta: number | null;
+  followers_since: string | null;
   new_follows: number | null;
   unfollows: number | null;
   likes: number | null;

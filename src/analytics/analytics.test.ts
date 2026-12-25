@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { groupWidgets, hasPerformanceData, headerLine } from "./AnalyticsPage";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { followerChangeNote, groupWidgets, hasPerformanceData, headerLine } from "./AnalyticsPage";
 import { analyticsApi, evaluatePreviewSpec, resetPreviewStore, validatePreviewSpec } from "./api";
-import { formatCompact, formatMetricValue } from "./charts/ChartPrimitives";
+import { formatCompact, formatMetricValue, WidgetChartRenderer } from "./charts/ChartPrimitives";
 import { serializeWidgetCsv } from "./csv";
 import { syncStatusLine } from "./syncStatus";
 import type { ActivitySummary, DashboardSnapshot } from "./types";
@@ -16,7 +18,7 @@ describe("Phase 4 analytics frontend", () => {
     expect(dash.active_layout.is_starter).toBe(true);
     expect(dash.widgets.length).toBe(12);
     expect(dash.widgets.every((w) => w.error === null && w.data !== null)).toBe(true);
-    expect(dash.widgets.some((w) => w.widget.title === "OGC Published" && w.widget.spec.chart_type === "kpi")).toBe(true);
+    expect(dash.widgets.some((w) => w.widget.title === "Posts Published" && w.widget.spec.chart_type === "kpi")).toBe(true);
     expect(dash.schedule.items.length).toBeGreaterThan(0);
     expect(dash.schedule.items[0].checkpoints.map((c) => c.label)).toEqual(["1h", "6h", "24h", "72h", "7d"]);
 
@@ -200,13 +202,13 @@ describe("Phase 4 analytics frontend", () => {
     expect(kpiVal(d30, "Impressions", "total_impressions")).toBe(142300);
     expect(kpiVal(d7, "Engagement Rate", "avg_engagement_rate")).toBe(4.9);
     expect(kpiVal(d30, "Engagement Rate", "avg_engagement_rate")).toBe(4.2);
-    expect(kpiVal(d7, "Follower Delta", "net_followers")).toBe(25);
-    expect(kpiVal(d30, "Follower Delta", "net_followers")).toBe(127);
+    expect(kpiVal(d7, "Follower Change", "net_followers")).toBe(25);
+    expect(kpiVal(d30, "Follower Change", "net_followers")).toBe(127);
 
     expect(kpiVal(d7, "Replies Published", "reply_count")).toBe(3);
     expect(kpiVal(d30, "Replies Published", "reply_count")).toBe(5);
-    expect(kpiVal(d7, "OGC Published", "ogc_count")).toBe(1);
-    expect(kpiVal(d30, "OGC Published", "ogc_count")).toBe(2);
+    expect(kpiVal(d7, "Posts Published", "ogc_count")).toBe(1);
+    expect(kpiVal(d30, "Posts Published", "ogc_count")).toBe(2);
   });
 
   it("groups consecutive KPIs and swaps period-total KPIs for one waiting state without a period snapshot", async () => {
@@ -220,13 +222,32 @@ describe("Phase 4 analytics frontend", () => {
     expect(waiting[0].kind).toBe("waiting");
     expect(waiting.filter((r) => r.kind === "waiting").length).toBe(1);
     const kpiTitles = waiting.flatMap((r) => (r.kind === "kpis" ? r.items.map((i) => i.item.widget.title) : []));
-    expect(kpiTitles).toEqual(["Replies Published", "OGC Published", "Avg Impressions / Reply"]);
+    expect(kpiTitles).toEqual(["Follower Change", "Replies Published", "Posts Published", "Avg Impressions / Reply"]);
+  });
+
+  it("says since when followers are counted if the history is shorter than the window", async () => {
+    const month = (await analyticsApi.getDashboard(30)).period_overview;
+    if (!month) throw new Error("the preview has no period overview");
+    expect(followerChangeNote(month)).toBeNull();
+    expect(followerChangeNote({ ...month, followers_since: "2026-11-20T12:00:00Z" })).toBe("follower change since Nov 20");
+    expect(followerChangeNote({ ...month, follower_delta: null })).toBeNull();
+  });
+
+  it("shows no internal words in the chart labels", async () => {
+    const dash = await analyticsApi.getDashboard(30);
+    const html = dash.widgets
+      .map(({ widget, data }) => (data ? renderToStaticMarkup(createElement(WidgetChartRenderer, { spec: widget.spec, data })) : ""))
+      .join(" ");
+    const labels = dash.widgets.map(({ widget }) => `${widget.title} ${widget.spec.options.subtitle}`).join(" ");
+    const shown = `${labels} ${html.replace(/<[^>]+>|@\w+/g, " ")}`;
+    expect(shown).not.toMatch(/\bogc\b|delta|bundle|\btier\b|edit distance|like\+reply|reply-only|_/i);
+    expect(shown).toContain("Reply with a like");
   });
 
   it("builds one calm header line from period totals and sync status", async () => {
     const dash = await analyticsApi.getDashboard(30);
     expect(headerLine(dash.period_overview, true, "Updated 5 min ago")).toBe(
-      "5,976 engagements · 1,800 profile visits · Updated 5 min ago",
+      "4,465 followers · 5,976 engagements · 1,800 profile visits · Updated 5 min ago",
     );
     expect(headerLine(null, true, "Updated 5 min ago")).toBe("Updated 5 min ago");
     expect(headerLine(dash.period_overview, false, null)).toBe("");

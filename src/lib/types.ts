@@ -149,7 +149,7 @@ export const TASK_METAS: TaskMeta[] = [
   },
   {
     id: "ogc_generation",
-    label: "OGC Generation",
+    label: "Post Writing",
     description: "Drafts original posts from topic seeds and viral formats.",
     requiresVision: false,
   },

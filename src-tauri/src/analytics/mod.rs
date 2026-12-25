@@ -16,6 +16,8 @@ pub mod period_retry;
 mod post_metrics;
 #[cfg(test)]
 mod post_tracking_tests;
+#[cfg(test)]
+mod repair_tests;
 pub mod sandbox;
 pub mod schedule;
 pub mod spec;
