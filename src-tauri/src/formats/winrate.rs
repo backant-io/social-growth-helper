@@ -19,7 +19,7 @@ struct Measured {
 
 /// Engagement rate in percent, from the stored value or from raw counters when only those were captured.
 fn rate_of(stored: Option<f64>, impressions: i64, interactions: i64) -> Option<f64> {
-    stored.or_else(|| (impressions > 0).then(|| interactions as f64 * 100.0 / impressions as f64))
+    stored.or_else(|| (impressions > 0).then_some(interactions as f64 * 100.0 / impressions as f64))
 }
 
 fn latest_post_snapshots(conn: &Connection, profile_id: &str) -> AppResult<HashMap<String, Measured>> {
