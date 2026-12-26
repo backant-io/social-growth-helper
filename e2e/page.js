@@ -7,7 +7,7 @@ const W = {
     hint: "What is happening?", replyHint: "Post your reply", post: "Post", reply: "Reply", all: "Post all", add: "Add post", close: "Close", more: "More", replyingTo: "Replying to", ad: "Ad",
     like: "Like", unlike: "Liked", repost: "Repost", unrepost: "Undo repost", quote: "Quote", bookmark: "Bookmark", unbookmark: "Remove from Bookmarks",
     replies: "replies", reposts: "reposts", likes: "likes", bookmarks: "bookmarks", views: "views", analytics: "View post analytics",
-    sent: "Your post was sent.", refused: "Something went wrong. Please try again.", view: "View", follow: "Follow", unfollow: "Following", login: "Log in", message: "Message", start: "Start a new message", send: "Send",
+    sent: "Your post was sent.", refused: "Something went wrong. Please try again.", view: "View", follow: "Follow", unfollow: "Following", stopFollowing: "Unfollow", login: "Log in", message: "Message", start: "Start a new message", send: "Send",
     gone: "Hmm...this page doesn’t exist. Try searching for something else.", none: "No results", impressions: "Impressions", rate: "Engagement rate", engagements: "Engagements", visits: "Profile visits", clicks: "Link clicks",
   },
   de: {
@@ -15,7 +15,7 @@ const W = {
     hint: "Was gibt’s Neues?", replyHint: "Poste deine Antwort", post: "Posten", reply: "Antworten", all: "Alle posten", add: "Post hinzufügen", close: "Schließen", more: "Mehr", replyingTo: "Antwort an", ad: "Anzeige",
     like: "Gefällt mir", unlike: "Gefällt mir nicht mehr", repost: "Reposten", unrepost: "Repost rückgängig machen", quote: "Zitieren", bookmark: "Lesezeichen setzen", unbookmark: "Aus Lesezeichen entfernen",
     replies: "Antworten", reposts: "Reposts", likes: "Gefällt mir", bookmarks: "Lesezeichen", views: "Aufrufe", analytics: "Post-Analytics anzeigen",
-    sent: "Dein Post wurde gesendet.", refused: "Etwas ist schiefgelaufen. Bitte versuche es noch einmal.", view: "Ansehen", follow: "Folgen", unfollow: "Folge ich", login: "Anmelden", message: "Nachricht", start: "Neue Nachricht verfassen", send: "Senden",
+    sent: "Dein Post wurde gesendet.", refused: "Etwas ist schiefgelaufen. Bitte versuche es noch einmal.", view: "Ansehen", follow: "Folgen", unfollow: "Folge ich", stopFollowing: "Entfolgen", login: "Anmelden", message: "Nachricht", start: "Neue Nachricht verfassen", send: "Senden",
     gone: "Hmm ... diese Seite existiert nicht. Versuche, nach etwas anderem zu suchen.", none: "Keine Ergebnisse", impressions: "Impressions", rate: "Engagement-Rate", engagements: "Engagements", visits: "Profilbesuche", clicks: "Link-Klicks",
   },
 }[lang];
@@ -96,6 +96,39 @@ function repostButton(post) {
   }, `⟲ ${SHORT.format(post.metrics.reposts)}`);
 }
 
+const follow = (handle, on) => {
+  clicked(on ? "follow" : "unfollow", { id: handle });
+  return call("/i/api/act", { id: handle, what: "follow", on });
+};
+
+function askBeforeUnfollow(handle) {
+  const layer = h("div", { class: "mask" });
+  const confirm = h("button", { testid: "confirmationSheetConfirm", class: "send", onclick: async () => {
+    layer.remove();
+    sheet.remove();
+    await follow(handle, false);
+    await render();
+  } }, W.stopFollowing);
+  const sheet = h("div", { role: "dialog", testid: "confirmationSheetDialog" }, h("div", { class: "row" }, `${W.stopFollowing} @${handle}?`), confirm);
+  layers.append(layer, sheet);
+}
+
+function authorMenu(post) {
+  return h("button", { testid: "caret", "aria-label": W.more, onclick: (e) => {
+    const at = e.currentTarget.getBoundingClientRect();
+    const close = () => (layer.remove(), menu.remove());
+    const layer = h("div", { class: "behind-menu", onclick: close });
+    const choose = async () => {
+      close();
+      if (post.following) return askBeforeUnfollow(post.handle);
+      await follow(post.handle, true);
+      await render();
+    };
+    const menu = h("div", { role: "menu", style: `right:${innerWidth - at.right}px;top:${at.top}px` }, h("div", { role: "menuitem", tabindex: 0, onclick: choose }, `${post.following ? W.stopFollowing : W.follow} @${post.handle}`));
+    layers.append(layer, menu);
+  } }, "…");
+}
+
 function groupLabel({ metrics }) {
   return ["replies", "reposts", "likes", "bookmarks", "views"].filter((k) => metrics[k] > 0).map((k) => `${NUMBER.format(metrics[k])} ${W[k]}`).join(", ");
 }
@@ -107,7 +140,7 @@ function card(post) {
     h("div", { testid: "User-Name" },
       h("a", { href: `/${post.handle}` }, h("span", {}, post.name)), post.verified && h("svg", { testid: "icon-verified", "aria-label": "Verified account" }),
       h("div", {}, h("a", { href: `/${post.handle}` }, `@${post.handle}`), " · ", h("a", { href: statusUrl(post) }, h("time", { datetime: new Date(post.at).toISOString() }, age(post.at))))),
-    h("button", { testid: "caret", "aria-label": W.more }, "…"),
+    post.handle !== me.handle && authorMenu(post),
     post.replying_to && h("div", {}, `${W.replyingTo} `, h("a", { href: `/${post.replying_to}` }, `@${post.replying_to}`)),
     h("div", { testid: "tweetText", lang: post.lang, dir: "auto" }, post.text),
     post.media.map((name) => h("div", { testid: "tweetPhoto" }, h("img", { alt: "", src: `https://pbs.twimg.com/media/${name}?format=jpg&name=small` }))),
@@ -235,13 +268,13 @@ const VIEWS = {
   profile(view) {
     const { person, following } = view;
     const own = person.handle === me.handle;
-    const follow = h("button", { testid: `${person.id}-${following ? "unfollow" : "follow"}`, "aria-label": `${following ? W.unfollow : W.follow} @${person.handle}`, onclick: async () => {
-      clicked("follow", { id: person.handle });
-      await call("/i/api/act", { id: person.handle, what: "follow", on: !following });
+    const button = h("button", { testid: `${person.id}-${following ? "unfollow" : "follow"}`, "aria-label": `${following ? W.unfollow : W.follow} @${person.handle}`, onclick: async () => {
+      if (following) return askBeforeUnfollow(person.handle);
+      await follow(person.handle, true);
       await render();
     } }, following ? W.unfollow : W.follow);
     return [h("header", {}, h("div", { testid: "UserName" }, `${person.name} @${person.handle}`),
-      !own && follow, !own && h("button", { testid: "sendDMFromProfile", "aria-label": W.message, onclick: () => location.assign(`/messages/${me.id}-${person.id}`) }, "✉"),
+      !own && button, !own && h("button", { testid: "sendDMFromProfile", "aria-label": W.message, onclick: () => location.assign(`/messages/${me.id}-${person.id}`) }, "✉"),
       h("div", {}, h("a", { href: `/${person.handle}/following` }, `${SHORT.format(person.following)} ${W.following}`)),
       own && h("div", {}, h("a", { href: `/${person.handle}/verified_followers` }, `${SHORT.format(person.verified_followers)} ${W.verified}`)),
       h("div", {}, h("a", { href: `/${person.handle}/followers` }, `${NUMBER.format(person.followers)} ${W.followers}`))), list(view)];

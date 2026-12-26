@@ -31,7 +31,7 @@ const world = {
   following: new Set(["maker_ana"]),
   opened: {},
   eyes: {},
-  faults: { invalid_response: 0, slow_ms: 0, selectors: false, confirm: "normal", refuse: "", bad_worker: false },
+  faults: { invalid_response: 0, slow_ms: 0, hold: false, selectors: false, confirm: "normal", refuse: "", bad_worker: false },
 };
 
 const visible = () => world.posts.filter((p) => !(p.unconfirmed && world.faults.confirm !== "normal"));
@@ -109,6 +109,7 @@ async function look({ url: address }) {
 
 async function create({ text, reply_to, quote, media }) {
   await pause(SENDING_MS);
+  while (world.faults.hold) await pause(20);
   if (world.faults.refuse && text.includes(world.faults.refuse)) return { refused: true };
   const unconfirmed = world.faults.confirm !== "normal";
   const post = { id: world.nextId(), handle: ME.handle, text, at: Date.now(), lang: world.lang, media, reply_to, quote, promoted: false, metrics: { replies: 0, reposts: 0, likes: 0, bookmarks: 0, views: 1 }, mine: {}, by_test: true, unconfirmed };
@@ -147,6 +148,7 @@ function change(patch) {
   if (patch.lang) world.lang = patch.lang;
   if (patch.end_session) world.session = randomUUID();
   if (patch.empty) world.posts = [];
+  if (patch.following) world.following = new Set(patch.following);
   for (const p of patch.posts ?? []) world.posts.unshift({ id: world.nextId(), lang: world.lang, media: [], reply_to: null, quote: null, promoted: false, mine: {}, at: Date.now() - 10 * 60_000, metrics: { replies: 0, reposts: 0, likes: 0, bookmarks: 0, views: 0 }, ...p });
   return report();
 }

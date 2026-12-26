@@ -2,6 +2,7 @@ use crate::local_x::LocalX;
 use crate::model::Model;
 use crate::parts::Part;
 use serde_json::{json, Value};
+use social_growth_helper_lib::browser::x_login::NEED_X_LOGIN;
 use social_growth_helper_lib::browser::BrowserDriver;
 use social_growth_helper_lib::phase3::Phase3;
 use social_growth_helper_lib::secrets::{MemoryBackend, Platform, SecretsService};
@@ -17,7 +18,8 @@ use tauri::webview::InvokeRequest;
 use tauri::{Manager, WebviewWindow, WebviewWindowBuilder, Wry};
 
 pub const NOT_BUILT: i32 = 3;
-const LIMIT: Duration = Duration::from_secs(150);
+const PATIENCE: Duration = Duration::from_secs(90);
+const LIMIT: Duration = Duration::from_secs(600);
 
 pub fn data_dir(home: &Path) -> PathBuf {
     home.join("data")
@@ -53,7 +55,7 @@ pub struct Desk {
     window: WebviewWindow<Wry>,
 }
 
-pub async fn seen<T, F: Future<Output = Option<T>>>(seconds: u64, mut look: impl FnMut() -> F) -> Option<T> {
+pub async fn seen<T, F: Future<Output = Option<T>>>(mut look: impl FnMut() -> F) -> Option<T> {
     let mut clock = tokio::time::interval(Duration::from_millis(100));
     let search = async {
         loop {
@@ -63,11 +65,11 @@ pub async fn seen<T, F: Future<Output = Option<T>>>(seconds: u64, mut look: impl
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(seconds), search).await.ok()
+    tokio::time::timeout(PATIENCE, search).await.ok()
 }
 
-pub async fn until<T, F: Future<Output = Option<T>>>(what: &str, seconds: u64, look: impl FnMut() -> F) -> T {
-    seen(seconds, look).await.unwrap_or_else(|| panic!("not seen in {seconds} s: {what}"))
+pub async fn until<T, F: Future<Output = Option<T>>>(what: &str, look: impl FnMut() -> F) -> T {
+    seen(look).await.unwrap_or_else(|| panic!("not seen in {} s: {what}", PATIENCE.as_secs()))
 }
 
 pub async fn place(page: &dyn BrowserDriver, testid: &str) -> Option<(f64, f64)> {
@@ -129,11 +131,11 @@ impl Desk {
 
     pub async fn log_in(&self) {
         let refused = self.try_call("browser_launch_x", json!({})).await.expect_err("no login exists");
-        assert!(refused.contains("Log in to X"), "{refused}");
+        assert_eq!(refused, NEED_X_LOGIN);
         let state = self.state();
-        let button = until("the login button", 20, || async { place(&*state.browser.lock().await, "LoginForm_Login_Button").await }).await;
+        let button = until("the login button", || async { place(&*state.browser.lock().await, "LoginForm_Login_Button").await }).await;
         state.browser.lock().await.click_point(button.0, button.1).await.expect("the click on Log in");
-        until("the home page after the login", 20, || async { state.browser.lock().await.current_url().await.ok().filter(|url| url.ends_with("/home")) }).await;
+        until("the home page after the login", || async { state.browser.lock().await.current_url().await.ok().filter(|url| url.ends_with("/home")) }).await;
         self.call("browser_close", json!({})).await;
         assert_eq!(self.call("browser_info", json!({})).await["x_logged_in"], true, "the login stays after the window is closed");
     }

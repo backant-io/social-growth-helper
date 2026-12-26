@@ -19,14 +19,15 @@ Migration `0006_learning.sql` (0003 is Phase 2, 0004 is Phase 3, 0005 is Phase 4
 
 ## Export, import, wipe
 
-- Export writes a zip with `manifest.json`, `README.txt`, `style.json` and a sanitized `data.db`. API key references, cookies, the browser profile, app settings and acknowledgements are never included. Imported accounts are marked `needs_key`.
-- Import checks the manifest and schema version, takes a safety backup, remaps the profile id and replaces the data in one transaction, rolling back on any integrity violation.
-- Wipe requires typing `DELETE`, removes saved API keys from local app data first (aborts if that fails unless overridden), clears all rows, vacuums, deletes backups and the browser profile, and returns the app to onboarding.
+- Export writes a zip with `manifest.json`, `README.txt`, `style.json` and a sanitized `data.db`. It has all settings of the user. API key references, cookies, the browser profile, acknowledgements, the settings of one computer and the media files of drafts are never included. `SETTINGS_OF_THE_USER` in `transfer_rules.rs` names each setting that moves; a test fails when a new setting is in no list. Imported accounts are marked `needs_key`.
+- An export file is data from outside. Import removes its triggers and views, reads it with `trusted_schema=OFF`, and copies only the settings in `SETTINGS_OF_THE_USER` and the columns of the tables of the app. It never takes a program path, a server address or a file path: the user selects the program of an AI account and the media files again, and the import names them.
+- Import checks the manifest and schema version, takes a safety backup, remaps the profile id and replaces the data in one transaction, rolling back on any integrity violation. It names the backup, and an old export that has no settings.
+- Wipe requires typing `DELETE`, closes the three browsers and keeps them closed until it ends, removes saved API keys from local app data (aborts if that fails unless overridden), clears all rows, vacuums, deletes backups and the browser profile, and returns the app to onboarding.
 
 ## UI
 
 - Learning section: Suggestions, What I noticed, History (versions with rollback, kept examples, change log).
-- Settings, Your data: export, import (with a file check first) and delete everything.
+- Settings, Your data: export and import (the file window of the system selects the file, and the page asks before it replaces data) and delete everything.
 - Outside the desktop app the UI runs against a localStorage preview backend (`src/learning/mock.ts`).
 
 ## STY-07 dedupe with Phase 2

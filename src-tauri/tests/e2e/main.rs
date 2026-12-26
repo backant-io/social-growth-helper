@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+mod data;
+#[cfg(target_os = "macos")]
 mod desk;
 #[cfg(target_os = "macos")]
 mod faults;

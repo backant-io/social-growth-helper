@@ -30,7 +30,7 @@ pub fn main() {
         names.iter().for_each(|n| println!("{n}: test"));
         return;
     }
-    let at_once = options.at_once.unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2).clamp(2, 6));
+    let at_once = options.at_once.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2)).min(6));
     let (total, start) = (names.len(), Instant::now());
     let (waiting, ended) = (Mutex::new(names), Mutex::new(vec![]));
     std::thread::scope(|scope| {

@@ -1,5 +1,5 @@
 use crate::desk::Desk;
-use crate::{faults, read, send};
+use crate::{data, faults, read, send};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -19,6 +19,11 @@ pub const PARTS: &[Part] = parts![
     faults::link_comes_later,
     read::analytics,
     send::buttons,
+    send::live_action_check,
+    data::move_to_a_new_computer,
+    data::wipe_closes_each_chrome,
+    send::discard_while_replies_wait,
+    send::follow,
     send::reply_from_scout,
     send::quote_in_german,
     send::thread_continues_after_a_failed_part,

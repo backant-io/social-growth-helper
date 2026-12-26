@@ -14,5 +14,6 @@ pub mod reflection;
 pub mod store;
 pub mod textdiff;
 pub mod transfer;
+mod transfer_rules;
 pub mod versions;
 pub mod wipe;

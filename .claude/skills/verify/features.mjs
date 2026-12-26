@@ -124,6 +124,22 @@ async function driveSettings(app) {
   await tab(page, "Activity").click();
   await page.getByText("Scout finished").waitFor();
   await save("activity");
+
+  await tab(page, "Advanced").click();
+  const data = page.getByRole("region", { name: "Your data" });
+  await button(data, "Export").click();
+  await data.getByText(/^Saved .+ to .+\.zip$/).waitFor();
+  await button(data, "Choose a file").click();
+  const question = page.getByRole("dialog", { name: "Replace your data?" });
+  await question.waitFor();
+  await save("import-question");
+  await button(question, "Keep my data").click();
+  await question.waitFor({ state: "detached" });
+  assert.equal(await data.getByText(/Imported/).count(), 0, "The data is replaced after Keep my data");
+  await button(data, "Choose a file").click();
+  await button(question, "Replace my data").click();
+  await data.getByText("Your data from before is in").scrollIntoViewIfNeeded();
+  await save("data-imported");
 }
 
 async function driveWrite(app) {

@@ -1,6 +1,7 @@
 use crate::desk::{not_built, until, Desk};
 use crate::read::scout;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 pub async fn draft(d: &Desk, mode: &str, text: &str) -> (String, Value) {
     let queue = scout(d, "for_you", &[]).await;
@@ -12,7 +13,7 @@ pub async fn draft(d: &Desk, mode: &str, text: &str) -> (String, Value) {
 }
 
 pub async fn finished(d: &Desk, id: &str) -> Value {
-    until("the result of the draft", 60, || async {
+    until("the result of the draft", || async {
         let view = d.call("draft_get", json!({ "draftId": id })).await;
         (!["draft", "queued_for_publish", "publishing"].iter().any(|s| view["status"] == *s)).then_some(view)
     })
@@ -162,4 +163,72 @@ pub async fn buttons(d: Desk) {
             assert_eq!(mine, json!(!undone), "{action} on X");
         }
     }
+}
+
+pub async fn live_action_check(d: Desk) {
+    d.log_in().await;
+    let before = d.x.state().await;
+    let post = before["posts"].as_array().expect("posts").iter().find(|p| p["handle"] == "dev_dario").expect("a post").clone();
+    let report = d.call("checklist_run", json!({ "postUrl": link(&post) })).await;
+    let results: Vec<(&Value, &Value)> = report["items"].as_array().expect("results").iter().map(|i| (&i["action"], &i["status"])).collect();
+    let expected = [("like", "pass"), ("bookmark", "pass"), ("repost", "pass"), ("follow", "skipped"), ("reply", "manual"), ("quote", "manual")];
+    assert_eq!(results, expected.map(|(action, status)| (json!(action), json!(status))).iter().map(|(a, s)| (a, s)).collect::<Vec<_>>(), "{report}");
+    let after = d.x.state().await;
+    let clicks = |what: &str| after["clicks"].as_array().expect("clicks").iter().filter(|c| c["what"] == what).count();
+    assert_eq!(["like", "unlike", "bookmark", "removeBookmark", "retweetConfirm", "unretweetConfirm", "follow", "send"].map(clicks), [1, 1, 1, 1, 1, 1, 0, 0]);
+    let metrics = |state: &Value| state["posts"].as_array().expect("posts").iter().find(|p| p["id"] == post["id"]).expect("the post")["metrics"].clone();
+    assert_eq!((metrics(&after), &after["sent"]), (metrics(&before), &json!([])), "the check leaves nothing on X");
+}
+
+pub async fn follow(d: Desk) {
+    d.x.set(json!({ "following": [] })).await;
+    d.log_in().await;
+    let handle = scout(&d, "for_you", &[]).await[0]["post"]["handle"].clone();
+    let off = d.call("growth_profile_follow", json!({ "handle": handle, "undo": false })).await;
+    assert_eq!((&off["ok"], d.x.clicks("follow").await), (&json!(false), 0), "follow is off until the user turns it on: {off}");
+    let mut settings = d.call("growth_get_settings", json!({})).await;
+    settings["follow_enabled"] = json!(true);
+    d.call("growth_save_settings", json!({ "settings": settings })).await;
+    for (undo, click, followed) in [(false, "follow", json!([handle])), (true, "unfollow", json!([]))] {
+        let result = d.call("growth_profile_follow", json!({ "handle": handle, "undo": undo })).await;
+        assert_eq!((&result["ok"], d.x.clicks_since(click).await.len()), (&json!(true), 1), "{click}: {result}");
+        assert_eq!(d.x.state().await["following"], followed, "{click} on X");
+    }
+    let again = d.call("growth_profile_follow", json!({ "handle": handle, "undo": false })).await;
+    assert_eq!((&again["ok"], d.x.clicks("follow").await), (&json!(false), 1), "the next follow waits: {again}");
+}
+
+pub async fn discard_while_replies_wait(d: Desk) {
+    d.log_in().await;
+    let queue = scout(&d, "for_you", &[]).await;
+    let texts = ["Nobody may read this reply.", "This one stays here also."];
+    let mut replies = vec![];
+    for (item, text) in queue.iter().zip(texts) {
+        let id = d.call("draft_open", json!({ "evaluationId": item["evaluation_id"] })).await["id"].clone();
+        d.call("draft_save_edit", json!({ "draftId": id, "text": text })).await;
+        replies.push(json!({ "draftId": id, "confirmedText": text, "confirmedMode": "reply" }));
+    }
+    let own = "This post goes out before the replies.";
+    let own_id = d.call("creator_create_blank", json!({ "formatId": null, "text": own })).await["id"].clone();
+    d.x.fault("hold", json!(true)).await;
+
+    let send = d.call("creator_publish", json!({ "id": own_id, "expectedText": own, "expectedMedia": [] }));
+    let wait = async {
+        until("the click on Post", || async { (d.x.clicks("send").await == 1).then_some(()) }).await;
+        let mut waiting = std::pin::pin!(futures_util::future::join_all(replies.iter().map(|reply| d.try_call("publish_draft", reply.clone()))));
+        assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err(), "the replies wait for the post");
+        d.call("draft_discard", json!({ "draftId": replies[0]["draftId"], "reason": null })).await;
+        d.call("scout_dismiss", json!({ "evaluationId": queue[1]["evaluation_id"], "reason": "off_topic" })).await;
+        assert!(d.try_call("creator_discard", json!({ "id": own_id })).await.is_err(), "the post is on its way, so nothing can say that it is discarded");
+        d.x.fault("hold", json!(false)).await;
+        waiting.await
+    };
+    let (shown, refused) = tokio::join!(send, wait);
+
+    shows_posted(&shown, &d.x.sent_one_time(own).await);
+    for (text, result) in texts.iter().zip(refused) {
+        assert!(result.as_ref().is_err_and(|why| why.contains("discarded")), "{text}: {result:?}");
+        assert!(d.x.posts_and_clicks(text).await.0.is_empty(), "a discarded reply is on X: {text}");
+    }
+    assert_eq!(d.x.state().await["sent"].as_array().map(Vec::len), Some(1));
 }

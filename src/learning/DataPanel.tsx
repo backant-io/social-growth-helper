@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Modal } from "../components/ui";
+import { resetCompose } from "../pages/write/compose";
 import { learningApi } from "./api";
 import { canConfirmWipe, formatBytes, WIPE_CONFIRMATION } from "./model";
 import type { ExportSummary, ImportSummary, Manifest } from "./types";
@@ -9,11 +11,16 @@ interface Props {
   onDataChanged: () => void;
 }
 
+interface ChosenImport {
+  path: string;
+  manifest: Manifest;
+}
+
+const countRecords = ({ tables }: Manifest) => Object.values(tables).reduce((a, b) => a + b, 0);
+
 export function DataPanel({ onDataChanged }: Props) {
-  const [exportPath, setExportPath] = useState("");
   const [exported, setExported] = useState<ExportSummary | null>(null);
-  const [importPath, setImportPath] = useState("");
-  const [manifest, setManifest] = useState<Manifest | null>(null);
+  const [chosen, setChosen] = useState<ChosenImport | null>(null);
   const [imported, setImported] = useState<ImportSummary | null>(null);
   const [wipeOpen, setWipeOpen] = useState(false);
   const [typed, setTyped] = useState("");
@@ -21,10 +28,6 @@ export function DataPanel({ onDataChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    learningApi.defaultExportPath().then(setExportPath).catch(() => undefined);
-  }, []);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -39,30 +42,33 @@ export function DataPanel({ onDataChanged }: Props) {
     }
   };
 
+  const exportData = async () => {
+    const path = await learningApi.pickExportFile();
+    if (path) setExported(await learningApi.exportData(path));
+  };
+  const chooseImport = async () => {
+    const path = await learningApi.pickImportFile();
+    if (!path) return;
+    setImported(null);
+    setChosen({ path, manifest: await learningApi.inspectExport(path) });
+  };
+  const importData = async ({ path }: ChosenImport) => {
+    setChosen(null);
+    setImported(await learningApi.importData(path));
+    resetCompose();
+    onDataChanged();
+  };
+
   return (
     <section className={panel} aria-labelledby="data-h">
       <h2 id="data-h" className="font-display text-lg font-semibold tracking-tight">Your data</h2>
       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-        Everything lives on this computer. Export a copy to move to another machine, or delete it all. Exports never include API keys, cookies or your X login.
+        Everything lives on this computer. Export a copy to move to another computer, or delete it all. An export has your drafts, history, lists and settings. It never has API keys, cookies, your X login or the image files of your drafts.
       </p>
 
       <div className="mt-4 space-y-2">
         <h3 className="text-sm font-medium">Export</h3>
-        <div className="flex gap-2">
-          <input aria-label="Export file path" className={`${input} min-w-0 flex-1`} value={exportPath} onChange={(e) => setExportPath(e.target.value)} />
-          <button
-            type="button"
-            className={btn}
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                setExported(await learningApi.exportData(exportPath.trim() || null));
-              })
-            }
-          >
-            Export
-          </button>
-        </div>
+        <button type="button" className={btn} disabled={busy} onClick={() => void run(exportData)}>Export</button>
         {exported && (
           <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
             Saved {formatBytes(exported.bytes)} to <code className="break-all text-xs">{exported.path}</code>
@@ -72,58 +78,32 @@ export function DataPanel({ onDataChanged }: Props) {
 
       <div className="mt-5 space-y-2">
         <h3 className="text-sm font-medium">Import</h3>
-        <p className="text-xs text-zinc-500">Replaces the data on this computer with an export. A backup is taken first. You will enter your provider API keys again.</p>
-        <div className="flex gap-2">
-          <input
-            aria-label="Import file path"
-            className={`${input} min-w-0 flex-1`}
-            placeholder="Path to an export .zip"
-            value={importPath}
-            onChange={(e) => {
-              setImportPath(e.target.value);
-              setManifest(null);
-              setImported(null);
-            }}
-          />
-          <button
-            type="button"
-            className={btn}
-            disabled={busy || !importPath.trim()}
-            onClick={() =>
-              run(async () => {
-                setManifest(await learningApi.inspectExport(importPath.trim()));
-              })
+        <p className="text-xs text-zinc-500">Replaces the data on this computer with an export. The app makes a backup first. Then enter your API keys again.</p>
+        <button type="button" className={btn} disabled={busy} onClick={() => void run(chooseImport)}>Choose a file</button>
+        {chosen && (
+          <Modal
+            title="Replace your data?"
+            onClose={() => setChosen(null)}
+            actions={
+              <>
+                <button type="button" className={btn} onClick={() => setChosen(null)}>Keep my data</button>
+                <button type="button" className={btnDanger} disabled={busy} onClick={() => void run(() => importData(chosen))}>Replace my data</button>
+              </>
             }
           >
-            Check file
-          </button>
-        </div>
-        {manifest && (
-          <div className="rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">
-            <p>
-              Export from {manifest.created_at.slice(0, 10)}, app {manifest.app_version}. Contains{" "}
-              {Object.values(manifest.tables).reduce((a, b) => a + b, 0)} records.
+            <p className="text-sm">
+              This export is from {chosen.manifest.created_at.slice(0, 10)}, app {chosen.manifest.app_version}, and has {countRecords(chosen.manifest)} records. It replaces all data on this computer.
             </p>
-            <button
-              type="button"
-              className={`${btn} mt-2`}
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  if (!window.confirm("Replace all data on this computer with this export?")) return;
-                  setImported(await learningApi.importData(importPath.trim()));
-                  setManifest(null);
-                  onDataChanged();
-                })
-              }
-            >
-              Replace my data with this export
-            </button>
-          </div>
+          </Modal>
         )}
         {imported && (
           <div role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
             <p>Imported {imported.rows} records.</p>
+            {imported.safety_backup && (
+              <p>
+                Your data from before is in <code className="break-all text-xs">{imported.safety_backup}</code>
+              </p>
+            )}
             {imported.warnings.map((w) => (
               <p key={w} className="text-amber-700 dark:text-amber-400">{w}</p>
             ))}
@@ -156,6 +136,8 @@ export function DataPanel({ onDataChanged }: Props) {
                 onClick={() =>
                   run(async () => {
                     const r = await learningApi.wipe(typed, ignoreKeychain);
+                    localStorage.clear();
+                    resetCompose();
                     setWipeOpen(false);
                     setTyped("");
                     setNotice(`Deleted ${r.rows_deleted} records and ${r.files_removed} files.${r.warnings.length ? ` ${r.warnings.join(" ")}` : ""}`);

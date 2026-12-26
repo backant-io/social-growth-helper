@@ -125,6 +125,14 @@ impl BrowserService {
         self.driver.lock().await.close_gracefully().await
     }
 
+    pub async fn close_and_keep_closed(&self) -> BrowserGuard<'_> {
+        let mut driver = self.driver.lock().await;
+        if let Err(e) = driver.close_gracefully().await {
+            log::warn!("closing X browser before its profile is deleted: {e}");
+        }
+        BrowserGuard(driver)
+    }
+
     /// Called on quit. Never errors: a failed close must not keep the app from exiting.
     pub async fn shutdown(&self) {
         if let Err(e) = self.close().await {
@@ -230,6 +238,19 @@ mod tests {
         svc.shutdown().await;
         assert!(!svc.is_running().await);
         assert_eq!(mock.calls().last().unwrap(), "close");
+    }
+
+    #[tokio::test]
+    async fn a_background_job_cannot_open_the_browser_while_its_profile_is_deleted() {
+        let mock = MockDriver::new();
+        let svc = BrowserService::new(Box::new(mock.clone()));
+        svc.launch(cfg()).await.unwrap();
+        let closed = svc.close_and_keep_closed().await;
+        assert!(!closed.is_running());
+        let mut job = std::pin::pin!(svc.launch(cfg()));
+        assert!(futures_util::poll!(&mut job).is_pending());
+        drop(closed);
+        assert!(job.await.unwrap());
     }
 
     #[tokio::test]

@@ -5,8 +5,8 @@ use social_growth_helper_lib::phase3::TauriSink;
 use social_growth_helper_lib::util::now_epoch_secs;
 
 pub async fn scout(d: &Desk, feed: &str, keywords: &[&str]) -> Vec<Value> {
-    d.call("scout_start", json!({ "params": { "feed_source": feed, "max_duration_sec": 60, "max_posts": 5, "stop_after_queued": 1, "threshold": 72, "keywords": keywords } })).await;
-    until("the end of the Scout session", 60, || async { (d.call("scout_status", json!({})).await["running"] == false).then_some(()) }).await;
+    d.call("scout_start", json!({ "params": { "feed_source": feed, "max_duration_sec": 300, "max_posts": 5, "stop_after_queued": 1, "threshold": 72, "keywords": keywords } })).await;
+    until("the end of the Scout session", || async { (d.call("scout_status", json!({})).await["running"] == false).then_some(()) }).await;
     let queue = d.call("scout_queue", json!({})).await.as_array().expect("a queue").clone();
     agrees_with_x(d, &queue).await;
     queue

@@ -164,7 +164,7 @@ pub fn build_cli_args(req: &LlmRequest, vision_stream_mode: bool) -> Vec<String>
     let mut args = vec!["-p".to_string()];
 
     if !vision_stream_mode {
-        args.push(render_prompt_text(req));
+        args.push(super::cli_prompt::never_an_option(render_prompt_text(req)));
     }
 
     // Critical Spike S3 rule: --safe-mode preserves OAuth subscription login; NEVER pass --bare.
