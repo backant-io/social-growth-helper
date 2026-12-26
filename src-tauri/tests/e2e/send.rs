@@ -212,7 +212,7 @@ pub async fn discard_while_replies_wait(d: Desk) {
     let own_id = d.call("creator_create_blank", json!({ "formatId": null, "text": own })).await["id"].clone();
     d.x.fault("hold", json!(true)).await;
 
-    let send = d.call("creator_publish", json!({ "id": own_id, "expectedText": own }));
+    let send = d.call("creator_publish", json!({ "id": own_id, "expectedText": own, "expectedMedia": [] }));
     let wait = async {
         until("the click on Post", || async { (d.x.clicks("send").await == 1).then_some(()) }).await;
         let mut waiting = std::pin::pin!(futures_util::future::join_all(replies.iter().map(|reply| d.try_call("publish_draft", reply.clone()))));

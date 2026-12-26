@@ -49,9 +49,8 @@ async fn everything(d: &Desk) -> Vec<(&'static str, Value)> {
     all
 }
 
-async fn change_each_setting(d: &Desk) {
-    let picture = d.home.join("week-one.png");
-    std::fs::write(&picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
+async fn change_each_setting(d: &Desk, picture: &Path) {
+    std::fs::write(picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
     let queued = d.call("creator_create_blank", json!({ "formatId": null, "text": "This one waits in the queue." })).await["id"].clone();
     let saved = d.call("creator_create_blank", json!({ "formatId": null, "text": "This one has a picture." })).await["id"].clone();
     let limits = json!({ "enabled": true, "like": 50, "reply": 40, "repost": 10, "quote": 10, "bookmark": 50, "follow": 5, "min_gap_sec": 0 });
@@ -107,7 +106,8 @@ pub async fn move_to_a_new_computer(d: Desk) {
     let empty = everything(&d).await;
     scout(&d, "for_you", &[]).await;
     let posted = own_post(&d, POSTED).await;
-    change_each_setting(&d).await;
+    let picture = d.home.join("week-one.png");
+    change_each_setting(&d, &picture).await;
     let before = everything(&d).await;
     let same: Vec<&str> = empty.iter().zip(&before).filter(|(a, b)| a == b).map(|((command, _), _)| *command).collect();
     assert_eq!(same, ["needs_answer", "learning_versions"], "the part must change what it moves");
@@ -125,9 +125,11 @@ pub async fn move_to_a_new_computer(d: Desk) {
     let manifest = d.call("data_inspect_export", json!({ "path": file })).await;
     let done = d.call("data_import", json!({ "path": file })).await;
     assert_eq!(done["exported_at"], manifest["created_at"]);
-    assert_eq!(done["warnings"], json!(["1 provider account(s) need their API key entered again on this machine"]));
+    let files = format!("Attach these files to your drafts again: {}", picture.display());
+    assert_eq!(done["warnings"], json!([files, "1 provider account(s) need their API key entered again on this machine"]));
     for ((command, old), (_, new)) in before.iter().zip(&everything(&d).await) {
-        assert_eq!(new, old, "{command} is different after the import");
+        let old = old.to_string().replace(&json!([picture]).to_string(), "[]");
+        assert_eq!(new.to_string(), old, "{command} is different after the import");
     }
     let accounts = d.call("llm_list_providers", json!({})).await;
     assert_eq!((&accounts[0]["label"], &accounts[0]["has_secret"]), (&json!("Work"), &json!(false)), "{accounts}");

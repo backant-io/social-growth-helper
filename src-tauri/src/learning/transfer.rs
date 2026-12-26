@@ -5,7 +5,7 @@
 //! rules acknowledgement is not carried over, so a new machine asks for it again.
 
 use super::patch::{active_rubric, active_style};
-use super::transfer_rules::{put_kept_settings_into_import, remove_settings_of_one_computer, warnings, EXCLUDED, FIRST_FORMAT_WITH_SETTINGS};
+use super::transfer_rules::{forget_what_the_app_opens, keep_only_the_settings_of_the_user, remove_triggers_and_views, replace_the_settings_of_the_user, warnings, EXCLUDED, FIRST_FORMAT_WITH_SETTINGS};
 use super::versions::examples;
 use crate::drafts::attempts;
 use crate::error::{AppError, AppResult};
@@ -26,7 +26,8 @@ const MAX_DB_BYTES: u64 = 1 << 30;
 const MAX_SMALL_BYTES: u64 = 4 << 20;
 
 const ATTEMPTS_TABLE: &str = "publish_attempts";
-const ACKNOWLEDGEMENTS_TABLE: &str = "app_acknowledgements";
+const SETTINGS_TABLE: &str = "app_settings";
+const TABLES_WITH_THEIR_OWN_RULE: [&str; 4] = ["profiles", "app_acknowledgements", SETTINGS_TABLE, ATTEMPTS_TABLE];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -145,14 +146,10 @@ fn has_table(conn: &Connection, table: &str) -> AppResult<bool> {
 
 /// Strips everything that must not travel: keychain refs, machine paths, machine tables.
 fn sanitize(snap: &Connection) -> AppResult<()> {
-    if has_table(snap, "provider_accounts")? {
-        snap.execute("UPDATE provider_accounts SET keychain_ref=NULL, status='needs_key', last_verified_at=NULL", [])?;
-    }
-    if has_table(snap, "profiles")? {
-        snap.execute("UPDATE profiles SET browser_profile_dir=''", [])?;
-    }
+    snap.execute("UPDATE provider_accounts SET keychain_ref=NULL, status='needs_key', last_verified_at=NULL", [])?;
+    snap.execute("UPDATE profiles SET browser_profile_dir=''", [])?;
     snap.execute("DELETE FROM app_acknowledgements", [])?;
-    remove_settings_of_one_computer(snap)
+    keep_only_the_settings_of_the_user(snap)
 }
 
 pub fn default_export_path() -> PathBuf {
@@ -265,9 +262,9 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
         }
     }
 
-    let (snap_handle, snap_display, accounts_needing_keys) = {
+    let (snap_handle, snap_display) = {
         let mut snap = Connection::open(&snap_path).map_err(|_| AppError::Validation("the archive's database is unreadable".into()))?;
-        snap.execute_batch("PRAGMA foreign_keys=OFF")?;
+        snap.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA trusted_schema=OFF")?;
         let check: String = snap
             .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .map_err(|_| AppError::Validation("the archive's database is unreadable".into()))?;
@@ -277,19 +274,18 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
         if storage::user_version(&snap)? != manifest.schema_version {
             return Err(AppError::Validation("the archive's database does not match its manifest".into()));
         }
+        remove_triggers_and_views(&snap)?;
         storage::migrate(&mut snap, MIGRATIONS, None)?;
-        snap.execute_batch("DROP TRIGGER IF EXISTS learning_rubrics_immutable")?;
-        sanitize(&snap)?;
+        remove_triggers_and_views(&snap)?;
         for t in user_table_names(&snap, "main")? {
             if columns(&snap, "main", &t)?.iter().any(|c| c == "profile_id") {
                 snap.execute(&format!("UPDATE {} SET profile_id=?1", q(&t)), [profile_id])?;
             }
         }
-        let (h, d): (String, Option<String>) = snap
+        let named: (String, Option<String>) = snap
             .query_row("SELECT handle, display_name FROM profiles ORDER BY is_active DESC, created_at LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap_or_default();
-        let needs: i64 = if has_table(&snap, "provider_accounts")? { count(&snap, "provider_accounts")? } else { 0 };
-        (h, d, needs)
+        named
     };
 
     let old_refs: Vec<String> = if has_table(conn, "provider_accounts")? {
@@ -302,18 +298,18 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
 
     let safety_backup = storage::backup_database(conn, backup_dir, storage::user_version(conn)?)?;
 
+    conn.execute_batch("PRAGMA trusted_schema=OFF")?;
     conn.execute("ATTACH DATABASE ?1 AS imp", [snap_path.to_string_lossy().as_ref()])?;
     conn.execute_batch("PRAGMA foreign_keys=OFF")?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| -> AppResult<(BTreeMap<String, i64>, Vec<String>)> {
-        let skip = |t: &str| t == "profiles" || t == ACKNOWLEDGEMENTS_TABLE;
-        put_kept_settings_into_import(conn, manifest.format_version)?;
-        for t in user_table_names(conn, "main")?.into_iter().filter(|t| !skip(t) && t != ATTEMPTS_TABLE) {
+        let is_copied = |t: &String| !TABLES_WITH_THEIR_OWN_RULE.contains(&t.as_str());
+        for t in user_table_names(conn, "main")?.into_iter().filter(is_copied) {
             conn.execute(&format!("DELETE FROM main.{}", q(&t)), [])?;
         }
         let mut copied = BTreeMap::new();
         let main_tables = user_table_names(conn, "main")?;
-        for t in user_table_names(conn, "imp")?.into_iter().filter(|t| !skip(t) && t != ATTEMPTS_TABLE && main_tables.contains(t)) {
+        for t in user_table_names(conn, "imp")?.into_iter().filter(|t| is_copied(t) && main_tables.contains(t)) {
             if is_virtual(conn, "main", &t)? {
                 continue;
             }
@@ -326,6 +322,8 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
             let n = conn.execute(&format!("INSERT INTO main.{t_q} ({list}) SELECT {list} FROM imp.{t_q}", t_q = q(&t)), [])?;
             copied.insert(t, n as i64);
         }
+        copied.insert(SETTINGS_TABLE.to_string(), replace_the_settings_of_the_user(conn, manifest.format_version)?);
+        let again = forget_what_the_app_opens(conn)?;
         copied.insert(ATTEMPTS_TABLE.to_string(), attempts::add_from_import(conn)?);
         outcome::close_drafts_with_a_known_result(conn, profile_id)?;
         let indexed = rebuild_example_fts(conn)?;
@@ -341,7 +339,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
         if violations > 0 {
             return Err(AppError::Validation("the archive has inconsistent data (broken references); nothing was imported".into()));
         }
-        Ok((copied, warnings(conn, manifest.format_version, accounts_needing_keys)?))
+        Ok((copied, again))
     })();
     let outcome = match result {
         Ok(copied) => conn.execute_batch("COMMIT").map(|_| copied).map_err(AppError::from),
@@ -351,8 +349,10 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
         }
     };
     let _ = conn.execute_batch("DETACH DATABASE imp");
-    let _ = conn.execute_batch("PRAGMA foreign_keys=ON");
-    let (tables, mut warnings) = outcome?;
+    let _ = conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=ON");
+    let (tables, again) = outcome?;
+    let accounts_needing_keys = tables.get("provider_accounts").copied().unwrap_or(0);
+    let mut warnings = warnings(manifest.format_version, again, accounts_needing_keys);
 
     for r in old_refs {
         if let Err(e) = secrets.remove(&r) {

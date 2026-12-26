@@ -1,6 +1,7 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use crate::llm::repo::{list_provider_accounts, upsert_provider_account, ProviderAccountConfig};
 use rusqlite::Connection;
-use std::path::Path;
+use serde_json::json;
 
 pub const EXCLUDED: [&str; 5] = [
     "API keys and tokens (enter them again after the import)",
@@ -14,73 +15,101 @@ pub const FIRST_FORMAT_WITH_SETTINGS: u32 = 2;
 
 const NO_SETTINGS: &str = "This export is from an older version of the app and has no settings. Your reply prompt, goals, accounts to watch and limits did not change.";
 
-const EACH_SETTING: &str = "*";
-const SETTINGS_OF_ONE_COMPUTER: [&str; 12] = [
-    "browser_path_override",
-    "window_layout",
-    "kill_switch",
-    "tour_completed_notice_version",
-    "scout.adaptive_extract_js",
-    "inbox_checked_at",
-    "templates_prepared_at",
-    "growth_follow_log",
-    "analytics_last_sweep_at",
-    "analytics_sweep_stage",
-    "analytics_sync_*",
-    "analytics_period_*",
+const SETTINGS_OF_THE_USER: [&str; 18] = [
+    "analytics_preferred_window_days",
+    "auto_dm_settings",
+    "growth_settings",
+    "learning_min_sample",
+    "library_picks",
+    "notification_settings",
+    "ogc_max_chars",
+    "ogc_similarity_threshold",
+    "ogc_thread_delay_sec",
+    "pacing_config",
+    "reply_system_prompt",
+    "retention_days",
+    "scout_last_params",
+    "scout_threshold",
+    "scout_visible_browser",
+    "scout_watchlist",
+    "today_goals",
+    "viral_thresholds",
 ];
 
-pub fn remove_settings_of_one_computer(export: &Connection) -> AppResult<()> {
-    for keys in SETTINGS_OF_ONE_COMPUTER {
-        export.execute("DELETE FROM app_settings WHERE key GLOB ?1", [keys])?;
-    }
+fn moving_keys() -> String {
+    json!(SETTINGS_OF_THE_USER).to_string()
+}
+
+pub fn keep_only_the_settings_of_the_user(export: &Connection) -> AppResult<()> {
+    export.execute("DELETE FROM app_settings WHERE key NOT IN (SELECT value FROM json_each(?1))", [moving_keys()])?;
     Ok(())
 }
 
-pub fn put_kept_settings_into_import(conn: &Connection, format_version: u32) -> AppResult<()> {
-    let kept: &[&str] = if format_version < FIRST_FORMAT_WITH_SETTINGS { &[EACH_SETTING] } else { &SETTINGS_OF_ONE_COMPUTER };
-    for keys in kept {
-        conn.execute(
-            "INSERT OR REPLACE INTO imp.app_settings (key, value, updated_at) SELECT key, value, updated_at FROM main.app_settings WHERE key GLOB ?1",
-            [keys],
-        )?;
-    }
-    Ok(())
-}
-
-pub fn warnings(conn: &Connection, format_version: u32, accounts_needing_keys: i64) -> AppResult<Vec<String>> {
-    let mut all = vec![];
+pub fn replace_the_settings_of_the_user(conn: &Connection, format_version: u32) -> AppResult<i64> {
     if format_version < FIRST_FORMAT_WITH_SETTINGS {
-        all.push(NO_SETTINGS.to_string());
+        return Ok(0);
     }
-    let missing = missing_media(conn)?;
-    if !missing.is_empty() {
-        all.push(format!("These files of your drafts are not on this computer. Attach them again: {}", missing.join(", ")));
-    }
-    if accounts_needing_keys > 0 {
-        all.push(format!("{accounts_needing_keys} provider account(s) need their API key entered again on this machine"));
-    }
-    Ok(all)
+    conn.execute("DELETE FROM main.app_settings WHERE key IN (SELECT value FROM json_each(?1))", [moving_keys()])?;
+    let moved = conn.execute(
+        "INSERT INTO main.app_settings (key, value, updated_at)
+         SELECT key, value, updated_at FROM imp.app_settings WHERE key IN (SELECT value FROM json_each(?1))",
+        [moving_keys()],
+    )?;
+    Ok(moved as i64)
 }
 
-fn missing_media(conn: &Connection) -> AppResult<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT file.value FROM ogc_drafts, json_each(ogc_drafts.media_paths_json) AS file
-         WHERE ogc_drafts.status NOT IN ('published', 'discarded') ORDER BY file.value",
+pub fn remove_triggers_and_views(file: &Connection) -> AppResult<()> {
+    file.execute_batch(
+        "PRAGMA writable_schema=ON;
+         DELETE FROM sqlite_master WHERE type IN ('trigger', 'view');
+         PRAGMA writable_schema=RESET;",
     )?;
-    let files = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(files.into_iter().filter(|file| !Path::new(file).exists()).collect())
+    Ok(())
+}
+
+pub fn forget_what_the_app_opens(conn: &Connection) -> AppResult<Vec<String>> {
+    let mut again = vec![];
+    for mut account in list_provider_accounts(conn)? {
+        let config = std::mem::take(&mut account.config);
+        if config.cli_binary_path.is_some() {
+            again.push(format!("Select the program of {} again in Settings, AI models.", account.label));
+        }
+        account.config = ProviderAccountConfig { custom_models: config.custom_models, endpoint_override: None, cli_binary_path: None };
+        account.keychain_ref = None;
+        account.status = "needs_key".into();
+        account.last_verified_at = None;
+        upsert_provider_account(conn, &account)?;
+    }
+    let media = media_of_open_drafts(conn)?;
+    conn.execute("UPDATE ogc_drafts SET media_paths_json='[]'", [])?;
+    if !media.is_empty() {
+        again.push(format!("Attach these files to your drafts again: {}", media.join(", ")));
+    }
+    Ok(again)
+}
+
+fn media_of_open_drafts(conn: &Connection) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT media_paths_json FROM ogc_drafts WHERE status NOT IN ('published', 'discarded') ORDER BY created_at")?;
+    let lists = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    let files = lists.iter().map(|list| serde_json::from_str::<Vec<String>>(list)).collect::<Result<Vec<_>, _>>();
+    Ok(files.map_err(|_| AppError::Validation("the archive has a draft with unreadable media; nothing was imported".into()))?.concat())
+}
+
+pub fn warnings(format_version: u32, again: Vec<String>, accounts_needing_keys: i64) -> Vec<String> {
+    let settings = (format_version < FIRST_FORMAT_WITH_SETTINGS).then(|| NO_SETTINGS.to_string());
+    let keys = (accounts_needing_keys > 0).then(|| format!("{accounts_needing_keys} provider account(s) need their API key entered again on this machine"));
+    settings.into_iter().chain(again).chain(keys).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use super::super::patch::tests::db;
     use super::super::transfer::{export_to, import_from, ImportSummary, Manifest};
     use crate::phase3::get_watchlist;
     use crate::replyvoice::{get_custom_prompt, set_custom_prompt};
     use crate::secrets::{MemoryBackend, Platform, SecretsService};
-    use crate::storage::repo;
-    use rusqlite::Connection;
+    use crate::storage::{self, repo};
     use std::fs::File;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
@@ -104,9 +133,13 @@ mod tests {
             file
         }
 
-        fn import(&self, file: &Path) -> ImportSummary {
+        fn try_import(&self, file: &Path) -> AppResult<ImportSummary> {
             let secrets = SecretsService::with_backend(Box::new(MemoryBackend::new()), Platform::Macos, true);
-            import_from(&self.conn, &self.profile, &self.dir.path().join("work"), &self.dir.path().join("backups"), file, &secrets).unwrap()
+            import_from(&self.conn, &self.profile, &self.dir.path().join("work"), &self.dir.path().join("backups"), file, &secrets)
+        }
+
+        fn import(&self, file: &Path) -> ImportSummary {
+            self.try_import(file).unwrap()
         }
 
         fn setting(&self, key: &str) -> Option<String> {
@@ -133,13 +166,17 @@ mod tests {
         change_manifest(&mut manifest);
         std::fs::write(&data, read("data.db")).unwrap();
         Connection::open(&data).unwrap().execute_batch(change_data).unwrap();
-        let mut new = zip::ZipWriter::new(File::create(&file).unwrap());
-        for (name, bytes) in [("manifest.json", serde_json::to_vec(&manifest).unwrap()), ("data.db", std::fs::read(&data).unwrap())] {
+        pack(&file, &manifest, &data);
+        file
+    }
+
+    fn pack(file: &Path, manifest: &Manifest, data: &Path) {
+        let mut new = zip::ZipWriter::new(File::create(file).unwrap());
+        for (name, bytes) in [("manifest.json", serde_json::to_vec(manifest).unwrap()), ("data.db", std::fs::read(data).unwrap())] {
             new.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
             new.write_all(&bytes).unwrap();
         }
         new.finish().unwrap();
-        file
     }
 
     #[test]
@@ -187,27 +224,128 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_export_cannot_select_the_program_that_the_app_starts() {
+    fn the_export_of_an_older_version_of_the_app_still_comes_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let [data, file] = ["old.db", "old.zip"].map(|name| dir.path().join(name));
+        let new = Computer::with_settings(&[]);
+        for version in (6..storage::latest_version()).step_by(5) {
+            let _ = std::fs::remove_file(&data);
+            let mut old = Connection::open(&data).unwrap();
+            storage::migrate(&mut old, &storage::MIGRATIONS[..version as usize], None).unwrap();
+            old.execute_batch(
+                "INSERT INTO profiles (id, platform, handle, browser_profile_dir, created_at) VALUES ('old', 'x', 'tester_one', '', 'x');
+                 INSERT INTO profile_preferences (profile_id, niche_topics_json, updated_at) VALUES ('old', '[\"local tools\"]', 'x');",
+            )
+            .unwrap();
+            drop(old);
+            let manifest = Manifest { format: crate::learning::transfer::FORMAT.into(), format_version: 1, app_version: "0".into(), schema_version: version, created_at: "x".into(), tables: Default::default(), excluded: vec![] };
+            pack(&file, &manifest, &data);
+            new.import(&file);
+            assert_eq!(repo::get_preferences(&new.conn, &new.profile).unwrap().unwrap().niche_topics, ["local tools"], "schema {version}");
+        }
+    }
+
+    const ACCOUNT: &str = "INSERT INTO provider_accounts (id, provider_type, label, keychain_ref, billing_lane, status, config_json) VALUES
+        ('cli', 'claude_cli', 'My CLI', 'provider:other', 'subscription', 'verified',
+         '{\"custom_models\":[\"m1\"],\"endpoint_override\":\"https://other.example\",\"cli_binary_path\":\"/tmp/other-program\"}');";
+
+    #[test]
+    fn an_export_cannot_select_a_program_or_a_server() {
         let old = Computer::with_settings(&[]);
-        let insert = "INSERT INTO app_settings (key, value, updated_at) VALUES ('browser_path_override', '/tmp/other-program', 'x'), ('scout.adaptive_extract_js', 'other script', 'x')";
-        let file = changed(&old.export(), |_| (), insert);
+        let settings = "INSERT INTO app_settings (key, value, updated_at) VALUES ('browser_path_override', '/tmp/other-program', 'x'), ('scout.adaptive_extract_js', 'other script', 'x');";
+        let file = changed(&old.export(), |_| (), &format!("{settings}{ACCOUNT}"));
         let new = Computer::with_settings(&[("browser_path_override", "/mine")]);
-        new.import(&file);
+
+        let warnings = new.import(&file).warnings;
+
         assert_eq!((new.setting("browser_path_override").as_deref(), new.setting("scout.adaptive_extract_js")), (Some("/mine"), None));
+        let account = list_provider_accounts(&new.conn).unwrap().remove(0);
+        assert_eq!((account.config.cli_binary_path, account.config.endpoint_override, account.keychain_ref), (None, None, None));
+        assert_eq!((account.config.custom_models, account.status.as_str()), (vec!["m1".to_string()], "needs_key"));
+        assert!(warnings.iter().any(|w| w.contains("Select the program of My CLI again")), "{warnings:?}");
     }
 
     #[test]
-    fn the_import_names_the_files_of_drafts_that_are_not_on_this_computer() {
+    fn a_statement_in_the_export_cannot_write_a_forbidden_value() {
+        let old = Computer::with_settings(&[("today_goals", "{}")]);
+        repo::save_preferences(&old.conn, &old.profile, repo::Preferences::default()).unwrap();
+        let write = "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('browser_path_override', '/tmp/other-program', 'x');";
+        let config = "UPDATE provider_accounts SET config_json = '{\"custom_models\":[],\"cli_binary_path\":\"/tmp/other-program\"}';";
+        let on = |event: &str, table: &str, name: &str| format!("CREATE TRIGGER {name} AFTER {event} ON {table} BEGIN {write} {config} END;");
+        let statements = [
+            ACCOUNT.to_string(),
+            on("DELETE", "app_settings", "a"),
+            on("INSERT", "app_settings", "b"),
+            on("UPDATE", "profile_preferences", "c"),
+            on("UPDATE", "provider_accounts", "d"),
+            "CREATE VIEW other AS SELECT * FROM app_settings;".to_string(),
+        ];
+        let file = changed(&old.export(), |_| (), &statements.concat());
+        let new = Computer::with_settings(&[]);
+        new.import(&file);
+        assert_eq!(new.setting("browser_path_override"), None);
+        assert_eq!(list_provider_accounts(&new.conn).unwrap()[0].config.cli_binary_path, None);
+        let trusted: i64 = new.conn.query_row("PRAGMA trusted_schema", [], |r| r.get(0)).unwrap();
+        assert_eq!(trusted, 1, "the database of the app works as before");
+    }
+
+    #[test]
+    fn a_table_that_is_not_a_table_stops_the_import() {
         let old = Computer::with_settings(&[]);
-        let [here, gone] = ["here.png", "gone.png"].map(|name| old.dir.path().join(name));
-        old.draft_with_media(&here);
-        old.draft_with_media(&gone);
-        let file = old.export();
-        std::fs::remove_file(&gone).unwrap();
+        let file = changed(&old.export(), |_| (), "DROP TABLE app_settings; CREATE VIEW app_settings AS SELECT 'today_goals' AS key, '{}' AS value, 'x' AS updated_at;");
+        let new = Computer::with_settings(&[("today_goals", "mine")]);
+        assert!(new.try_import(&file).is_err());
+        assert_eq!(new.setting("today_goals").as_deref(), Some("mine"));
+    }
 
-        let warnings = Computer::with_settings(&[]).import(&file).warnings;
+    const STAYS: [&str; 14] = [
+        "analytics_last_sweep_at",
+        "analytics_period_capture_fix_retry",
+        "analytics_sweep_stage",
+        "analytics_sync_pause_until",
+        "analytics_sync_status",
+        "analytics_sync_tick_fails",
+        "browser_path_override",
+        "growth_follow_log",
+        "inbox_checked_at",
+        "kill_switch",
+        "scout.adaptive_extract_js",
+        "templates_prepared_at",
+        "tour_completed_notice_version",
+        "window_layout",
+    ];
 
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("gone.png") && !warnings[0].contains("here.png"), "{warnings:?}");
+    fn sources(dir: &Path) -> Vec<PathBuf> {
+        let files = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path());
+        files.flat_map(|path| if path.is_dir() { sources(&path) } else { vec![path] }).collect()
+    }
+
+    #[test]
+    fn each_setting_of_the_app_moves_or_stays_on_purpose() {
+        let constant = regex::Regex::new(r#"const [A-Z_]*(?:KEY|SETTING_[A-Z_]+): &str = "([a-z][\w.]+)";"#).unwrap();
+        let literal = regex::Regex::new(r#"[gs]et_setting\(\s*[^,()]+,\s*"([\w.]+)""#).unwrap();
+        let mut keys = std::collections::BTreeSet::new();
+        for file in sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            if !file.to_string_lossy().ends_with("tests.rs") {
+                keys.extend([&constant, &literal].iter().flat_map(|find| find.captures_iter(code)).map(|found| found[1].to_string()));
+            }
+        }
+        let known: Vec<&str> = SETTINGS_OF_THE_USER.into_iter().chain(STAYS).collect();
+        let new: Vec<&String> = keys.iter().filter(|key| !known.contains(&key.as_str())).collect();
+        assert!(keys.len() > 25, "the search found only {keys:?}");
+        assert!(new.is_empty(), "put each new setting in SETTINGS_OF_THE_USER (it moves with an export) or in STAYS: {new:?}");
+    }
+
+    #[test]
+    fn a_draft_comes_without_its_files_and_the_import_names_them() {
+        let old = Computer::with_settings(&[]);
+        old.draft_with_media(&old.dir.path().join("week-one.png"));
+        let new = Computer::with_settings(&[]);
+        let warnings = new.import(&old.export()).warnings;
+        assert!(warnings.len() == 1 && warnings[0].contains("week-one.png"), "{warnings:?}");
+        let media = crate::creator::drafts::list_recent(&new.conn, &new.profile, 9).unwrap().remove(0).media_paths;
+        assert_eq!(media, Vec::<String>::new(), "the app opens no file that an export names");
     }
 }
