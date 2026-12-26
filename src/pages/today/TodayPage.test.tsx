@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { learningApi } from "../../learning/api";
 import { api as appApi } from "../../lib/api";
 import * as inboxApiModule from "../../lib/inboxApi";
+import { growthApi } from "../../lib/growthApi";
 import { createMockInbox } from "../../lib/inboxApi";
 import type { Place } from "../../lib/place";
 import * as todayApiModule from "../../lib/todayApi";
@@ -124,6 +125,23 @@ describe("Today", () => {
     api.followUp = async () => null;
     await press("button", "Close", dialog);
     expect(document.body.textContent).not.toContain("Add a reply under your strong post");
+  });
+
+  it("asks for the strong post itself and not for the best posts of all time", async () => {
+    await reachGoals();
+    vi.spyOn(growthApi(), "whatWorked").mockResolvedValue({ total_posts: 0, mature_posts: 0, early: true, patterns: [], worked: [], didnt: [], latest_capture: null });
+    api = { ...api, followUp: async () => ({ post_id: "7001", post_text: "A post of this morning that spreads now", draft_id: "follow-7001", text: "" }) };
+    await open();
+    expect(document.body.textContent).toContain("A post of this morning that spreads now");
+    find("button", "Add a reply");
+  });
+
+  it("does not count a reply that goes out now as a post that waits", async () => {
+    const [post] = await p3.scoutQueue();
+    const queue = [null, "draft", "queued_for_publish", "publishing"].map((draft_status, i) => ({ ...post, evaluation_id: `q${i}`, draft_status }));
+    vi.spyOn(p3, "scoutQueue").mockResolvedValue(queue);
+    await open();
+    expect(document.body.textContent).toContain("Reply to 2 posts from Scout");
   });
 
   it("opens the session that runs in place of a second one", async () => {

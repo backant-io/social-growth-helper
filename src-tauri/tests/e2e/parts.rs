@@ -34,6 +34,8 @@ pub const PARTS: &[Part] = parts![
     read::scout_search,
     read::scout_following_in_german,
     read::mentions,
+    read::mentions_in_the_background,
+    read::scout_watched_profiles,
     faults::changed_selectors,
     faults::slow_page,
     faults::bad_answers_of_x,

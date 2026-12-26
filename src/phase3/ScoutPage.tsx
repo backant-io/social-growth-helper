@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listen } from "../lib/api";
 import { errorText } from "../lib/errors";
+import { growthApi } from "../lib/growthApi";
+import { useLoaded } from "../lib/useLoaded";
 import { InlineModelGuard } from "../components/InlineModelGuard";
 import { XPostCard } from "../components/XPostCard";
 import { EmptyBlock, LoadingBlock, Modal, Page, PageHeader, Segmented } from "../components/ui";
 import { p3 } from "./api";
 import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
+import { WatchedFeed } from "./WatchedFeed";
 import { DEFAULT_TARGET, DEFAULT_THRESHOLD, replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
 import { skipReply } from "./replies";
 import { ReplyBox } from "./ReplyBox";
@@ -17,6 +20,8 @@ import { ignoreClicksAfterAMove } from "../lib/steadyClicks";
 import { useSteadyOrder } from "../lib/useSteadyOrder";
 import type { CompletionStatus, EmptyReason, ModelProblem, QueueItem, ScoutProgress, SessionView } from "./types";
 import { btn, btnGhost, btnPrimary, input, muted, Notice } from "./ui";
+
+const loadWatched = () => growthApi().watchlist();
 
 interface Props {
   startOpen: boolean;
@@ -162,14 +167,15 @@ export function ScoutPage({ startOpen, go }: Props) {
     setSetup(true);
   };
 
-  const needsKeywords = feed === "keywords" && keywords.length === 0;
+  const watched = useLoaded(loadWatched);
+  const needsSource = (feed === "keywords" && keywords.length === 0) || (feed === "watchlist" && watched.value?.length === 0);
 
   useEffect(() => {
     if (!running) setWaiting(false);
   }, [running]);
 
   const start = async () => {
-    if (needsKeywords) return;
+    if (needsSource) return;
     setStartError(null);
     setError(null);
     setBusy(true);
@@ -337,7 +343,7 @@ export function ScoutPage({ startOpen, go }: Props) {
               <button type="button" className={btn} onClick={() => setSetup(false)} disabled={busy}>
                 Cancel
               </button>
-              <button type="button" data-testid="scout-confirm-start" className={btnPrimary} onClick={start} disabled={busy || needsKeywords}>
+              <button type="button" data-testid="scout-confirm-start" className={btnPrimary} onClick={start} disabled={busy || needsSource}>
                 {busy ? "Starting…" : "Start"}
               </button>
             </>
@@ -354,6 +360,7 @@ export function ScoutPage({ startOpen, go }: Props) {
                   { value: "for_you", label: "For You" },
                   { value: "following", label: "Following" },
                   { value: "keywords", label: "Keywords" },
+                  { value: "watchlist", label: "Watched" },
                 ]}
                 onChange={setFeed}
               />
@@ -366,6 +373,7 @@ export function ScoutPage({ startOpen, go }: Props) {
                 onSubmit={() => !busy && void start()}
               />
             )}
+            {feed === "watchlist" && watched.value && <WatchedFeed count={watched.value.length} onChoose={() => go({ section: "discover", tab: "profiles" })} />}
             <label className="block">
               <span className={`mb-1.5 block text-sm ${muted}`}>Posts to find</span>
               <input type="number" min={1} max={500} value={target} onChange={(e) => setTarget(Number(e.target.value))} onKeyDown={(e) => e.key === "Enter" && !busy && void start()} className={`${input} w-28`} data-autofocus />

@@ -20,6 +20,7 @@ interface Props {
   /** False leaves the box empty until the user asks for a draft. */
   autoDraft?: boolean;
   isOwnPost?: boolean;
+  skipHasUndo?: boolean;
   onModelProblem?: (problem: ModelProblem) => void;
 }
 
@@ -28,7 +29,7 @@ const likeSwitch =
   "relative h-4 w-7 shrink-0 appearance-none rounded-full bg-zinc-400 transition-colors before:absolute before:top-0.5 before:left-0.5 before:size-3 before:rounded-full before:bg-white before:transition-transform checked:bg-zinc-950 checked:before:translate-x-3 dark:bg-zinc-600 dark:checked:bg-zinc-50 dark:checked:before:bg-zinc-950";
 
 /** The reply that sits under a post card: pre-filled, editable in place, one control for a fresh version. */
-export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true, isOwnPost = false, onModelProblem }: Props) {
+export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true, isOwnPost = false, skipHasUndo = false, onModelProblem }: Props) {
   const evalId = item.evaluation_id;
   const openRef = useRef(openDraft);
   openRef.current = openDraft;
@@ -153,7 +154,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
             {!sent && (
               <button
                 type="button"
-                onClick={() => skipReply(evalId, item.draft_text, () => onDismiss("other"))}
+                onClick={() => (skipHasUndo ? onDismiss("other") : skipReply(evalId, item.draft_text, () => onDismiss("other")))}
                 disabled={busy}
                 aria-label="Skip this post"
                 title={busy ? "Your reply goes out now" : "Skip this post"}

@@ -158,6 +158,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "analytics_own_numbers",
         sql: include_str!("migrations/0029_analytics_own_numbers.sql"),
     },
+    Migration {
+        version: 30,
+        name: "one_watchlist",
+        sql: include_str!("migrations/0030_one_watchlist.sql"),
+    },
+    Migration {
+        version: 31,
+        name: "skipped_replies",
+        sql: include_str!("migrations/0031_skipped_replies.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

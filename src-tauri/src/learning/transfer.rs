@@ -5,7 +5,7 @@
 //! rules acknowledgement is not carried over, so a new machine asks for it again.
 
 use super::patch::{active_rubric, active_style};
-use super::transfer_rules::{forget_what_the_app_opens, keep_only_the_settings_of_the_user, remove_triggers_and_views, replace_the_settings_of_the_user, warnings, EXCLUDED, FIRST_FORMAT_WITH_SETTINGS};
+use super::transfer_rules::{forget_what_the_app_opens, keep_only_the_settings_of_the_user, remove_triggers_and_views, replace_the_settings_of_the_user, rows_to_replace, warnings, EXCLUDED, FIRST_FORMAT_WITH_SETTINGS};
 use super::versions::examples;
 use crate::drafts::attempts;
 use crate::error::{AppError, AppResult};
@@ -305,7 +305,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
     let result = (|| -> AppResult<(BTreeMap<String, i64>, Vec<String>)> {
         let is_copied = |t: &String| !TABLES_WITH_THEIR_OWN_RULE.contains(&t.as_str());
         for t in user_table_names(conn, "main")?.into_iter().filter(is_copied) {
-            conn.execute(&format!("DELETE FROM main.{}", q(&t)), [])?;
+            conn.execute(&format!("DELETE FROM main.{} {}", q(&t), rows_to_replace(&t, manifest.format_version)), [])?;
         }
         let mut copied = BTreeMap::new();
         let main_tables = user_table_names(conn, "main")?;

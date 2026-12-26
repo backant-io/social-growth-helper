@@ -1,8 +1,12 @@
 use crate::desk::{not_built, until, Desk};
 use serde_json::{json, Value};
 use social_growth_helper_lib::analytics::worker::{run_tick, TickEnv, TickOutcome};
+use social_growth_helper_lib::inbox::commands::read_in_background;
 use social_growth_helper_lib::phase3::TauriSink;
 use social_growth_helper_lib::util::now_epoch_secs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tauri::Listener;
 
 pub async fn scout(d: &Desk, feed: &str, keywords: &[&str]) -> Vec<Value> {
     d.call("scout_start", json!({ "params": { "feed_source": feed, "max_duration_sec": 300, "max_posts": 5, "stop_after_queued": 1, "threshold": 72, "keywords": keywords } })).await;
@@ -64,17 +68,67 @@ pub async fn replies_under_own_post(d: Desk) {
     assert_eq!(d.x.sent_one_time(text).await["reply_to"], reply["platform_post_id"]);
 }
 
+async fn refused_looks(d: &Desk, why: &str) {
+    for _ in 0..5 {
+        let refused = d.try_call("inbox_check", json!({})).await.expect_err(why);
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert!(!d.state().publish_browser.is_running().await, "no browser starts: {why}");
+    assert_eq!(d.x.opened("/notifications/mentions").await, 0, "{why}");
+}
+
 pub async fn mentions(d: Desk) {
+    refused_looks(&d, "logged out of X").await;
     d.log_in().await;
+    d.call("set_kill_switch", json!({ "engaged": true })).await;
+    refused_looks(&d, "Everything is paused").await;
+    d.call("set_kill_switch", json!({ "engaged": false })).await;
+    let state = d.x.state().await;
+    let picture = state["posts"].as_array().expect("the posts of the copy").iter().find(|p| p["media"] == json!(["photo-1"])).expect("a post with a picture").clone();
+    d.x.set(json!({ "posts": [{ "handle": "rust_ben", "text": "@tester_one do you agree with this one?", "quote": picture["id"] }] })).await;
+
     let new = d.call_if_built("inbox_check", json!({})).await;
     let items = d.call("inbox_list", json!({})).await;
     let of = |handle: &str| items.as_array().expect("a list").iter().find(|i| i["handle"] == handle).unwrap_or_else(|| panic!("no message of {handle}: {items}")).clone();
-    let (mention, reply) = (of("finn_design"), of("eva_data"));
-    assert_eq!((new.as_u64(), &mention["status"], &reply["status"]), (Some(2), &json!("waiting"), &json!("waiting")), "{items}");
+    let (mention, reply, quote) = (of("finn_design"), of("eva_data"), of("rust_ben"));
+    assert_eq!(quote["media"], json!([]), "the picture is in the quoted post, not in the message");
+    assert_eq!((new.as_u64(), &mention["status"], &reply["status"]), (Some(3), &json!("waiting"), &json!("waiting")), "{items}");
     assert!(mention["text"].as_str().is_some_and(|t| t.contains("which post to answer first")), "{mention}");
     d.call("inbox_dismiss", json!({ "id": mention["id"] })).await;
     let after = d.call("inbox_list", json!({})).await;
     assert!(after.as_array().expect("a list").iter().all(|i| i["id"] != mention["id"] || i["status"] == "dismissed"), "{after}");
+}
+
+pub async fn mentions_in_the_background(d: Desk) {
+    d.log_in().await;
+    let own = own_post(&d).await;
+    d.x.set(json!({ "posts": [{ "handle": "eva_data", "text": "", "reply_to": own["id"], "media": ["photo-1"] }] })).await;
+    let told = Arc::new(AtomicUsize::new(0));
+    let heard = told.clone();
+    d.handle().listen("inbox:updated", move |_| {
+        heard.fetch_add(1, Ordering::SeqCst);
+    });
+    let clicks = d.x.state().await["clicks"].clone();
+
+    let new = read_in_background(d.handle()).await;
+    assert_eq!((new.ok(), told.load(Ordering::SeqCst)), (Some(3), 1), "the open pages know it");
+    let items = d.call("inbox_list", json!({})).await;
+    let picture = items.as_array().expect("a list").iter().find(|i| i["text"] == "").unwrap_or_else(|| panic!("the picture is missing: {items}"));
+    assert_eq!((&picture["media"][0]["kind"], &picture["status"]), (&json!("image"), &json!("waiting")));
+
+    assert_eq!(read_in_background(d.handle()).await.ok(), Some(0));
+    assert_eq!(d.x.opened("/notifications/mentions").await, 1, "the next look waits");
+    assert_eq!(d.x.state().await["clicks"], clicks, "a read clicks nothing");
+}
+
+pub async fn scout_watched_profiles(d: Desk) {
+    d.log_in().await;
+    let nobody = d.try_call("scout_start", json!({ "params": { "feed_source": "watchlist", "max_duration_sec": 60, "max_posts": 5, "threshold": 72 } })).await;
+    assert!(nobody.expect_err("no profile is watched").contains("Discover > Profiles"));
+    d.call("growth_profile_watch", json!({ "handle": "cleo_ships" })).await;
+    let queue = scout(&d, "watchlist", &[]).await;
+    assert!(queue.iter().any(|item| item["post"]["handle"] == "cleo_ships"), "{queue:?}");
+    assert_eq!(d.x.opened("/cleo_ships").await, 1);
 }
 
 pub async fn analytics(d: Desk) {

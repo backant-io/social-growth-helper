@@ -1,8 +1,7 @@
 import { useCallback, useState } from "react";
-import { btn, btnGhost, danger, Disclosure, EmptyBlock, field, link, list, LoadingBlock, muted } from "../../components/ui";
+import { btn, btnGhost, danger, Disclosure, EmptyBlock, field, list, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
-import { creatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
 import { ago, compactCount, postingWindow, suggestionSignal, type ProfilesView as View, type Suggestion } from "../../lib/growth";
 import { growthApi } from "../../lib/growthApi";
@@ -23,42 +22,41 @@ function TopicLine({ view, onChanged, onOpenSettings }: { view: View; onChanged:
   if (view.niches.length === 0) {
     return (
       <form
-        className="flex flex-wrap items-center gap-2"
+        className="space-y-2 text-sm"
         onSubmit={(e) => {
           e.preventDefault();
           if (topic.trim()) add(topic.trim());
         }}
       >
-        <label className="flex flex-wrap items-center gap-2 text-sm">
-          Which topic do you write about?
-          <input className={`${field} max-w-56`} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="indie hacking" />
-        </label>
-        <button type="submit" className={btn} disabled={!topic.trim()}>
-          Add
-        </button>
-        {error && <span className={`text-sm ${danger}`}>{error}</span>}
+        <label htmlFor="topic">Which topic do you write about? The app suggests profiles that post about it.</label>
+        <div className="flex items-center gap-2">
+          <input id="topic" className={`${field} max-w-64`} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="indie hacking" />
+          <button type="submit" className={btn} disabled={!topic.trim()}>
+            Add
+          </button>
+        </div>
+        {error && <p className={danger}>{error}</p>}
       </form>
     );
   }
   return (
-    <p className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${muted}`}>
-      <span>Your topics: {view.niches.join(", ")}</span>
-      <button type="button" className={link} onClick={onOpenSettings}>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <p className={`mr-1 ${muted}`}>Your topics: {view.niches.join(", ")}</p>
+      <button type="button" className={btn} onClick={onOpenSettings}>
         Edit
       </button>
       {suggested && (
-        <button type="button" className={link} onClick={() => add(suggested)}>
+        <button type="button" className={btn} onClick={() => add(suggested)}>
           Add “{suggested}”
         </button>
       )}
       {error && <span className={danger}>{error}</span>}
-    </p>
+    </div>
   );
 }
 
-function SuggestionRow({ s, view, onLearn, onChanged }: { s: Suggestion; view: View; onLearn: () => void; onChanged: () => void }) {
+function SuggestionRow({ s, canFollow, isFollowed, onFollowed, onLearn, onChanged }: { s: Suggestion; canFollow: boolean; isFollowed: boolean; onFollowed: (isFollowed: boolean) => void; onLearn: () => void; onChanged: () => void }) {
   const api = growthApi();
-  const [isFollowed, setFollowed] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [isBusy, setBusy] = useState(false);
   const act = async (work: () => Promise<unknown>) => {
@@ -75,8 +73,9 @@ function SuggestionRow({ s, view, onLearn, onChanged }: { s: Suggestion; view: V
   const follow = (undo: boolean) =>
     act(async () => {
       const result = await api.follow(s.handle, undo);
-      if (result.ok) setFollowed(!undo);
-      else setNote(result.message);
+      if (!result.ok) return setNote(result.message);
+      onFollowed(!undo);
+      onChanged();
     });
   return (
     <li className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 py-3.5">
@@ -88,23 +87,38 @@ function SuggestionRow({ s, view, onLearn, onChanged }: { s: Suggestion; view: V
         {note && <p className="mt-1 text-sm">{note}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        {view.follow_enabled && (
+        {canFollow && (
           <button type="button" className={btnGhost} disabled={isBusy} onClick={() => void follow(isFollowed)}>
             {isFollowed ? "Undo follow" : "Follow"}
           </button>
         )}
-        <button type="button" className={btnGhost} disabled={isBusy} onClick={() => void act(async () => (await api.dismissProfile(s.handle), onChanged()))}>
-          Hide
-        </button>
-        <button type="button" className={btnGhost} disabled={isBusy} onClick={() => void act(async () => (await api.watchProfile(s.handle), onChanged()))}>
-          Watch
-        </button>
+        {!isFollowed && (
+          <>
+            <button type="button" className={btnGhost} disabled={isBusy} onClick={() => void act(async () => (await api.dismissProfile(s.handle), onChanged()))}>
+              Hide
+            </button>
+            <button type="button" className={btnGhost} disabled={isBusy} onClick={() => void act(async () => (await api.watchProfile(s.handle), onChanged()))}>
+              Watch
+            </button>
+          </>
+        )}
         <button type="button" className={btn} onClick={onLearn}>
           See what works
         </button>
       </div>
     </li>
   );
+}
+
+interface FollowedRow {
+  s: Suggestion;
+  place: number;
+}
+
+function withFollowed(suggestions: Suggestion[], followed: FollowedRow[]): Suggestion[] {
+  const rows = suggestions.filter((s) => !followed.some((row) => row.s.handle === s.handle));
+  for (const { s, place } of [...followed].sort((a, b) => a.place - b.place)) rows.splice(place, 0, s);
+  return rows;
 }
 
 function handleFrom(typed: string): string {
@@ -133,7 +147,7 @@ function Watching({ view, onLearn, onChanged }: { view: View; onLearn: (handle: 
   };
   const scan = (id: string) =>
     run(id, async () => {
-      const { handle, new_candidates: found } = await creatorApi().watchScan(id);
+      const { handle, new_candidates: found } = await growthApi().watchScan(id);
       return `@${handle}: ${found} new viral ${found === 1 ? "post" : "posts"}.`;
     });
   return (
@@ -268,6 +282,7 @@ function LearnFrom({ handle, isWatched, onBack, onStart, onChanged }: { handle: 
 export function ProfilesView({ onStart, onOpenSettings }: { onStart: StartFromPost; onOpenSettings: () => void }) {
   const profiles = useLoaded(loadProfiles);
   const [learning, setLearning] = useState<string | null>(null);
+  const [followed, setFollowed] = useState<FollowedRow[]>([]);
   const view = profiles.value;
   const reload = () => void profiles.reload();
   if (!view) return profiles.error ? <p className={`text-sm ${danger}`}>{profiles.error}</p> : <LoadingBlock label="Loading profiles" />;
@@ -275,16 +290,19 @@ export function ProfilesView({ onStart, onOpenSettings }: { onStart: StartFromPo
     const isWatched = view.watching.some((w) => w.handle.toLowerCase() === learning.toLowerCase());
     return <LearnFrom handle={learning} isWatched={isWatched} onBack={() => setLearning(null)} onStart={onStart} onChanged={reload} />;
   }
+  const suggestions = withFollowed(view.suggestions, followed);
+  const isFollowed = (s: Suggestion) => followed.some((row) => row.s.handle === s.handle);
+  const markFollowed = (s: Suggestion, isNowFollowed: boolean) => setFollowed((old) => [...old.filter((row) => row.s.handle !== s.handle), ...(isNowFollowed ? [{ s, place: suggestions.indexOf(s) }] : [])]);
   return (
     <div role="tabpanel" aria-label="Profiles" className="space-y-6">
       <TopicLine view={view} onChanged={reload} onOpenSettings={onOpenSettings} />
-      {view.niches.length > 0 && view.suggestions.length === 0 && (
+      {view.niches.length > 0 && suggestions.length === 0 && (
         <EmptyBlock title="No new profiles">{view.checking > 0 ? `The app checks ${view.checking} more ${view.checking === 1 ? "profile" : "profiles"}.` : "Scout finds more while it reads posts in your topics."}</EmptyBlock>
       )}
-      {view.suggestions.length > 0 && (
+      {suggestions.length > 0 && (
         <ul aria-label="Suggested profiles" className={list}>
-          {view.suggestions.map((s) => (
-            <SuggestionRow key={s.handle} s={s} view={view} onLearn={() => setLearning(s.handle)} onChanged={reload} />
+          {suggestions.map((s) => (
+            <SuggestionRow key={s.handle} s={s} canFollow={view.follow_enabled} isFollowed={isFollowed(s)} onFollowed={(now) => markFollowed(s, now)} onLearn={() => setLearning(s.handle)} onChanged={reload} />
           ))}
         </ul>
       )}

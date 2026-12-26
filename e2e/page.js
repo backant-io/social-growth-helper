@@ -133,6 +133,8 @@ function groupLabel({ metrics }) {
   return ["replies", "reposts", "likes", "bookmarks", "views"].filter((k) => metrics[k] > 0).map((k) => `${NUMBER.format(metrics[k])} ${W[k]}`).join(", ");
 }
 
+const pictures = (names) => names.map((name) => h("div", { testid: "tweetPhoto" }, h("img", { alt: "", src: `https://pbs.twimg.com/media/${name}?format=jpg&name=small` })));
+
 function card(post) {
   const { metrics } = post;
   return h("article", { testid: "tweet", role: "article", tabindex: 0 },
@@ -143,8 +145,8 @@ function card(post) {
     post.handle !== me.handle && authorMenu(post),
     post.replying_to && h("div", {}, `${W.replyingTo} `, h("a", { href: `/${post.replying_to}` }, `@${post.replying_to}`)),
     h("div", { testid: "tweetText", lang: post.lang, dir: "auto" }, post.text),
-    post.media.map((name) => h("div", { testid: "tweetPhoto" }, h("img", { alt: "", src: `https://pbs.twimg.com/media/${name}?format=jpg&name=small` }))),
-    post.quoted && h("div", { testid: "quoteTweet", role: "link", tabindex: 0, "data-kind": "quote" }, h("div", {}, `${post.quoted.name} @${post.quoted.handle}`), h("div", { testid: "tweetText", dir: "auto" }, post.quoted.text)),
+    pictures(post.media),
+    post.quoted && h("div", { testid: "quoteTweet", role: "link", tabindex: 0, "data-kind": "quote" }, h("div", {}, `${post.quoted.name} @${post.quoted.handle}`), h("div", { testid: "tweetText", dir: "auto" }, post.quoted.text), pictures(post.quoted.media)),
     post.promoted && h("div", { testid: "placementTracking" }, W.ad),
     h("div", { role: "group", "aria-label": groupLabel(post) },
       h("button", { testid: "reply", "aria-label": `${NUMBER.format(metrics.replies)} ${W.replies}. ${W.reply}`, onclick: () => openDialog({ reply_to: post }) }, `↩ ${SHORT.format(metrics.replies)}`),

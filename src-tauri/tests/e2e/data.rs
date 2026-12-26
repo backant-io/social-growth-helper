@@ -8,13 +8,12 @@ use std::path::Path;
 
 const KEY: &str = "sk-ant-this-key-stays-here";
 const POSTED: &str = "Move your tools before you move your team.";
-const EVERYTHING: [&str; 28] = [
+const EVERYTHING: [&str; 27] = [
     "get_preferences",
     "get_notifications",
     "get_scout_visible_browser",
     "get_pacing",
     "retention_get",
-    "watchlist_get",
     "scout_queue",
     "reply_voice_get",
     "style_get_active_guide",
@@ -62,8 +61,8 @@ async fn change_each_setting(d: &Desk, picture: &Path) {
     let changes = [
         ("save_preferences", json!({ "preferences": { "niche_topics": ["local tools"], "prefer_accounts": ["maker_ana"], "avoid_accounts": ["spam_account"], "languages": ["en", "de"] } })),
         ("reply_voice_set_prompt", json!({ "prompt": "Answer like a friend who built it." })),
-        ("watchlist_set", json!({ "handles": ["rust_ben"] })),
-        ("formats_watch_add", json!({ "handle": "eva_data", "followers": 12_400 })),
+        ("growth_profile_watch", json!({ "handle": "rust_ben" })),
+        ("growth_profile_watch", json!({ "handle": "eva_data" })),
         ("today_set_goals", json!({ "replyGoal": 25, "postGoal": 2, "tzOffsetMinutes": 0 })),
         ("set_pacing", json!({ "config": limits })),
         ("formats_set_thresholds", json!({ "thresholds": thresholds })),
@@ -124,7 +123,7 @@ pub async fn move_to_a_new_computer(d: Desk) {
         assert!(!content.contains(secret), "{secret} is in the export");
     }
     d.call("data_wipe", json!({ "confirmation": "DELETE", "ignoreKeychainErrors": false })).await;
-    assert_eq!(d.call("watchlist_get", json!({})).await, json!([]));
+    assert_eq!(d.call("formats_watchlist", json!({})).await, json!([]));
 
     let manifest = d.call("data_inspect_export", json!({ "path": file })).await;
     let done = d.call("data_import", json!({ "path": file })).await;

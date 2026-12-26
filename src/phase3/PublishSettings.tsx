@@ -16,7 +16,6 @@ export function PublishSettings() {
   const [usage, setUsage] = useState<PacingUsage[]>([]);
   const [notify, setNotify] = useState<NotificationSettings | null>(null);
   const [retention, setRetention] = useState(30);
-  const [watch, setWatch] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,7 +24,6 @@ export function PublishSettings() {
     void p3.pacingUsage().then(setUsage);
     void p3.notifications().then(setNotify);
     void p3.retentionDays().then(setRetention);
-    void p3.watchlist().then((w) => setWatch(w.join(", ")));
   }, []);
 
   const guard = async (fn: () => Promise<unknown>, ok: string) => {
@@ -89,24 +87,6 @@ export function PublishSettings() {
         </div>
         <button type="button" className={`${btn} mt-3`} onClick={() => void guard(async () => setNotify(await p3.setNotifications(notify)), "Notification settings saved.")}>
           Save notifications
-        </button>
-      </section>
-
-      <section className={panel} aria-labelledby="watch-h">
-        <h2 id="watch-h" className="font-display text-lg font-semibold tracking-tight">Watchlist</h2>
-        <p className={`mt-1 text-sm ${muted}`}>Handles to scan, separated by commas.</p>
-        <textarea value={watch} onChange={(e) => setWatch(e.target.value)} rows={2} aria-label="Watchlist handles" className={`${input} mt-2 w-full`} />
-        <button
-          type="button"
-          className={`${btn} mt-2`}
-          onClick={() =>
-            void guard(async () => {
-              const list = await p3.setWatchlist(watch.split(/[\s,;]+/).map((h) => h.replace(/^@/, "")).filter(Boolean));
-              setWatch(list.join(", "));
-            }, "Watchlist saved.")
-          }
-        >
-          Save watchlist
         </button>
       </section>
 

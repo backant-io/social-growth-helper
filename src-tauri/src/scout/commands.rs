@@ -47,7 +47,7 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
         return Err(AppError::Validation("Everything is paused (kill switch on). Resume it before scouting.".into()));
     }
     if matches!(params.feed_source.as_str(), "watchlist" | "both") && crate::phase3::get_watchlist(&state.db.lock().unwrap()).is_empty() {
-        return Err(AppError::Validation("Add accounts to your watchlist in Settings first.".into()));
+        return Err(AppError::Validation("You watch no profiles yet. Select Watch in Discover > Profiles first.".into()));
     }
     // Background Scout seeds from x-default; without a usable auth_token it would empty-queue as logged_out.
     crate::commands::require_usable_x_login(&app, &state).await?;

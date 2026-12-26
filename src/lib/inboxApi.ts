@@ -1,5 +1,5 @@
 import { p3 } from "../phase3/api";
-import type { DraftView, QueueItem } from "../phase3/types";
+import type { DraftView, MediaItem, QueueItem } from "../phase3/types";
 import { inTauri } from "./api";
 import { growthApi } from "./growthApi";
 import { refreshNeedsAnswer } from "./needsAnswer";
@@ -11,6 +11,7 @@ export interface InboxItem {
   author_name: string | null;
   avatar_url: string | null;
   text: string;
+  media: MediaItem[];
   posted_at: string | null;
   url: string;
   your_text: string | null;
@@ -21,6 +22,7 @@ export interface InboxApi {
   list(): Promise<InboxItem[]>;
   check(): Promise<number>;
   dismiss(id: string): Promise<void>;
+  restore(id: string): Promise<void>;
   openDraft(item: InboxItem): Promise<DraftView>;
 }
 
@@ -33,6 +35,7 @@ const tauriInbox: InboxApi = {
   list: () => call("inbox_list"),
   check: () => call("inbox_check"),
   dismiss: (id) => call<void>("inbox_dismiss", { id }).finally(refreshNeedsAnswer),
+  restore: (id) => call<void>("inbox_restore", { id }).finally(refreshNeedsAnswer),
   openDraft: (item) => growthApi().openReplyDraft(item.id),
 };
 
@@ -42,6 +45,7 @@ export interface PlainPost {
   name: string | null;
   avatarUrl: string | null;
   text: string;
+  media: MediaItem[];
   postedAt: string | null;
   url: string;
   draftId: string | null;
@@ -52,7 +56,7 @@ export function postAsQueueItem(post: PlainPost): QueueItem {
   return {
     evaluation_id: post.id,
     session_id: null,
-    post: { observed_id: post.id, platform_post_id: post.url.split("/").pop() ?? "", handle: post.handle, author_name: post.name ?? "", avatar_url: post.avatarUrl, text: post.text, has_media: false, url: post.url, media: [] },
+    post: { observed_id: post.id, platform_post_id: post.url.split("/").pop() ?? "", handle: post.handle, author_name: post.name ?? "", avatar_url: post.avatarUrl, text: post.text, has_media: post.media.length > 0, url: post.url, media: post.media },
     score: 0,
     outlier_score: null,
     breakout_flags: [],
@@ -75,7 +79,7 @@ export function postAsQueueItem(post: PlainPost): QueueItem {
 }
 
 export function inboxAsQueueItem(item: InboxItem, draftText: string | null = null): QueueItem {
-  return postAsQueueItem({ id: item.id, handle: item.handle, name: item.author_name, avatarUrl: item.avatar_url, text: item.text, postedAt: item.posted_at, url: item.url, draftId: item.draft_id, draftText });
+  return postAsQueueItem({ id: item.id, handle: item.handle, name: item.author_name, avatarUrl: item.avatar_url, text: item.text, media: item.media, postedAt: item.posted_at, url: item.url, draftId: item.draft_id, draftText });
 }
 
 const PREVIEW_DRAFTS: Record<string, string> = {
@@ -92,6 +96,7 @@ export function createMockInbox(): InboxApi {
     author_name,
     avatar_url: null,
     text,
+    media: [],
     posted_at: minutesAgo(minutes),
     url: `https://x.com/${handle}/status/${id.replace("in-", "200")}`,
     your_text,
@@ -102,12 +107,14 @@ export function createMockInbox(): InboxApi {
     person("in-2", "marc_demo", "Marc Lind", 48, "@you which language do you use for local-first apps?", null, "waiting"),
     person("in-3", "lena_demo", "Lena Roth", 95, "I will keep this one.", "Big launch days are a vanity metric. One small release each Friday compounds faster.", "replied"),
   ];
+  const mark = async (id: string, status: InboxItem["status"]) => {
+    items = items.map((item) => (item.id === id ? { ...item, status } : item));
+  };
   return {
     list: async () => items,
     check: async () => 0,
-    dismiss: async (id) => {
-      items = items.map((item) => (item.id === id ? { ...item, status: "dismissed" } : item));
-    },
+    dismiss: (id) => mark(id, "dismissed"),
+    restore: (id) => mark(id, "waiting"),
     openDraft: async (item) =>
       p3.previewDraft(inboxAsQueueItem(item, PREVIEW_DRAFTS[item.id] ?? null), () => {
         items = items.map((other) => (other.id === item.id ? { ...other, status: "replied" } : other));

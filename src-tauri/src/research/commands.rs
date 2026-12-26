@@ -2,7 +2,8 @@
 //! model once. Nothing here loads an X page or writes to X.
 
 use super::learned::Learned;
-use super::ResearchRun;
+use super::{Outcome, ResearchRun};
+use crate::formats::repo::FormatRecord;
 use crate::error::AppResult;
 use crate::state::AppState;
 use tauri::State;
@@ -13,11 +14,18 @@ pub fn research_last(state: State<'_, AppState>) -> AppResult<Option<ResearchRun
 }
 
 #[tauri::command]
-pub async fn research_run(state: State<'_, AppState>, topic: String) -> AppResult<ResearchRun> {
+pub async fn research_run(state: State<'_, AppState>, topic: String) -> AppResult<Outcome> {
     let _job = state.jobs.register("Researching what works in your niche");
-    let run = super::run(&state.db, &state.profile_id, state.llm.as_ref(), &topic).await?;
-    crate::formats::find::harvest_and_prepare(&state.db, &state.profile_id, state.llm.as_ref()).await?;
-    Ok(run)
+    let outcome = super::run(&state.db, &state.profile_id, state.llm.as_ref(), &topic).await?;
+    if matches!(outcome, Outcome::Done { .. }) {
+        crate::formats::find::harvest_and_prepare(&state.db, &state.profile_id, state.llm.as_ref()).await?;
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub fn research_template(state: State<'_, AppState>, run_id: String, index: usize) -> AppResult<FormatRecord> {
+    super::template::from_format(&state.db.lock().unwrap(), &state.profile_id, &run_id, index)
 }
 
 #[tauri::command]

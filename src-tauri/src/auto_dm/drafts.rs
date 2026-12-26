@@ -7,10 +7,11 @@ use crate::util::{new_id, now_epoch_secs, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-const MAX_CHARS: usize = 1000;
+pub const MAX_CHARS: usize = 1000;
+const SENT_SHOWN: u32 = 50;
 const NOT_CONFIRMED: &str = "X did not show this message yet. Select Send again: the app looks in the chat first and sends it only if it is not there.";
 const STOPPED: &str = "The app stopped before it sent this message.";
-const DEFAULT_TEMPLATE: &str = "Thanks for writing — happy to continue here.";
+const NO_QUESTION: &str = "Write what this person asked you. The app drafts messages only to people who wrote first.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AutoDmDraft {
@@ -32,7 +33,6 @@ pub struct SuggestInput {
     pub recipient_handle: String,
     pub trigger_kind: String,
     pub trigger_note: String,
-    /// When set, used as the draft body; otherwise a short calm template.
     pub text: Option<String>,
 }
 
@@ -100,8 +100,19 @@ pub fn list_queue(conn: &Connection, profile_id: &str) -> AppResult<Vec<AutoDmDr
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Suggest a draft into the review queue. Never sets approval or sent. Refuses when Auto DM is off.
-pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> AppResult<AutoDmDraft> {
+pub fn list_sent(conn: &Connection, profile_id: &str) -> AppResult<Vec<AutoDmDraft>> {
+    let mut st = conn.prepare(&format!("SELECT {COLS} FROM auto_dm_drafts WHERE profile_id = ?1 AND status = 'sent' ORDER BY sent_at DESC LIMIT ?2"))?;
+    let rows = st.query_map(params![profile_id, SENT_SHOWN], row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub struct Asked {
+    pub handle: String,
+    pub kind: &'static str,
+    pub question: String,
+}
+
+pub fn who_asked(conn: &Connection, input: &SuggestInput) -> AppResult<Asked> {
     require_enabled(conn)?;
     let handle = normalize_handle(&input.recipient_handle)?;
     let kind = match input.trigger_kind.trim() {
@@ -109,13 +120,15 @@ pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> App
         "prior_ask" | "" => "prior_ask",
         _ => return Err(AppError::Validation("pick a consent reason: they messaged first, or a keyword reply".into())),
     };
-    let text = input
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .unwrap_or(DEFAULT_TEMPLATE)
-        .to_string();
+    let question = input.trigger_note.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Validation(NO_QUESTION.into()));
+    }
+    Ok(Asked { handle, kind, question })
+}
+
+pub fn insert(conn: &Connection, profile_id: &str, asked: &Asked, text: &str) -> AppResult<AutoDmDraft> {
+    let text = text.trim();
     if text.chars().count() > MAX_CHARS {
         return Err(AppError::Validation(format!("keep the DM under {MAX_CHARS} characters")));
     }
@@ -125,7 +138,7 @@ pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> App
         "INSERT INTO auto_dm_drafts \
          (id, profile_id, recipient_handle, trigger_kind, trigger_note, initial_text, edited_text, status, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'draft', ?7)",
-        params![id, profile_id, handle, kind, input.trigger_note.trim(), text, created],
+        params![id, profile_id, asked.handle, asked.kind, asked.question, text, created],
     )?;
     must_get(conn, profile_id, &id)
 }
@@ -319,12 +332,35 @@ mod tests {
     }
 
     fn input(handle: &str) -> SuggestInput {
-        SuggestInput {
-            recipient_handle: handle.into(),
-            trigger_kind: "prior_ask".into(),
-            trigger_note: "they DMed first".into(),
-            text: None,
+        SuggestInput { recipient_handle: handle.into(), trigger_kind: "prior_ask".into(), trigger_note: "they asked for the list".into(), text: None }
+    }
+
+    fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> AppResult<AutoDmDraft> {
+        insert(conn, profile_id, &who_asked(conn, input)?, "Here is the list.")
+    }
+
+    #[test]
+    fn nobody_gets_a_draft_without_a_question() {
+        let (conn, _) = db();
+        on(&conn);
+        for note in ["", "  "] {
+            let why = who_asked(&conn, &SuggestInput { trigger_note: note.into(), ..input("alice") }).err().unwrap().to_string();
+            assert!(why.contains("what this person asked"), "{why}");
         }
+    }
+
+    #[test]
+    fn a_sent_message_stays_in_the_history() {
+        let (conn, pid) = db();
+        on(&conn);
+        acknowledge(&conn);
+        let d = suggest(&conn, &pid, &input("alice")).unwrap();
+        gate::approve_dm(&conn, &pid, &d.id, &d.edited_text, false).unwrap();
+        record_click(&conn, &d.id, Some(0)).unwrap();
+        assert!(list_sent(&conn, &pid).unwrap().is_empty());
+        mark_sent(&conn, &pid, &d.id).unwrap();
+        assert!(list_queue(&conn, &pid).unwrap().is_empty());
+        assert_eq!(list_sent(&conn, &pid).unwrap()[0].recipient_handle, "alice");
     }
 
     #[test]

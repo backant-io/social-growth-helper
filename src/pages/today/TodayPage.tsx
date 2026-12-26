@@ -12,8 +12,9 @@ import { ignoreClicksAfterAMove } from "../../lib/steadyClicks";
 import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
 import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
+import { waitsForReply } from "../../phase3/logic";
 import { ReplyBox } from "../../phase3/ReplyBox";
-import { doneLine, nextActions, recentPosts, type NextStep } from "./nextActions";
+import { doneLine, nextActions, type NextStep } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
@@ -29,21 +30,7 @@ const loadBrowser = () => api.browserInfo();
 const loadWorked = () => growthApi().whatWorked();
 const loadSuggestions = () => learningApi.proposedCount();
 
-interface Offer {
-  followUp: FollowUp;
-  postText: string;
-}
-
-async function findFollowUp(): Promise<Offer | null> {
-  const { worked } = await growthApi().whatWorked();
-  for (const post of recentPosts(worked)) {
-    const followUp = await todayApi().followUp(post.platform_post_id);
-    if (followUp) return { followUp, postText: post.text };
-  }
-  return null;
-}
-
-const loadOffer = async () => ({ offer: await findFollowUp() });
+const loadOffer = async () => ({ offer: await todayApi().followUp() });
 
 function GoalsDialog({ summary, onClose, onSaved }: { summary: TodaySummary; onClose: () => void; onSaved: () => Promise<void> }) {
   const [replies, setReplies] = useState(summary.reply_goal);
@@ -93,14 +80,14 @@ function GoalsDialog({ summary, onClose, onSaved }: { summary: TodaySummary; onC
   );
 }
 
-function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { offer: Offer; canDraft: boolean; onClose: () => void }) {
+function FollowUpDialog({ followUp, canDraft, onClose }: { followUp: FollowUp; canDraft: boolean; onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const skip = () =>
     void todayApi()
       .skipFollowUp(followUp)
       .then(onClose)
       .catch((e) => setError(errorText(e)));
-  const item = postAsQueueItem({ id: followUp.draft_id, handle: "you", name: null, avatarUrl: null, text: postText, postedAt: null, url: "", draftId: followUp.draft_id, draftText: followUp.text });
+  const item = postAsQueueItem({ id: followUp.draft_id, handle: "you", name: null, avatarUrl: null, text: followUp.post_text, media: [], postedAt: null, url: "", draftId: followUp.draft_id, draftText: followUp.text });
   return (
     <Modal
       title="Reply under your post"
@@ -112,7 +99,7 @@ function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { 
         </button>
       }
     >
-      <p className={`mb-3 line-clamp-3 text-sm ${muted}`}>{postText}</p>
+      <p className={`mb-3 line-clamp-3 text-sm ${muted}`}>{followUp.post_text}</p>
       <div ref={ignoreClicksAfterAMove}>
         <ReplyBox item={item} canDraft={canDraft} isOwnPost openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={skip} onChanged={() => undefined} />
       </div>
@@ -137,7 +124,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const suggestions = useLoaded(loadSuggestions);
   const followUp = useLoaded(loadOffer, EVENTS);
   const [isEditingGoals, setEditingGoals] = useState(false);
-  const [openOffer, setOpenOffer] = useState<Offer | null>(null);
+  const [openOffer, setOpenOffer] = useState<FollowUp | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reads = [summary, inbox, queue, scout, session, completion, browser, worked, suggestions, followUp];
@@ -173,10 +160,10 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     hasModel: completion.value?.drafting ?? true,
     waitingReplies: inbox.value?.filter((item) => item.status === "waiting").length ?? 0,
     isQueueDue: queueIsDue(queue.value ?? []),
-    scoutPosts: scout.value?.length ?? null,
+    scoutPosts: scout.value?.filter(waitsForReply).length ?? null,
     isScouting: session.value?.running ?? false,
     bestPattern: worked.value?.patterns[0]?.text ?? null,
-    followUpFor: offer?.postText ?? null,
+    followUpFor: offer?.post_text ?? null,
     suggestions: suggestions.value ?? 0,
   });
 
@@ -237,7 +224,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
         )}
       </section>
       {isEditingGoals && <GoalsDialog summary={summary.value} onClose={() => setEditingGoals(false)} onSaved={summary.reload} />}
-      {openOffer && <FollowUpDialog offer={openOffer} canDraft={canDraft} onClose={closeOffer} />}
+      {openOffer && <FollowUpDialog followUp={openOffer} canDraft={canDraft} onClose={closeOffer} />}
     </Page>
   );
 }

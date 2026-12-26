@@ -16,7 +16,7 @@ export function InboxPage({ tab, go, onChanged }: { tab: InboxTab; go: Go; onCha
           { id: "messages", label: "Messages" },
         ]}
       />
-      {tab === "replies" ? <RepliesPanel go={go} onChanged={onChanged} /> : <MessagesPanel />}
+      {tab === "replies" ? <RepliesPanel go={go} onChanged={onChanged} /> : <MessagesPanel go={go} />}
     </Page>
   );
 }

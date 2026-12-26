@@ -83,7 +83,7 @@ async function openList(items: unknown[], published: unknown[]) {
   });
   const el = await show(<NeedsAnswerStrip />);
   await act(async () => refreshNeedsAnswer());
-  if (items.length) await press(el, "Open");
+  if (items.length) await press(el, "Check");
   return el;
 }
 
@@ -91,7 +91,7 @@ it("the list shows each unknown and failed post, and sends a quote as a quote on
   const published: unknown[] = [];
   const unknown = { draft_id: "d2", what: "your own post", look_url: "https://example.invalid", text_known: false, can_deny: false };
   const el = await openList([waiting({}), waiting({ draft_id: "d2", kind: "post", handle: null, post_url: null, status: "unconfirmed", reason: null, unknown_result: unknown })], published);
-  for (const part of ["2 posts need your answer", "Quote of @naval", "Didn't post: The X window is not open.", "Own post", "The text can be different from the text on X."]) expect(el.textContent).toContain(part);
+  for (const part of ["2 posts did not go out or are not confirmed", "Quote of @naval", "Didn't post: The X window is not open.", "Own post", "The text can be different from the text on X."]) expect(el.textContent).toContain(part);
   expect(el.textContent).not.toContain("post again");
   await press(el, "Try again");
   expect(published).toEqual([]);
@@ -176,7 +176,7 @@ for (const [answer, calls] of [["Post again", [false, true]], ["Do not post", [f
     });
     const el = await show(<><NeedsAnswerStrip /><RepeatQuestionModal /></>);
     await act(async () => refreshNeedsAnswer());
-    await press(el, "Open");
+    await press(el, "Check");
     await press(el, "Try again");
     await press(el, "Post");
     expect(el.textContent).toContain("your own post of 2026-12-20 10:00 UTC. Post it again?");
@@ -193,9 +193,10 @@ function inboxWithAFailedReply() {
   let status = "waiting";
   invoke.mockImplementation(async (cmd: string, a: Record<string, string>) => {
     const draft = drafts.find((d) => d.id === a?.draftId);
-    if (cmd === "inbox_list") return [{ id: "in-7", draft_id: live()?.id ?? null, handle: "sara_demo", author_name: null, avatar_url: null, text: "Which one?", posted_at: null, url: "https://example.invalid", your_text: null, status }];
+    if (cmd === "inbox_list") return [{ id: "in-7", draft_id: live()?.id ?? null, handle: "sara_demo", author_name: null, avatar_url: null, text: "Which one?", media: [], posted_at: null, url: "https://example.invalid", your_text: null, status }];
     if (cmd === "inbox_check") return 0;
     if (cmd === "inbox_dismiss") return void ((status = "dismissed"), live()!.status = "discarded");
+    if (cmd === "inbox_restore") return void ((status = "waiting"), (drafts[0].status = "failed"));
     if (cmd === "needs_answer") return drafts.filter((d) => d.status === "failed").map((d) => waiting({ draft_id: d.id, kind: "reply", handle: "sara_demo", text: d.edited_text }));
     if (cmd === "completion_status") return { scoring: false, drafting: false, browser_navigation: true, drafting_problem: null, scoring_problem: null };
     if (cmd === "growth_first_hour_open_draft") return { ...(live() ?? drafts[drafts.push({ ...drafts[0], id: `d${drafts.length + 1}`, status: "draft", edited_text: "" }) - 1]) };
@@ -208,22 +209,27 @@ function inboxWithAFailedReply() {
 }
 const showInbox = () => show(<><NeedsAnswerStrip /><RepliesPanel go={() => undefined} onChanged={() => undefined} /></>);
 
-it("Skip in the Inbox closes the failed reply and its bar", async () => {
+it("Skip in the Inbox closes the failed reply and its bar, and Undo brings both back", async () => {
   forgetAllReplies();
   inboxWithAFailedReply();
   const el = await showInbox();
-  expect(el.textContent).toContain("1 post needs your answer");
+  expect(el.textContent).toContain("1 post did not go out");
   await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Skip this post"]')!.click());
-  await press(el.querySelector('dialog[aria-label="Skip this post?"]')!, "Skip");
+  await settle();
+  expect(el.querySelector("dialog")).toBeNull();
   expect(el.textContent).toContain("Nobody waits for you");
-  expect(el.textContent).not.toContain("needs your answer");
+  expect(el.textContent).not.toContain("did not go out");
+  await press(el, "Undo");
+  await settle();
+  expect(el.textContent).toContain("1 post did not go out");
+  expect(el.querySelector("textarea")!.value).toBe("The first answer.");
 });
 
 it("an answer in the Inbox is saved after the user discarded the failed one in the bar", async () => {
   forgetAllReplies();
   const drafts = inboxWithAFailedReply();
   const el = await showInbox();
-  await press(el, "Open");
+  await press(el, "Check");
   await press(el, "Discard");
   await emit("publish:update", { draft_id: "d1" });
   await press(el, "Close");

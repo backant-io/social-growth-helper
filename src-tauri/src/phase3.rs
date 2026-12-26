@@ -315,7 +315,6 @@ pub fn completion_status(p3: State<'_, Phase3>) -> CompletionStatus {
 }
 
 const RETENTION_KEY: &str = "retention_days";
-const WATCHLIST_KEY: &str = "scout_watchlist";
 pub const MAX_WATCHLIST: usize = 50;
 
 pub fn retention_days(conn: &rusqlite::Connection) -> u64 {
@@ -342,19 +341,14 @@ pub fn retention_set(state: State<'_, AppState>, days: u64) -> AppResult<u64> {
     Ok(days)
 }
 
-/// Scout's watchlist plus the accounts watched in Creator > Growth hacking > Profiles (one shared list).
 pub fn get_watchlist(conn: &rusqlite::Connection) -> Vec<String> {
-    let mut all: Vec<String> = get_setting(conn, WATCHLIST_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let mut all: Vec<String> = vec![];
     if let Ok(mut st) = conn.prepare("SELECT handle FROM creator_watchlist ORDER BY added_at") {
         if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
             all.extend(rows.flatten());
         }
     }
     clean_handles(&all)
-}
-
-fn scout_only_watchlist(conn: &rusqlite::Connection) -> Vec<String> {
-    get_setting(conn, WATCHLIST_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
 /// Normalizes handles: strips `@`, keeps valid X handles (1-15 of letters, digits, underscore), unique.
@@ -369,18 +363,6 @@ pub fn clean_handles(raw: &[String]) -> Vec<String> {
     }
     out.truncate(MAX_WATCHLIST);
     out
-}
-
-#[tauri::command]
-pub fn watchlist_get(state: State<'_, AppState>) -> Vec<String> {
-    scout_only_watchlist(&state.db.lock().unwrap())
-}
-
-#[tauri::command]
-pub fn watchlist_set(state: State<'_, AppState>, handles: Vec<String>) -> AppResult<Vec<String>> {
-    let clean = clean_handles(&handles);
-    set_setting(&state.db.lock().unwrap(), WATCHLIST_KEY, &serde_json::to_string(&clean).map_err(|e| AppError::Other(e.to_string()))?)?;
-    Ok(clean)
 }
 
 #[tauri::command]
@@ -442,6 +424,23 @@ mod tests {
         assert_eq!(retention_days(&conn), 30, "out of range falls back to the default");
         let raw: Vec<String> = ["@naval", "naval", " paulg ", "bad handle", "", "waytoolonghandle_123"].iter().map(|s| s.to_string()).collect();
         assert_eq!(clean_handles(&raw), vec!["naval", "paulg"]);
+    }
+
+    #[test]
+    fn an_upgrade_moves_the_handles_from_settings_to_the_one_watchlist() {
+        use crate::storage::{migrate, MIGRATIONS};
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.iter().position(|m| m.name == "one_watchlist").unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], None).unwrap();
+        let profile = crate::storage::repo::ensure_default_profile(&conn, "/tmp/p").unwrap();
+        crate::formats::repo::add_watch(&conn, &profile, "Alice_Demo", Some(4_000)).unwrap();
+        set_setting(&conn, "scout_watchlist", r#"["alice_demo","bob_demo","Bob_Demo","not a handle","",7]"#).unwrap();
+        migrate(&mut conn, MIGRATIONS, None).unwrap();
+        let handles: Vec<String> = get_watchlist(&conn).iter().map(|h| h.to_lowercase()).collect();
+        assert_eq!(handles, ["alice_demo", "bob_demo"]);
+        let shown = crate::formats::repo::list_watch(&conn, &profile).unwrap();
+        assert_eq!((shown.len(), shown[0].followers), (2, Some(4_000)), "Discover shows the list that Scout reads");
+        assert_eq!(get_setting(&conn, "scout_watchlist").unwrap(), None);
     }
 
     #[test]

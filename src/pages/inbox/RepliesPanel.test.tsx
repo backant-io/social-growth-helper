@@ -1,8 +1,9 @@
+import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as inboxApiModule from "../../lib/inboxApi";
 import { createMockInbox } from "../../lib/inboxApi";
 import { held } from "../../test/fakeScout";
-import { clearScreen, find, press, settle, show } from "../../test/screen";
+import { clearScreen, find, press, settle, show, type } from "../../test/screen";
 import { InboxPage } from "./InboxPage";
 
 let api: ReturnType<typeof createMockInbox>;
@@ -18,7 +19,7 @@ describe("replies to the user", () => {
   it("takes away a reply that needs no answer", async () => {
     await open();
     await press("button", "Skip this post");
-    expect(document.querySelector('[aria-label="Waiting"]')?.textContent).not.toContain("Sara Kim");
+    expect(document.querySelector('[aria-label="Waiting"]')?.textContent).not.toContain("We launched big");
     expect((await api.list()).find((item) => item.id === "in-1")?.status).toBe("dismissed");
   });
 
@@ -64,6 +65,94 @@ describe("replies to the user", () => {
     await open();
     expect(api.check).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[aria-label="Waiting"]')?.textContent).toContain("Sara Kim");
+  });
+
+  it("gives a skipped person back with the text that the user wrote", async () => {
+    const cardOfMarc = () => [...document.querySelectorAll('[aria-label="Waiting"] > li')].find((card) => card.textContent?.includes("Marc Lind"));
+    await open();
+    await type(find("textbox", "Your reply", cardOfMarc()), "My own long answer to Marc.");
+    await press("button", "Skip this post", cardOfMarc());
+    expect(cardOfMarc()?.textContent).toBe("Skipped Marc Lind.Undo");
+    await press("button", "Undo");
+    expect((find("textbox", "Your reply", cardOfMarc()) as HTMLTextAreaElement).value).toBe("My own long answer to Marc.");
+    expect(document.body.textContent).not.toContain("Skipped Marc Lind.");
+  });
+
+  it("keeps the place of a person at Skip and at Undo", async () => {
+    const people = () => [...document.querySelectorAll('[aria-label="Waiting"] > li')].map((card) => ["Sara Kim", "Marc Lind"].find((name) => card.textContent?.includes(name)));
+    await open();
+    await press("button", "Skip this post");
+    expect(people()).toEqual(["Sara Kim", "Marc Lind"]);
+    await press("button", "Undo");
+    expect(document.querySelectorAll("article")).toHaveLength(2);
+    expect(people()).toEqual(["Sara Kim", "Marc Lind"]);
+  });
+
+  it("shows the picture of a message, also when the message has no words", async () => {
+    const [first] = await api.list();
+    const picture = { kind: "image" as const, url: "https://pbs.twimg.com/media/chart.jpg", poster_url: null, alt: "A chart", duration: null };
+    api = { ...api, list: async () => [{ ...first, text: "", media: [picture] }] };
+    await open();
+    expect(document.querySelector<HTMLImageElement>('[aria-label="Waiting"] img[alt="A chart"]')?.src).toBe(picture.url);
+  });
+
+  it("puts new messages below, so that a click stays on the person that the user saw", async () => {
+    const [sara, marc] = await api.list();
+    let answer: (count: number) => void = () => undefined;
+    api = { ...api, list: async () => [sara, marc], check: () => new Promise((resolve) => (answer = resolve)) };
+    await open();
+    api.list = async () => [{ ...marc, id: "in-9", author_name: "Dana Berg", handle: "dana_demo" }, sara, marc];
+    await act(async () => answer(1));
+    await settle();
+    const names = [...document.querySelectorAll('[aria-label="Waiting"] > li')].map((card) => ["Sara Kim", "Marc Lind", "Dana Berg"].find((name) => card.textContent?.includes(name)));
+    expect(names).toEqual(["Sara Kim", "Marc Lind", "Dana Berg"]);
+  });
+
+  it("says that it looks while it reads X, and never that nobody waits before it knows", async () => {
+    let answer: (count: number) => void = () => undefined;
+    api = { ...api, list: async () => [], check: () => new Promise((resolve) => (answer = resolve)) };
+    await open();
+    expect(document.body.textContent).toContain("Looking for new replies");
+    expect(document.body.textContent).not.toContain("Nobody waits for you");
+    await act(async () => answer(0));
+    await settle();
+    expect(document.body.textContent).toContain("Nobody waits for you");
+  });
+
+  it("says why it could not look, with one button that looks again", async () => {
+    api = { ...api, list: async () => [], check: vi.fn().mockRejectedValueOnce(new Error("Scout uses X now.")).mockResolvedValue(0) };
+    await open();
+    expect(document.querySelector("[role=alert]")?.textContent).toBe("Scout uses X now.Try again");
+    expect(document.body.textContent).not.toContain("Nobody waits for you");
+    await press("button", "Try again");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    expect(document.body.textContent).toContain("Nobody waits for you");
+  });
+
+  it("looks again by itself when the user comes back to the window", async () => {
+    api = { ...api, check: vi.fn().mockRejectedValueOnce(new Error("Scout uses X now.")).mockResolvedValue(0) };
+    await open();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(api.check).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("does not open X at each return to the window after a look that worked", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const comeBack = async () => {
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await settle();
+    };
+    api = { ...api, check: vi.fn().mockResolvedValue(0) };
+    await open();
+    for (let i = 0; i < 4; i++) await comeBack();
+    expect(api.check).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(start + 16 * 60_000);
+    await comeBack();
+    expect(api.check).toHaveBeenCalledTimes(2);
+    clock.mockRestore();
   });
 
   it("says so when nobody waits", async () => {

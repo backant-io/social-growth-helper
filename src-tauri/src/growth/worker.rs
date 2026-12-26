@@ -57,6 +57,12 @@ async fn tick(app: &AppHandle) {
     if should_yield(&p3) {
         return;
     }
+    if let Err(e) = crate::inbox::commands::read_in_background(app).await {
+        log::warn!("the mentions were not read ({e})");
+    }
+    if should_yield(&p3) {
+        return;
+    }
     let read = |handle: String| async move {
         let _ = read_and_store(app, &handle, false).await;
     };

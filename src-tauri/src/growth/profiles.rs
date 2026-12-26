@@ -61,11 +61,6 @@ pub struct SeenPost {
 
 impl SeenPost {
     /// Research / What worked / X: `5*replies + reposts + 3.5*bookmarks + 0.7*likes`.
-    ///
-    /// Profiles kept a flat sum (`likes + reposts + replies + bookmarks`), which let like-farms
-    /// outrank conversation and saves when ranking “what works for them” and suggestion engagement.
-    /// This matches Research `Sample.weighted` / What worked `depth_weighted` without retuning
-    /// niche gates or pattern buckets.
     pub fn engagements(&self) -> f64 {
         5.0 * self.replies as f64
             + self.reposts as f64
@@ -414,7 +409,7 @@ pub fn watching(conn: &Connection, profile_id: &str) -> AppResult<Vec<WatchRow>>
     let reads: HashMap<String, String> = all_insights(conn, profile_id)?.into_iter().map(|i| (i.handle.to_lowercase(), i.read_at)).collect();
     Ok(frepo::list_watch(conn, profile_id)?
         .into_iter()
-        .map(|w| WatchRow { last_read_at: reads.get(&w.handle.to_lowercase()).cloned().or(w.last_scanned_at.clone()), id: w.id, handle: w.handle, followers: w.followers })
+        .map(|w| WatchRow { last_read_at: reads.get(&w.handle.to_lowercase()).cloned(), id: w.id, handle: w.handle, followers: w.followers })
         .collect())
 }
 
@@ -671,7 +666,12 @@ pub async fn read_profile(browser: &BrowserService, handle: &str) -> Result<(Opt
     Ok((main.followers, main.posts, replies))
 }
 
-/// Stores a read and passes over-performing posts to the viral detector, as a watchlist scan does.
+pub fn remember_posts(conn: &Connection, profile_id: &str, handle: &str, followers: Option<u64>, posts: &[ScannedPost]) -> AppResult<()> {
+    let replies = insight(conn, profile_id, handle)?.map(|known| known.replies).unwrap_or_default();
+    let posts = posts.iter().map(SeenPost::from_scanned).collect();
+    store_insight(conn, profile_id, &Insight { handle: handle.to_string(), followers, posts, replies, read_at: now_rfc3339() })
+}
+
 pub fn ingest_read(conn: &Connection, profile_id: &str, handle: &str, followers: Option<u64>, posts: &[ScannedPost], replies: &[ScannedPost]) -> AppResult<Insight> {
     let i = Insight {
         handle: handle.trim_start_matches('@').to_string(),

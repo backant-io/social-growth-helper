@@ -1,6 +1,6 @@
 import { SECTIONS } from "../components/sections";
 import { homeOf, type Place, type SectionId } from "../lib/place";
-import type { ActionName, SessionParams, StepView } from "./types";
+import type { ActionName, QueueItem, SessionParams, StepView } from "./types";
 
 export const DURATION_PRESETS = [5, 10, 15, 30, 60];
 export const POST_PRESETS = [25, 50, 100, 200];
@@ -55,6 +55,10 @@ export interface PublishLine {
 /** One short, calm line for a publish outcome. No advice about checking X: just what happened and one next step. */
 export function replyInFlight(status: string | null | undefined): boolean {
   return status === "queued_for_publish" || status === "publishing";
+}
+
+export function waitsForReply({ draft_status }: Pick<QueueItem, "draft_status">): boolean {
+  return draft_status !== "published" && !replyInFlight(draft_status);
 }
 
 export function publishLine(status: string | null | undefined, errorMessage?: string | null): PublishLine | null {
@@ -259,14 +263,13 @@ export function sessionCounts(
   return { found, goal: live?.target ?? sessionTarget };
 }
 
-export type ScoutFeed = "for_you" | "following" | "keywords";
+export type ScoutFeed = "for_you" | "following" | "keywords" | "watchlist";
 
 export const MAX_KEYWORDS = 20;
 export const MAX_KEYWORD_CHARS = 80;
 
-/** The Start modal offers For You, Following and Keywords; older sessions (watchlist, both, all) reopen as For You. */
 export function toScoutFeed(source: string | null | undefined): ScoutFeed {
-  return source === "following" || source === "keywords" ? source : "for_you";
+  return source === "following" || source === "keywords" || source === "watchlist" ? source : "for_you";
 }
 
 /** Adds typed keywords (comma or newline separated) to the session list, skipping blanks and case-insensitive repeats. */

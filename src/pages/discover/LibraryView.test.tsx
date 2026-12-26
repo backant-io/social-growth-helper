@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { xPostUrl } from "../../lib/creator";
+import { growthApi } from "../../lib/growthApi";
 import { clearScreen, find, press, show, type } from "../../test/screen";
 import type { Source } from "../write/compose";
 import { asCandidate, ExcludeChips, LibraryView } from "./LibraryView";
@@ -19,6 +20,21 @@ describe("Library", () => {
     await press("button", "Save", results);
     find("button", "Saved", results);
     find("region", "Picked for you");
+  });
+
+  it("keeps the results of the last search when X cannot be searched yet", async () => {
+    await show(<LibraryView onStart={() => undefined} />);
+    await type(find("textbox", "Keyword or @handle"), "local-first");
+    await press("button", "Search");
+    const search = vi.spyOn(growthApi(), "librarySearch").mockResolvedValue({ query: "rust", kind: "keyword", hits: [], message: "You can search again in 40 seconds." });
+    await type(find("textbox", "Keyword or @handle"), "rust");
+    await press("button", "Search");
+    expect(document.body.textContent).toContain("You can search again in 40 seconds.");
+    find("button", "Write from this", find("region", "Results for local-first"));
+    search.mockRestore();
+    await press("button", "Search");
+    find("region", "Results for rust");
+    expect(document.body.textContent).not.toContain("You can search again");
   });
 
   it("maps a library row into candidate fields for rewrite", () => {

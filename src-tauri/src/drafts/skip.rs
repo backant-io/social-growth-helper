@@ -11,7 +11,16 @@ pub fn close_open_replies(conn: &Connection, evaluation_or_post_id: &str) -> App
         return Err(AppError::Validation("Your reply to this post goes out now.".into()));
     }
     conn.execute(
-        "UPDATE reply_drafts SET status = 'discarded' WHERE ?1 IN (evaluation_id, observed_post_id) AND status IN ('draft', 'failed')",
+        "UPDATE reply_drafts SET status = 'discarded', skipped_with = ?1 WHERE ?1 IN (evaluation_id, observed_post_id) AND status IN ('draft', 'failed')",
+        [evaluation_or_post_id],
+    )?;
+    Ok(())
+}
+
+pub fn open_skipped_replies(conn: &Connection, evaluation_or_post_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE reply_drafts SET status = CASE WHEN error_message IS NULL THEN 'draft' ELSE 'failed' END, skipped_with = NULL
+         WHERE skipped_with = ?1 AND status = 'discarded'",
         [evaluation_or_post_id],
     )?;
     Ok(())

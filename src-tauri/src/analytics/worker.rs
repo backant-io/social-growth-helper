@@ -1303,11 +1303,11 @@ pub(crate) mod tests {
         silence_sweeps_and_periods(&w, now);
         {
             let db = w.db.lock().unwrap();
-            for i in 0..36 {
+            for i in 0..22 {
                 pacing::record_units(&db, &w.pid, now - 7200 - i * 60, pacing::DOM_UNITS, UnitKind::Dom).unwrap();
             }
         }
-        assert_eq!(run_tick(&env(&w, &f, None, &sink), now).await, TickOutcome::Throttled, "posts stop at 36 of 40 units");
+        assert_eq!(run_tick(&env(&w, &f, None, &sink), now).await, TickOutcome::Throttled, "posts stop at 22 units, 4 stay for the periods and 14 for the Inbox");
         assert!(f.calls().is_empty());
 
         pacing::set_preferred_window_days(&w.db.lock().unwrap(), 7).unwrap();

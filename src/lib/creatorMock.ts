@@ -1,6 +1,6 @@
 import { canEdit, spacedThreadSchedules } from "./creator";
 import type { CreatorApi } from "./creatorApi";
-import type { BestTimeSuggestion, FindViralSummary, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
+import type { BestTimeSuggestion, FindViralSummary, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds } from "./types";
 
 let seq = 0;
 const id = (p: string) => `${p}-${++seq}`;
@@ -96,7 +96,6 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
     },
   ];
   candidates[1].format_id = formats[0].id;
-  let watch: WatchEntry[] = [];
   let drafts: OgcDraft[] = [];
   let queue: PostQueueItem[] = [];
   let saves: SavedComposeDraft[] = [];
@@ -261,22 +260,6 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
     },
     thresholds: async () => thresholds,
     setThresholds: async (t) => (thresholds = t),
-    watchlist: async () => watch,
-    watchAdd: async (handle, followers) => {
-      const h = handle.trim().replace(/^@+/, "");
-      if (!/^[A-Za-z0-9_]{1,15}$/.test(h)) throw new Error(`"${handle}" is not a valid X handle (1-15 letters, digits or underscores)`);
-      if (watch.some((w) => w.handle.toLowerCase() === h.toLowerCase())) throw new Error(`@${h} is already on the watchlist`);
-      const w: WatchEntry = { id: id("w"), handle: h, followers, added_at: now(), last_scanned_at: null };
-      watch = [...watch, w];
-      return w;
-    },
-    watchRemove: async (wid) => {
-      watch = watch.filter((w) => w.id !== wid);
-    },
-    watchScan: async (wid) => {
-      const w = watch.find((x) => x.id === wid);
-      return { handle: w?.handle ?? "", posts_read: 30, flagged: 0, new_candidates: 0 };
-    },
     findViral: async (): Promise<FindViralSummary> => {
       const pending = candidates.filter((c) => c.status === "pending");
       let created = 0;

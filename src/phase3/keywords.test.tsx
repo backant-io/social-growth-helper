@@ -4,10 +4,11 @@ import { KeywordField } from "./KeywordField";
 import { addKeywords, firstSession, MAX_KEYWORDS, sameKeywords, sessionParams, toScoutFeed } from "./logic";
 
 describe("Scout keyword session helpers", () => {
-  it("offers For You, Following and Keywords and reopens older sources as For You", () => {
+  it("opens the last feed again, and older sources as For You", () => {
     expect(toScoutFeed("keywords")).toBe("keywords");
     expect(toScoutFeed("following")).toBe("following");
-    for (const old of ["both", "all", "watchlist", null, undefined]) expect(toScoutFeed(old)).toBe("for_you");
+    expect(toScoutFeed("watchlist")).toBe("watchlist");
+    for (const old of ["both", "all", null, undefined]) expect(toScoutFeed(old)).toBe("for_you");
   });
 
   it("adds typed keywords without blanks or case-insensitive repeats", () => {

@@ -13,9 +13,9 @@ pub const EXCLUDED: [&str; 5] = [
 
 pub const FIRST_FORMAT_WITH_SETTINGS: u32 = 2;
 
-const NO_SETTINGS: &str = "This export is from an older version of the app and has no settings. Your reply prompt, goals, accounts to watch and limits did not change.";
+const NO_SETTINGS: &str = "This export is from an older version of the app and has no settings. Your reply prompt, goals and limits did not change, and your accounts to watch stay.";
 
-const SETTINGS_OF_THE_USER: [&str; 18] = [
+const SETTINGS_OF_THE_USER: [&str; 17] = [
     "analytics_preferred_window_days",
     "auto_dm_settings",
     "growth_settings",
@@ -31,7 +31,6 @@ const SETTINGS_OF_THE_USER: [&str; 18] = [
     "scout_last_params",
     "scout_threshold",
     "scout_visible_browser",
-    "scout_watchlist",
     "today_goals",
     "viral_thresholds",
 ];
@@ -56,6 +55,14 @@ pub fn replace_the_settings_of_the_user(conn: &Connection, format_version: u32) 
         [moving_keys()],
     )?;
     Ok(moved as i64)
+}
+
+pub fn rows_to_replace(table: &str, format_version: u32) -> &'static str {
+    if table == "creator_watchlist" && format_version < FIRST_FORMAT_WITH_SETTINGS {
+        "WHERE lower(handle) IN (SELECT lower(handle) FROM imp.creator_watchlist)"
+    } else {
+        ""
+    }
 }
 
 pub fn remove_triggers_and_views(file: &Connection) -> AppResult<()> {
@@ -146,6 +153,10 @@ mod tests {
             repo::get_setting(&self.conn, key).unwrap()
         }
 
+        fn watch(&self, handle: &str) {
+            crate::formats::repo::add_watch(&self.conn, &self.profile, handle, None).unwrap();
+        }
+
         fn draft_with_media(&self, file: &Path) {
             std::fs::write(file, b"a picture").unwrap();
             let new = crate::creator::drafts::NewDraft { format_id: None, batch_id: None, topic_seed: "t", text: "Week one", model_used: "m", status: "draft", similarity: None };
@@ -181,10 +192,12 @@ mod tests {
 
     #[test]
     fn the_settings_of_the_user_move_and_each_computer_keeps_its_own() {
-        let old = Computer::with_settings(&[("scout_watchlist", r#"["maker_ana"]"#), ("ogc_max_chars", "900"), ("window_layout", "old window"), ("analytics_period_7d_fails", "3")]);
+        let old = Computer::with_settings(&[("ogc_max_chars", "900"), ("window_layout", "old window"), ("analytics_period_7d_fails", "3")]);
         set_custom_prompt(&old.conn, "Answer like a friend.").unwrap();
         crate::today::set_goals(&old.conn, 25, 2).unwrap();
+        old.watch("maker_ana");
         let new = Computer::with_settings(&[("ogc_max_chars", "280"), ("window_layout", "new window"), ("growth_follow_log", "1900000000"), ("retention_days", "7")]);
+        new.watch("other_maker");
 
         let result = new.import(&old.export());
 
@@ -213,7 +226,8 @@ mod tests {
     fn an_export_without_settings_changes_no_setting_and_says_so() {
         let old = Computer::with_settings(&[]);
         let file = changed(&old.export(), |m| m.format_version = 1, "DELETE FROM app_settings");
-        let new = Computer::with_settings(&[("scout_watchlist", r#"["maker_ana"]"#)]);
+        let new = Computer::with_settings(&[]);
+        new.watch("maker_ana");
         set_custom_prompt(&new.conn, "Answer like a friend.").unwrap();
 
         let result = new.import(&file);
@@ -234,7 +248,8 @@ mod tests {
             storage::migrate(&mut old, &storage::MIGRATIONS[..version as usize], None).unwrap();
             old.execute_batch(
                 "INSERT INTO profiles (id, platform, handle, browser_profile_dir, created_at) VALUES ('old', 'x', 'tester_one', '', 'x');
-                 INSERT INTO profile_preferences (profile_id, niche_topics_json, updated_at) VALUES ('old', '[\"local tools\"]', 'x');",
+                 INSERT INTO profile_preferences (profile_id, niche_topics_json, updated_at) VALUES ('old', '[\"local tools\"]', 'x');
+                 INSERT INTO app_settings (key, value, updated_at) VALUES ('scout_watchlist', '[\"Maker_Ana\"]', 'x');",
             )
             .unwrap();
             drop(old);
@@ -242,6 +257,7 @@ mod tests {
             pack(&file, &manifest, &data);
             new.import(&file);
             assert_eq!(repo::get_preferences(&new.conn, &new.profile).unwrap().unwrap().niche_topics, ["local tools"], "schema {version}");
+            assert_eq!((get_watchlist(&new.conn), new.setting("scout_watchlist")), (vec!["Maker_Ana".to_string()], None), "schema {version}");
         }
     }
 
@@ -298,7 +314,7 @@ mod tests {
         assert_eq!(new.setting("today_goals").as_deref(), Some("mine"));
     }
 
-    const STAYS: [&str; 14] = [
+    const STAYS: [&str; 15] = [
         "analytics_last_sweep_at",
         "analytics_period_capture_fix_retry",
         "analytics_sweep_stage",
@@ -308,6 +324,7 @@ mod tests {
         "browser_path_override",
         "growth_follow_log",
         "inbox_checked_at",
+        "inbox_read_log",
         "kill_switch",
         "scout.adaptive_extract_js",
         "templates_prepared_at",

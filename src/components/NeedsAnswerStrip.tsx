@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { postConfirmMediaLine } from "../lib/creator";
 import { creatorApi } from "../lib/creatorApi";
-import { answerTitle, refreshNeedsAnswer, useNeedsAnswer, type NeedsAnswer } from "../lib/needsAnswer";
+import { answerTitle, notOnXLine, refreshNeedsAnswer, useNeedsAnswer, type NeedsAnswer } from "../lib/needsAnswer";
 import { p3 } from "../phase3/api";
 import { btn, btnPrimary, Modal, muted, Notice } from "./ui";
 import { UnknownResultPanel } from "./UnknownResultPanel";
@@ -44,9 +44,9 @@ export function NeedsAnswerStrip() {
   return (
     <>
       <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-10 py-2 text-sm dark:border-zinc-800">
-        <span>{readError ? `The posts that need your answer could not be read: ${readError}` : `${items.length} ${items.length === 1 ? "post needs" : "posts need"} your answer`}</span>
+        <span>{readError ? `The posts that are not on X could not be read: ${readError}` : notOnXLine(items)}</span>
         <button type="button" className={btn} onClick={() => (readError ? void refreshNeedsAnswer() : setOpen(true))}>
-          {readError ? "Try again" : "Open"}
+          {readError ? "Try again" : "Check"}
         </button>
       </div>
       {open && confirming && (
@@ -70,7 +70,7 @@ export function NeedsAnswerStrip() {
       )}
       {open && !confirming && (
         <Modal
-          title="Needs your answer"
+          title="Not on X, or not confirmed"
           wide
           onClose={() => setOpen(false)}
           actions={

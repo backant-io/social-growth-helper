@@ -14,6 +14,7 @@ export interface TodaySummary {
 
 export interface FollowUp {
   post_id: string;
+  post_text: string;
   draft_id: string;
   text: string;
 }
@@ -21,7 +22,7 @@ export interface FollowUp {
 export interface TodayApi {
   summary(): Promise<TodaySummary>;
   setGoals(replyGoal: number, postGoal: number): Promise<TodaySummary>;
-  followUp(postId: string): Promise<FollowUp | null>;
+  followUp(): Promise<FollowUp | null>;
   openFollowUp(followUp: FollowUp, item: QueueItem): Promise<DraftView>;
   skipFollowUp(followUp: FollowUp): Promise<void>;
 }
@@ -36,7 +37,7 @@ const timeZone = () => ({ tzOffsetMinutes: new Date().getTimezoneOffset() });
 const tauriToday: TodayApi = {
   summary: () => call("today_summary", timeZone()),
   setGoals: (replyGoal, postGoal) => call("today_set_goals", { replyGoal, postGoal, ...timeZone() }),
-  followUp: (postId) => call("growth_follow_up", { postId }),
+  followUp: () => call("growth_follow_up", {}),
   openFollowUp: (followUp) => p3.draftGet(followUp.draft_id),
   skipFollowUp: (followUp) => p3.draftDiscard(followUp.draft_id, null),
 };
@@ -47,7 +48,7 @@ export function createMockToday(): TodayApi {
   return {
     summary: async () => summary,
     setGoals: async (replyGoal, postGoal) => (summary = { ...summary, reply_goal: replyGoal, post_goal: postGoal }),
-    followUp: async (postId) => (isSkipped ? null : { post_id: postId, draft_id: `follow-${postId}`, text: "I wrote the full list down. It is on the first link of my profile." }),
+    followUp: async () => (isSkipped ? null : { post_id: "1800", post_text: "Shipping one small improvement every Friday compounds faster and tells you what users care about.", draft_id: "follow-1800", text: "I wrote the full list down. It is on the first link of my profile." }),
     openFollowUp: async (_followUp, item) => p3.previewDraft(item, () => undefined),
     skipFollowUp: async () => {
       isSkipped = true;

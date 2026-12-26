@@ -16,22 +16,25 @@ const FEED_SOURCE: &str = "own_post";
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FollowUp {
     pub post_id: String,
+    pub post_text: String,
     pub draft_id: String,
     pub text: String,
 }
 
-fn beats_the_usual(post: &OwnPost, others: &[&OwnPost], at_least: f64, value: impl Fn(&OwnPost) -> Option<f64>) -> bool {
+fn times_the_usual(post: &OwnPost, others: &[&OwnPost], at_least: f64, value: impl Fn(&OwnPost) -> Option<f64>) -> Option<f64> {
     let mut usual: Vec<f64> = others.iter().filter_map(|p| value(p)).collect();
     if usual.len() < MIN_BASELINE_ITEMS {
-        return false;
+        return None;
     }
-    value(post).zip(median(&mut usual)).is_some_and(|(reached, usual)| reached >= at_least && reached >= MUCH_BETTER * usual)
+    let (reached, usual) = value(post).zip(median(&mut usual))?;
+    (reached >= at_least && reached >= MUCH_BETTER * usual).then(|| reached / usual.max(1.0))
 }
 
-fn does_much_better(post: &OwnPost, posts: &[OwnPost]) -> bool {
+fn strength(post: &OwnPost, posts: &[OwnPost]) -> Option<f64> {
     let others: Vec<&OwnPost> = posts.iter().filter(|p| p.mature && p.platform_post_id != post.platform_post_id).collect();
-    beats_the_usual(post, &others, MIN_VIEWS, |p| p.impressions.filter(|v| *v > 0).map(|v| v as f64))
-        || beats_the_usual(post, &others, MIN_DEPTH, depth_among(posts))
+    let by_views = times_the_usual(post, &others, MIN_VIEWS, |p| p.impressions.filter(|v| *v > 0).map(|v| v as f64));
+    let by_depth = times_the_usual(post, &others, MIN_DEPTH, depth_among(posts));
+    by_views.into_iter().chain(by_depth).max_by(f64::total_cmp)
 }
 
 fn last_link(conn: &Connection, profile_id: &str) -> AppResult<Option<String>> {
@@ -55,14 +58,22 @@ fn own_post_row(conn: &Connection, profile_id: &str, handle: &str, post: &OwnPos
     Ok(conn.query_row("SELECT id FROM observed_posts WHERE profile_id = ?1 AND platform_post_id = ?2", params![profile_id, post.platform_post_id], |r| r.get(0))?)
 }
 
-pub fn offer(conn: &Connection, profile_id: &str, post_id: &str, now: i64) -> AppResult<Option<FollowUp>> {
+pub fn offer(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Option<FollowUp>> {
+    let Some(handle) = crate::analytics::ingest::profile_handle(conn, profile_id)? else { return Ok(None) };
     let (posts, _) = what_worked::load(conn, profile_id)?;
-    let Some(post) = posts.iter().find(|p| p.platform_post_id == post_id) else { return Ok(None) };
-    let fresh = post.posted_at.as_deref().and_then(parse_ts).is_some_and(|at| now - at < WINDOW_SECS);
-    let Some(handle) = crate::analytics::ingest::profile_handle(conn, profile_id)?.filter(|_| fresh && does_much_better(post, &posts)) else {
-        return Ok(None);
-    };
-    let observed = own_post_row(conn, profile_id, &handle, post)?;
+    let is_fresh = |post: &&OwnPost| post.posted_at.as_deref().and_then(parse_ts).is_some_and(|at| now - at < WINDOW_SECS);
+    let mut strong: Vec<(f64, &OwnPost)> = posts.iter().filter(is_fresh).filter_map(|post| Some((strength(post, &posts)?, post))).collect();
+    strong.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, post) in strong {
+        if let Some(follow_up) = open_follow_up(conn, profile_id, &handle, post)? {
+            return Ok(Some(follow_up));
+        }
+    }
+    Ok(None)
+}
+
+fn open_follow_up(conn: &Connection, profile_id: &str, handle: &str, post: &OwnPost) -> AppResult<Option<FollowUp>> {
+    let observed = own_post_row(conn, profile_id, handle, post)?;
     let draft: Option<(String, String)> = conn
         .query_row("SELECT id, status FROM reply_drafts WHERE observed_post_id = ?1 ORDER BY created_at LIMIT 1", [&observed], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
@@ -79,7 +90,7 @@ pub fn offer(conn: &Connection, profile_id: &str, post_id: &str, now: i64) -> Ap
         }
     };
     let text = drepo::get_view(conn, &draft_id)?.edited_text;
-    Ok(Some(FollowUp { post_id: post_id.to_string(), draft_id, text }))
+    Ok(Some(FollowUp { post_id: post.platform_post_id.clone(), post_text: post.text.clone(), draft_id, text }))
 }
 
 #[cfg(test)]
@@ -113,57 +124,82 @@ mod tests {
         (conn, profile)
     }
 
+    fn offered(conn: &Connection, profile: &str) -> Option<String> {
+        offer(conn, profile, NOW).unwrap().map(|f| f.post_id)
+    }
+
+    fn usual_posts(conn: &Connection, profile: &str) {
+        for (id, views, hours) in [("1", 900, 200), ("2", 1_000, 150), ("3", 1_100, 100)] {
+            own(conn, profile, id, Some(views), 10, hours);
+        }
+    }
+
     #[test]
     fn a_post_far_above_the_usual_gets_one_follow_up_and_no_second_one() {
         let (conn, profile) = account();
-        for (id, views, hours) in [("1", 900, 200), ("2", 1_000, 150), ("3", 1_100, 100), ("4", 2_500, 5), ("5", 1_500, 4)] {
-            own(&conn, &profile, id, Some(views), 10, hours);
-        }
-        assert_eq!(offer(&conn, &profile, "5", NOW).unwrap(), None, "a little better is usual");
-        assert_eq!(offer(&conn, &profile, "unknown", NOW).unwrap(), None);
-        let first = offer(&conn, &profile, "4", NOW).unwrap().unwrap();
-        assert_eq!((first.post_id.as_str(), first.text.as_str()), ("4", ""), "without a known link the user writes the text");
+        usual_posts(&conn, &profile);
+        own(&conn, &profile, "5", Some(1_500), 10, 4);
+        assert_eq!(offer(&conn, &profile, NOW).unwrap(), None, "a little better is usual");
+        own(&conn, &profile, "4", Some(2_500), 10, 5);
+        let first = offer(&conn, &profile, NOW).unwrap().unwrap();
+        assert_eq!((first.post_id.as_str(), first.post_text.as_str(), first.text.as_str()), ("4", "Post 4", ""), "without a known link the user writes the text");
         drepo::save_edit(&conn, &first.draft_id, "The full story is in my newsletter.").unwrap();
-        let again = offer(&conn, &profile, "4", NOW).unwrap().unwrap();
+        let again = offer(&conn, &profile, NOW).unwrap().unwrap();
         assert_eq!((again.draft_id.as_str(), again.text.as_str()), (first.draft_id.as_str(), "The full story is in my newsletter."));
 
         let view = drepo::get_view(&conn, &first.draft_id).unwrap();
         assert_eq!((view.post.platform_post_id.as_str(), view.post.handle.as_str(), view.actions), ("4", "me", vec!["reply".to_string()]));
         crate::publish::repo::mark_published(&conn, &first.draft_id, Some("44"), None).unwrap();
-        assert_eq!(offer(&conn, &profile, "4", NOW).unwrap(), None, "one follow-up for one post");
+        assert_eq!(offer(&conn, &profile, NOW).unwrap(), None, "one follow-up for one post");
     }
 
     #[test]
-    fn a_follow_up_that_the_user_discarded_does_not_come_back() {
-        let (conn, profile) = account();
-        for (id, views, hours) in [("1", 900, 200), ("2", 1_000, 150), ("3", 1_100, 100), ("4", 5_000, 5)] {
-            own(&conn, &profile, id, Some(views), 10, hours);
+    fn a_strong_post_is_found_while_it_still_spreads_and_not_only_among_the_best_of_all_time() {
+        for (hours, likes) in [(6, 90), (30, 90), (30, 10)] {
+            let (conn, profile) = account();
+            for (id, days) in [("11", 40), ("12", 41), ("13", 42), ("14", 43), ("15", 44)] {
+                own(&conn, &profile, id, Some(1_000), 60, days * 24);
+            }
+            for (id, days) in [("1", 10), ("2", 11), ("3", 12), ("4", 13), ("5", 14), ("6", 15), ("7", 16)] {
+                own(&conn, &profile, id, Some(1_000), 10, days * 24);
+            }
+            own(&conn, &profile, "90", Some(9_000), likes, hours);
+            assert_eq!(offered(&conn, &profile).as_deref(), Some("90"), "{hours} hours old with {likes} likes");
         }
-        let f = offer(&conn, &profile, "4", NOW).unwrap().unwrap();
-        drepo::discard(&conn, &f.draft_id, None).unwrap();
-        assert_eq!(offer(&conn, &profile, "4", NOW).unwrap(), None);
+    }
+
+    #[test]
+    fn the_strongest_post_comes_first_and_the_next_one_after_a_skip() {
+        let (conn, profile) = account();
+        usual_posts(&conn, &profile);
+        own(&conn, &profile, "4", Some(3_000), 10, 5);
+        own(&conn, &profile, "5", Some(9_000), 10, 20);
+        let first = offer(&conn, &profile, NOW).unwrap().unwrap();
+        assert_eq!(first.post_id, "5");
+        drepo::discard(&conn, &first.draft_id, None).unwrap();
+        assert_eq!(offered(&conn, &profile).as_deref(), Some("4"), "a skipped follow-up does not come back");
     }
 
     #[test]
     fn the_last_own_link_is_the_suggestion_and_old_posts_get_no_offer() {
         let (conn, profile) = account();
-        for (id, views, hours) in [("1", 900, 200), ("2", 1_000, 150), ("3", 1_100, 100), ("4", 9_000, 90), ("5", 9_000, 5)] {
-            own(&conn, &profile, id, Some(views), 10, hours);
-        }
+        usual_posts(&conn, &profile);
+        own(&conn, &profile, "4", Some(9_000), 10, 90);
         conn.execute("UPDATE ogc_drafts SET edited_text = 'My guide https://example.com/guide and https://x.com/me/status/1' WHERE id = 'd1'", []).unwrap();
-        assert_eq!(offer(&conn, &profile, "4", NOW).unwrap(), None, "nobody reads a reply under an old post");
-        assert_eq!(offer(&conn, &profile, "5", NOW).unwrap().unwrap().text, "More on this: https://example.com/guide");
+        assert_eq!(offered(&conn, &profile), None, "nobody reads a reply under an old post");
+        own(&conn, &profile, "5", Some(9_000), 10, 5);
+        assert_eq!(offer(&conn, &profile, NOW).unwrap().unwrap().text, "More on this: https://example.com/guide");
     }
 
     #[test]
     fn without_views_the_engagement_decides_and_a_new_account_gets_no_offer() {
         let (conn, profile) = account();
         own(&conn, &profile, "9", None, 80, 5);
-        assert_eq!(offer(&conn, &profile, "9", NOW).unwrap(), None, "nothing to compare with");
+        assert_eq!(offered(&conn, &profile), None, "nothing to compare with");
         for (id, likes) in [("1", 10), ("2", 12), ("3", 9)] {
             own(&conn, &profile, id, Some(500), likes, 100);
         }
-        assert!(offer(&conn, &profile, "9", NOW).unwrap().is_some());
+        assert_eq!(offered(&conn, &profile).as_deref(), Some("9"));
     }
 
     #[test]
@@ -172,26 +208,36 @@ mod tests {
         for (id, likes, hours) in [("1", 10, 200), ("2", 11, 150), ("3", 9, 100), ("4", 60, 30)] {
             own(&conn, &profile, id, Some(1_000), likes, hours);
         }
-        assert!(offer(&conn, &profile, "4", NOW).unwrap().is_some());
+        assert_eq!(offered(&conn, &profile).as_deref(), Some("4"));
     }
 
     #[test]
-    fn two_views_instead_of_one_are_not_a_success() {
-        let (conn, profile) = account();
-        for (id, views, hours) in [("1", 10, 200), ("2", 12, 150), ("3", 9, 100), ("4", 90, 5)] {
-            own(&conn, &profile, id, Some(views), 0, hours);
+    fn a_few_views_or_one_like_are_not_a_success() {
+        for (usual_views, views, likes) in [(10, 90, 0), (1_000, 30, 1), (1_000, 250, 9)] {
+            let (conn, profile) = account();
+            for (id, hours) in [("1", 200), ("2", 150), ("3", 100)] {
+                own(&conn, &profile, id, Some(usual_views), if usual_views == 10 { 0 } else { 10 }, hours);
+            }
+            own(&conn, &profile, "4", Some(views), likes, 30);
+            assert_eq!(offered(&conn, &profile), None, "{views} views and {likes} likes");
         }
-        assert_eq!(offer(&conn, &profile, "4", NOW).unwrap(), None);
     }
 
     #[test]
-    fn one_like_on_a_post_that_nobody_saw_is_not_a_success() {
+    fn a_thread_counts_one_time_in_what_worked() {
         let (conn, profile) = account();
-        for (id, views, likes, hours) in [("1", 1_000, 10, 200), ("2", 1_100, 11, 150), ("3", 900, 9, 100), ("4", 30, 1, 30), ("5", 250, 9, 30)] {
-            own(&conn, &profile, id, Some(views), likes, hours);
+        usual_posts(&conn, &profile);
+        for (part, target, views) in [(1, "", 4_000), (2, "51", 300), (3, "52", 200), (4, "53", 100), (5, "54", 90)] {
+            let id = format!("5{part}");
+            own(&conn, &profile, &id, Some(views), if part == 1 { 80 } else { 1 }, 30);
+            conn.execute(
+                "INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_post_id, body, clicked_at, outcome) VALUES ('try' || ?1, ?2, 'd' || ?1, 'post', ?3, 't', '2027-01-01T00:00:00Z', 'on_x')",
+                params![id, profile, target],
+            )
+            .unwrap();
         }
-        for id in ["4", "5"] {
-            assert_eq!(offer(&conn, &profile, id, NOW).unwrap(), None, "post {id} did worse than usual");
-        }
+        let seen = what_worked::view(&conn, &profile).unwrap();
+        assert_eq!((seen.total_posts, seen.worked[0].platform_post_id.as_str(), seen.didnt.len()), (4, "51", 0));
+        assert_eq!(offered(&conn, &profile).as_deref(), Some("51"), "the reply goes under the first part");
     }
 }

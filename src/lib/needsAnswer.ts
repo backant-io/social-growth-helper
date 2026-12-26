@@ -51,6 +51,15 @@ export function useNeedsAnswer(): Waiting {
   return useSyncExternalStore(subscribe, () => waiting, () => waiting);
 }
 
+export function notOnXLine(items: Pick<NeedsAnswer, "status">[]): string {
+  const failed = items.filter(({ status }) => status === "failed").length;
+  const isOne = items.length === 1;
+  const posts = isOne ? "1 post" : `${items.length} posts`;
+  if (failed === items.length) return `${posts} did not go out`;
+  if (failed === 0) return `${posts} ${isOne ? "is" : "are"} not confirmed`;
+  return `${posts} did not go out or are not confirmed`;
+}
+
 export function answerTitle(item: Pick<NeedsAnswer, "kind" | "handle">): string {
   if (item.kind === "post") return "Own post";
   return `${item.kind === "quote" ? "Quote of" : "Reply to"} @${item.handle ?? ""}`;

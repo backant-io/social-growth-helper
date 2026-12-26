@@ -135,6 +135,32 @@ mod tests {
     }
 
     #[test]
+    fn the_later_parts_of_a_thread_do_not_change_the_usual() {
+        let (conn, pid, _d) = db();
+        let good = format(&conn, &pid, "Good");
+        for (post, rate) in [("1", 4.0), ("2", 4.0)] {
+            let draft = ogc(&conn, &pid, &good, post, "published");
+            snap(&conn, &pid, post, Some(&draft), 48.0, rate, "2026-02-01T00:00:00Z");
+        }
+        for post in ["8", "9", "10"] {
+            snap(&conn, &pid, post, None, 48.0, 5.0, "2026-02-01T00:00:00Z");
+        }
+        recompute_personal_win_rates(&conn, &pid).unwrap();
+        assert_eq!(rate_for(&conn, &pid, &good), Some(0.0));
+        for post in ["21", "22", "23", "24", "25", "26"] {
+            let part = ogc(&conn, &pid, &good, post, "published");
+            snap(&conn, &pid, post, Some(&part), 48.0, 0.1, "2026-02-01T00:00:00Z");
+            conn.execute(
+                "INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_post_id, body, clicked_at, outcome) VALUES (?1, ?2, ?1, 'post', '20', 'x', '2026-02-01T00:00:00Z', 'on_x')",
+                params![part, pid],
+            )
+            .unwrap();
+        }
+        recompute_personal_win_rates(&conn, &pid).unwrap();
+        assert_eq!(rate_for(&conn, &pid, &good), Some(0.0), "weak parts make no template look good or bad");
+    }
+
+    #[test]
     fn stays_empty_without_a_baseline_or_enough_posts() {
         let (conn, pid, _d) = db();
         let f = format(&conn, &pid, "Hot take");

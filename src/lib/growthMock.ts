@@ -1,4 +1,4 @@
-import type { Analysis, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, SearchHit, WhatWorked } from "./growth";
+import type { Analysis, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, SearchHit, WatchRow, WhatWorked } from "./growth";
 import { addKeywords } from "../phase3/logic";
 import { DEFAULT_GROWTH_SETTINGS } from "./growth";
 import type { WatchEntry } from "./types";
@@ -48,6 +48,30 @@ export function createMockGrowth(): GrowthApi {
     latest_capture: minutesAgo(30),
   };
   let followed: string[] = [];
+  const asEntry = ({ id, handle, followers, last_read_at }: WatchRow): WatchEntry => ({ id, handle, followers, added_at: now(), last_scanned_at: last_read_at });
+  const watch = (handle: string): WatchRow => {
+    const row: WatchRow = { id: `wl${profiles.watching.length + 1}-${handle}`, handle, followers: null, last_read_at: null };
+    profiles.watching.push(row);
+    profiles.suggestions = profiles.suggestions.filter((s) => s.handle !== handle);
+    return row;
+  };
+  const readNow = (handle: string): Analysis => {
+    const a: Analysis = {
+      handle,
+      followers: 8400,
+      read_at: now(),
+      posts_read: 14,
+      replies_read: 20,
+      early: false,
+      patterns: ["Hooks that open with a number lead their best posts.", "Two of their top four posts were text-only."],
+      best_posts: [{ id: "3001", text: "11 weeks of building a local-first sync engine. Here is what broke first:", posted_at: daysAgo(3, 9), likes: 1200, reposts: 40, replies: 95, bookmarks: 60, views: 90000, media: 0 }],
+      top_times: [daysAgo(3, 9), daysAgo(4, 8), daysAgo(5, 9)],
+      all_times: [],
+      replies: { count: 20, share: 0.4, length: "short" },
+    };
+    analyses.set(handle, a);
+    return a;
+  };
   const library: LibraryItem[] = [];
   return {
     settings: async () => settings,
@@ -67,12 +91,17 @@ export function createMockGrowth(): GrowthApi {
       profiles.suggested_niches = profiles.suggested_niches.filter((n) => n !== topic);
       return profiles.niches;
     },
+    watchlist: async () => profiles.watching.map(asEntry),
     watchProfile: async (handle) => {
       if (profiles.watching.length >= settings.watchlist_cap) throw new Error(`You're watching ${settings.watchlist_cap} profiles. Remove one first.`);
-      const w: WatchEntry = { id: `wl${Date.now()}`, handle, followers: null, added_at: now(), last_scanned_at: null };
-      profiles.watching.push({ id: w.id, handle, followers: null, last_read_at: null });
-      profiles.suggestions = profiles.suggestions.filter((s) => s.handle !== handle);
-      return w;
+      if (profiles.watching.some((w) => w.handle.toLowerCase() === handle.toLowerCase())) throw new Error(`@${handle} is already on the watchlist`);
+      return asEntry(watch(handle));
+    },
+    watchScan: async (id) => {
+      const watched = profiles.watching.find((w) => w.id === id);
+      if (!watched) throw new Error("creator not found on the watchlist");
+      watched.last_read_at = readNow(watched.handle).read_at;
+      return { handle: watched.handle, posts_read: 14, flagged: 0, new_candidates: 0 };
     },
     unwatchProfile: async (id) => {
       profiles.watching = profiles.watching.filter((w) => w.id !== id);
@@ -84,26 +113,11 @@ export function createMockGrowth(): GrowthApi {
       if (!undo && !settings.follow_enabled) return { ok: false, message: "Follow is off. Turn it on in Settings." };
       if (!undo && followed.length >= settings.follow_daily_cap) return { ok: false, message: "Daily follow limit reached. Back tomorrow." };
       followed = undo ? followed.filter((h) => h !== handle) : [...followed, handle];
+      if (!undo && !profiles.watching.some((w) => w.handle === handle)) watch(handle);
       return { ok: true, message: null };
     },
     analysis: async (handle) => analyses.get(handle) ?? { handle, followers: null, read_at: null, posts_read: 0, replies_read: 0, early: true, patterns: [], best_posts: [], top_times: [], all_times: [], replies: null },
-    readProfile: async (handle) => {
-      const a: Analysis = {
-        handle,
-        followers: 8400,
-        read_at: now(),
-        posts_read: 14,
-        replies_read: 20,
-        early: false,
-        patterns: ["Hooks that open with a number lead their best posts.", "Two of their top four posts were text-only."],
-        best_posts: [{ id: "3001", text: "11 weeks of building a local-first sync engine. Here is what broke first:", posted_at: daysAgo(3, 9), likes: 1200, reposts: 40, replies: 95, bookmarks: 60, views: 90000, media: 0 }],
-        top_times: [daysAgo(3, 9), daysAgo(4, 8), daysAgo(5, 9)],
-        all_times: [],
-        replies: { count: 20, share: 0.4, length: "short" },
-      };
-      analyses.set(handle, a);
-      return { analysis: a, message: null };
-    },
+    readProfile: async (handle) => ({ analysis: readNow(handle), message: null }),
     postCandidate: async (_handle, postId) => `cand-${postId}`,
     libraryCandidate: async (item) => `cand-lib-${item.post_id}`,
     libraryList: async (query) => {

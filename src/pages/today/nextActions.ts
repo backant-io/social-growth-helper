@@ -1,4 +1,3 @@
-import type { OwnPost } from "../../lib/growth";
 import type { Place } from "../../lib/place";
 import type { TodaySummary } from "../../lib/todayApi";
 
@@ -27,7 +26,6 @@ export interface NextAction {
 }
 
 const SHOWN = 5;
-const FOLLOW_UP_DAYS = 3;
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -66,11 +64,6 @@ export function nextActions(input: TodayInput): NextAction[] {
     ? [{ id: "suggestions", title: `${count(input.suggestions, "suggestion", "suggestions")} for your voice`, detail: null, button: "Review", step: { kind: "go", place: { section: "voice", tab: "suggestions" } } }]
     : [];
   return [...accountActions(input), ...replyActions(input), ...postActions(input), ...learning].slice(0, SHOWN);
-}
-
-export function recentPosts(posts: OwnPost[], now: number = Date.now()): OwnPost[] {
-  const isRecent = ({ posted_at }: OwnPost) => posted_at !== null && now - Date.parse(posted_at) <= FOLLOW_UP_DAYS * 86_400_000;
-  return posts.filter(isRecent).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 }
 
 export function doneLine({ replies_today, posts_today }: TodaySummary): string {

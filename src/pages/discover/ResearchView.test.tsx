@@ -1,14 +1,25 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it } from "vitest";
-import { createMockResearch } from "../../lib/researchApi";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockResearch, researchApi, type ResearchApi, type ResearchRun } from "../../lib/researchApi";
 import { clearScreen, find, press, show, type } from "../../test/screen";
 import { ResearchResults, ResearchView, sampleLine, weighedLine } from "./ResearchView";
 
-beforeEach(clearScreen);
+beforeEach(async () => {
+  await clearScreen();
+  vi.restoreAllMocks();
+});
+
+const idle = () => undefined;
+
+async function runOf(api: ResearchApi, topic: string): Promise<ResearchRun> {
+  const outcome = await api.run(topic);
+  if (outcome.kind !== "done") throw new Error("The preview found too few posts");
+  return outcome.run;
+}
 
 describe("ResearchView", () => {
   it("compares the posts of a topic and keeps an added reply structure", async () => {
-    await show(<ResearchView onConnect={() => undefined} />);
+    await show(<ResearchView onWrite={idle} onScout={idle} onConnect={idle} />);
     await type(find("textbox", "Topic"), "rust");
     await press("button", "Run research");
     expect(document.body.textContent).toContain("captured posts in rust");
@@ -16,10 +27,37 @@ describe("ResearchView", () => {
     expect(document.body.textContent).toContain("In your voice ✓");
   });
 
+  it("opens Scout when too few posts are about the topic, and the AI models only when the AI fails", async () => {
+    const [onScout, onConnect] = [vi.fn(), vi.fn()];
+    const run = vi.spyOn(researchApi(), "run").mockResolvedValue({ kind: "too_few_posts", found: 3 });
+    vi.spyOn(researchApi(), "last").mockResolvedValue(null);
+    await show(<ResearchView onWrite={idle} onScout={onScout} onConnect={onConnect} />);
+    await press("button", "Run research");
+    expect(document.querySelector("[role=alert]")?.textContent).toContain("Only 3 stored posts are about this topic.");
+    await press("button", "Open Scout");
+    expect([onScout.mock.calls.length, onConnect.mock.calls.length]).toEqual([1, 0]);
+
+    run.mockRejectedValue(new Error("model call failed: no answer"));
+    await press("button", "Run research");
+    expect(document.body.textContent).not.toContain("about this topic");
+    await press("button", "Check the AI");
+    expect(onConnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a post from a format that works now", async () => {
+    const onWrite = vi.fn();
+    await show(<ResearchView onWrite={onWrite} onScout={idle} onConnect={idle} />);
+    await press("button", "Run research");
+    const formats = find("region", "Formats that work now");
+    expect(formats.querySelectorAll("li button")).toHaveLength(formats.querySelectorAll("li").length);
+    await press("button", "Write from this", formats);
+    expect(onWrite.mock.calls.map(([run, index]) => run.formats[index].name)).toEqual(["Number-led lesson"]);
+  });
+
   it("renders a run as hairline rows with the sample, formats, avoid line and comment voice", async () => {
     const api = createMockResearch();
-    const run = await api.run("rust, local-first");
-    const html = renderToStaticMarkup(<ResearchResults run={run} busy={null} onAddMeta={() => undefined} now={Date.parse(run.created_at) + 12 * 60_000} />);
+    const run = await runOf(api, "rust, local-first");
+    const html = renderToStaticMarkup(<ResearchResults run={run} busy={null} onWrite={idle} onAddMeta={idle} now={Date.parse(run.created_at) + 12 * 60_000} />);
     expect(html).toContain("From 42 captured posts in rust, local-first");
     expect(html).toContain("updated 12 min ago");
     expect(html).toContain("Number-led lesson");
@@ -30,11 +68,11 @@ describe("ResearchView", () => {
 
   it("marks added comment structures and keeps Add to voice idempotent", async () => {
     const api = createMockResearch();
-    const run = await api.run("");
+    const run = await runOf(api, "");
     const once = await api.addMeta(run.id, 0);
     const twice = await api.addMeta(run.id, 0);
     expect(twice.added).toEqual([0]);
-    const html = renderToStaticMarkup(<ResearchResults run={once} busy={null} onAddMeta={() => undefined} />);
+    const html = renderToStaticMarkup(<ResearchResults run={once} busy={null} onWrite={idle} onAddMeta={idle} />);
     expect(html).toContain("In your voice ✓");
     expect(html.match(/Add to voice/g)).toHaveLength(run.comment_metas.length - 1);
     await expect(api.addMeta("gone", 0)).rejects.toThrow("Run research again");

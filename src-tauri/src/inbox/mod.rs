@@ -1,17 +1,20 @@
 pub mod commands;
+pub mod pace;
 
 use crate::browser::health::BrowserState;
 use crate::browser::service::BrowserService;
 use crate::control::KillSwitch;
-use crate::drafts::skip::close_open_replies;
+use crate::drafts::skip::{close_open_replies, open_skipped_replies};
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
-use crate::scout::model::{parse_metrics_label, FeedRead, ScrapedPost};
+use crate::phase3::{Phase3, SearchTurn};
+use crate::scout::model::{parse_metrics_label, FeedRead, MediaItem, ScrapedPost};
 use crate::scout::session::BrowserRelauncher;
 use crate::selectors::extract_feed_js;
-use crate::storage::repo::{get_setting, set_setting};
 use crate::util::{format_unix, now_rfc3339};
-use rusqlite::{params, Connection};
+use pace::Reader;
+use rusqlite::types::Type;
+use rusqlite::{params, Connection, Error::FromSqlConversionFailure};
 use serde::Serialize;
 use std::future::Future;
 use std::sync::Mutex;
@@ -19,13 +22,16 @@ use std::time::Duration;
 
 pub const FEED_SOURCE: &str = "mentions";
 pub const MENTIONS_URL: &str = "https://x.com/notifications/mentions";
-const CHECKED_KEY: &str = "inbox_checked_at";
-const CHECK_GAP_SECS: i64 = 60;
+const PAUSED: &str = "Everything is paused. Resume it to check the Inbox.";
+const SCOUT_READS: &str = "Scout uses X now. The app looks for new replies when it is done.";
+const POSTS_GO_OUT: &str = "Your posts go out now. Try again when they are on X.";
 const MAX_AGE_SECS: i64 = 7 * 86_400;
 const SHOWN_DAYS: i64 = 30;
 const SHOWN: usize = 200;
 const SCROLLS: usize = 2;
 const LOOKS: usize = 12;
+const TURN_WAIT: Duration = Duration::from_millis(300);
+const STARTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,6 +49,7 @@ pub struct InboxItem {
     pub author_name: Option<String>,
     pub avatar_url: Option<String>,
     pub text: String,
+    pub media: Vec<MediaItem>,
     pub posted_at: Option<String>,
     pub url: String,
     pub your_text: Option<String>,
@@ -60,7 +67,8 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
          )
          SELECT o.id, o.platform_post_id, o.author_handle, o.author_display_name, o.author_avatar_url, o.text, o.posted_at,
                 NULLIF(trim(items.your_text), ''), items.dismissed,
-                (SELECT d.id FROM reply_drafts d WHERE d.observed_post_id = o.id AND d.status <> 'discarded' ORDER BY d.created_at DESC LIMIT 1)
+                (SELECT d.id FROM reply_drafts d WHERE d.observed_post_id = o.id AND d.status <> 'discarded' ORDER BY d.created_at DESC LIMIT 1),
+                o.media_json
          FROM items JOIN observed_posts o ON o.id = items.id
          WHERE items.seen >= ?2
          GROUP BY o.id
@@ -69,6 +77,7 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
     let rows = st.query_map(params![profile_id, format_unix(now - SHOWN_DAYS * 86_400), SHOWN as i64], |r| {
         let (post_id, handle): (String, String) = (r.get(1)?, r.get(2)?);
         let dismissed: bool = r.get(8)?;
+        let media: String = r.get(10)?;
         let replied = crate::scout::repo::already_engaged(conn, profile_id, &post_id);
         Ok(InboxItem {
             id: r.get(0)?,
@@ -77,6 +86,7 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
             author_name: r.get::<_, Option<String>>(3)?.filter(|n| !n.trim().is_empty()),
             avatar_url: r.get(4)?,
             text: r.get(5)?,
+            media: serde_json::from_str(&media).map_err(|e| FromSqlConversionFailure(10, Type::Text, e.into()))?,
             posted_at: r.get(6)?,
             your_text: r.get(7)?,
             status: match (replied, dismissed) {
@@ -93,12 +103,23 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
 pub fn dismiss(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
     close_open_replies(&tx, id)?;
-    let n = tx.execute("UPDATE inbox_items SET dismissed = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?
-        + tx.execute("UPDATE first_hour_replies SET skipped = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?;
+    set_dismissed(&tx, profile_id, id, true)?;
+    Ok(tx.commit()?)
+}
+
+pub fn restore(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    open_skipped_replies(&tx, id)?;
+    set_dismissed(&tx, profile_id, id, false)?;
+    Ok(tx.commit()?)
+}
+
+fn set_dismissed(conn: &Connection, profile_id: &str, id: &str, dismissed: bool) -> AppResult<()> {
+    let n = conn.execute("UPDATE inbox_items SET dismissed = ?3 WHERE profile_id = ?1 AND observed_post_id = ?2", params![profile_id, id, dismissed])?
+        + conn.execute("UPDATE first_hour_replies SET skipped = ?3 WHERE profile_id = ?1 AND observed_post_id = ?2", params![profile_id, id, dismissed])?;
     if n == 0 {
         return Err(AppError::Validation("That message is not in the Inbox.".into()));
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -117,6 +138,12 @@ fn our_reply_to(conn: &Connection, profile_id: &str, handle: &str, before: i64) 
     Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
 }
 
+fn show_that_media_did_not_load(conn: &Connection, observed: &str) -> AppResult<()> {
+    let placeholder = serde_json::json!([MediaItem { kind: "video".into(), ..Default::default() }]).to_string();
+    conn.execute("UPDATE observed_posts SET media_json = ?2 WHERE id = ?1 AND media_json = '[]'", [observed, &placeholder])?;
+    Ok(())
+}
+
 pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[ScrapedPost], now: i64) -> AppResult<usize> {
     if let Some(me) = me {
         crate::analytics::ingest::update_profile_handle_if_empty(conn, profile_id, me);
@@ -126,7 +153,9 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
     for p in posts {
         let (Some(id), Some(handle)) = (p.id.as_deref(), p.handle.as_deref()) else { continue };
         let written_at = p.time.as_deref().and_then(parse_ts).unwrap_or(now);
-        if p.promoted || p.is_repost || p.text.trim().is_empty() || handle.eq_ignore_ascii_case(&me) || !crate::drafts::links::is_status_id(id) || now - written_at > MAX_AGE_SECS {
+        let has_media = p.has_media || !p.resolved_media().is_empty();
+        let is_blank = p.text.trim().is_empty() && !has_media;
+        if p.promoted || p.is_repost || is_blank || handle.eq_ignore_ascii_case(&me) || !crate::drafts::links::is_status_id(id) || now - written_at > MAX_AGE_SECS {
             continue;
         }
         let to_us = p.replying_to.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&me));
@@ -138,6 +167,9 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
         let post = ScrapedPost { parent: your_text.clone().or_else(|| p.parent.clone()), ..p.clone() };
         let metrics = parse_metrics_label(p.metrics_label.as_deref().unwrap_or(""));
         let observed = crate::scout::repo::upsert_observed(conn, profile_id, &post, &metrics, 0.0, FEED_SOURCE, None)?;
+        if has_media {
+            show_that_media_did_not_load(conn, &observed)?;
+        }
         let new = conn.execute(
             "INSERT OR IGNORE INTO inbox_items (observed_post_id, profile_id, your_text, first_seen_at)
              SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM first_hour_replies WHERE observed_post_id = ?1)",
@@ -150,18 +182,49 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
     Ok(waiting)
 }
 
-pub async fn check(db: &Mutex<Connection>, profile_id: &str, now: i64, read: impl Future<Output = AppResult<FeedRead>>) -> AppResult<usize> {
+pub async fn check(db: &Mutex<Connection>, profile_id: &str, now: i64, reader: Reader, read: impl Future<Output = AppResult<FeedRead>>) -> AppResult<usize> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
-    let last = get_setting(&db.lock().unwrap(), CHECKED_KEY)?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if (now - last).abs() < CHECK_GAP_SECS {
-        return Ok(0);
+    {
+        let conn = db.lock().unwrap();
+        if !pace::is_due(&conn, profile_id, now, reader)? {
+            return Ok(0);
+        }
+        pace::record_read(&conn, profile_id, now, reader)?;
     }
     let feed = read.await?;
     let conn = db.lock().unwrap();
     let new = store(&conn, profile_id, feed.me.as_deref(), &feed.posts, now)?;
-    set_setting(&conn, CHECKED_KEY, &now.to_string())?;
+    pace::record_done(&conn, now)?;
     Ok(new)
+}
+
+pub fn is_due(conn: &Connection, profile_id: &str, now: i64) -> AppResult<bool> {
+    Ok(crate::onboarding::require_acknowledged(conn).is_ok() && pace::is_due(conn, profile_id, now, Reader::Background)?)
+}
+
+async fn free_turn(p3: &Phase3) -> AppResult<SearchTurn<'_>> {
+    loop {
+        if p3.kill.is_engaged() {
+            return Err(AppError::Validation(PAUSED.into()));
+        }
+        if p3.scout.lock().unwrap().is_some() {
+            return Err(AppError::Validation(SCOUT_READS.into()));
+        }
+        if let Some(turn) = p3.try_search_turn() {
+            return Ok(turn);
+        }
+        tokio::time::sleep(TURN_WAIT).await;
+    }
+}
+
+pub async fn when_x_is_free<T, R: Future<Output = AppResult<T>>>(p3: &Phase3, look: impl Fn() -> R) -> AppResult<T> {
+    for _ in 0..STARTS {
+        if let Some(found) = free_turn(p3).await?.until_a_click_waits(look()).await {
+            return found;
+        }
+    }
+    Err(AppError::Validation(POSTS_GO_OUT.into()))
 }
 
 pub async fn read_mentions(browser: &BrowserService, kill: &KillSwitch, relaunch: Option<&dyn BrowserRelauncher>, wait: Duration) -> AppResult<FeedRead> {
@@ -172,7 +235,7 @@ pub async fn read_mentions(browser: &BrowserService, kill: &KillSwitch, relaunch
     let mut feed = FeedRead { state: "ok".into(), me: None, posts: vec![], empty: false };
     for _ in 0..LOOKS {
         if kill.is_engaged() {
-            return Err(AppError::Validation("Everything is paused. Resume it to check the Inbox.".into()));
+            return Err(AppError::Validation(PAUSED.into()));
         }
         tokio::time::sleep(wait).await;
         let page = d.eval_json(&extract_feed_js()).await?;
