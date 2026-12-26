@@ -4,6 +4,8 @@ import { ignoreClicksAfterAMove } from "./steadyClicks";
 const CARD_PX = 200;
 const VIEW_PX = 400;
 const BUTTON_AT = 150;
+const BUTTON_PX = 32;
+const TEXT_AT = 60;
 
 let page: HTMLElement;
 let list: HTMLUListElement;
@@ -12,6 +14,7 @@ let clicked: string[];
 let stop: (() => void) | undefined;
 let above = 0;
 
+const buttonOf = (name: string) => list.children["abcd".indexOf(name)].querySelector("button")!;
 const height = () => above + list.children.length * CARD_PX;
 const top = (index: number) => above + index * CARD_PX - page.scrollTop;
 
@@ -20,18 +23,20 @@ function add(name: string, before: Element | null = null) {
   const button = document.createElement("button");
   button.addEventListener("click", () => clicked.push(name));
   card.append(button);
-  card.getBoundingClientRect = () => {
+  const cardTop = () => {
     page.scrollTop = Math.min(page.scrollTop, Math.max(0, height() - VIEW_PX));
-    const at = top([...list.children].indexOf(card));
-    return { top: at, bottom: at + CARD_PX } as DOMRect;
+    return top([...list.children].indexOf(card));
   };
+  card.getBoundingClientRect = () => new DOMRect(0, cardTop(), CARD_PX, CARD_PX);
+  button.getBoundingClientRect = () => new DOMRect(0, cardTop() + BUTTON_AT - BUTTON_PX / 2, CARD_PX, BUTTON_PX);
   list.insertBefore(card, before);
 }
 
 async function clickAt(y: number, detail = 1) {
   await Promise.resolve();
   const card = list.children[Math.floor((y + page.scrollTop - above) / CARD_PX)];
-  card.querySelector("button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientY: y, detail }));
+  const isOnButton = Math.abs(((y + page.scrollTop - above) % CARD_PX) - BUTTON_AT) <= BUTTON_PX / 2;
+  (isOnButton ? card.querySelector("button")! : card).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 1, clientY: y, detail }));
 }
 
 function scrollTo(y: number) {
@@ -112,12 +117,70 @@ it("ignores a click on a list that just opened under the pointer", async () => {
   expect(clicked).toEqual([]);
 });
 
-it("accepts a click when the same post was under the pointer before a small move", async () => {
+it("accepts a click when the same button was under the pointer before a small move", async () => {
   rest();
-  above = 40;
+  above = 10;
   sizes();
   await clickAt(CARD_PX + BUTTON_AT);
   expect(clicked).toEqual(["b"]);
+});
+
+it("ignores a click when a different part of the same post was under the pointer", async () => {
+  above = BUTTON_AT - TEXT_AT;
+  sizes();
+  rest();
+  above = 0;
+  sizes();
+  await clickAt(CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual([]);
+  rest();
+  await clickAt(CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual(["b"]);
+});
+
+it("ignores a click after a bar outside of the list moved all posts", async () => {
+  rest();
+  above = CARD_PX;
+  page.before(document.createElement("div"));
+  await clickAt(CARD_PX + BUTTON_AT);
+  rest(200);
+  await clickAt(CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual([]);
+  rest();
+  await clickAt(CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual(["a"]);
+});
+
+it("ignores a click after a move that nothing announced", async () => {
+  rest();
+  above = CARD_PX;
+  await clickAt(CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual([]);
+});
+
+it("ignores a click on a button that was off until now, but not after the user typed in that post", async () => {
+  buttonOf("b").disabled = true;
+  buttonOf("c").disabled = true;
+  await Promise.resolve();
+  rest();
+  buttonOf("b").disabled = false;
+  await clickAt(CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual([]);
+  buttonOf("c").disabled = false;
+  list.children[2].dispatchEvent(new Event("input", { bubbles: true }));
+  await clickAt(2 * CARD_PX + BUTTON_AT);
+  expect(clicked).toEqual(["c"]);
+});
+
+it("accepts a click at once in a menu that the user opened", async () => {
+  rest();
+  const choice = document.createElement("button");
+  choice.setAttribute("role", "menuitem");
+  choice.addEventListener("click", () => clicked.push("menu"));
+  list.children[0].append(choice);
+  await Promise.resolve();
+  choice.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  expect(clicked).toEqual(["menu"]);
 });
 
 it("accepts a click after a scroll, on a card above the change, and from the keyboard", async () => {

@@ -221,6 +221,16 @@ async function driveInbox(app) {
   await button(dialog, "Back").click();
 }
 
+async function clickAfterABarMovedThePage(element) {
+  const before = element.getBoundingClientRect().top;
+  Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+  window.dispatchEvent(new Event("offline"));
+  await new Promise((done) => requestAnimationFrame(done));
+  const { x, y, width, height } = element.getBoundingClientRect();
+  element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: x + width / 2, clientY: y + height / 2 }));
+  return y - before;
+}
+
 async function driveScout(app) {
   const { page, save, open } = app;
   await finishSetup(app);
@@ -250,6 +260,7 @@ async function driveScout(app) {
   await button(card, "Skip this post").click();
   const question = page.getByRole("dialog", { name: "Skip this post?" });
   await save("question-before-own-text-is-deleted");
+  await readTheList(page);
   await button(question, "Back").click();
 
   await button(card, "Repost options").click();
@@ -266,6 +277,15 @@ async function driveScout(app) {
   await save("after-a-change-of-the-page");
 
   assert.equal(await cards.count(), 2);
+  const moved = await button(card, "Reply").evaluate(clickAfterABarMovedThePage);
+  assert.ok(moved > 0, "The bar did not move the posts");
+  await save("nothing-goes-out-after-a-bar-moved-the-posts");
+  assert.equal(await cards.count(), 2, "A click sent the reply that a bar moved under the pointer");
+  await page.evaluate(() => {
+    delete navigator.onLine;
+    window.dispatchEvent(new Event("online"));
+  });
+  await readTheList(page);
   await button(card, "Reply").dblclick();
   await card.waitFor({ state: "hidden" });
   await save("one-reply-after-a-double-click");
