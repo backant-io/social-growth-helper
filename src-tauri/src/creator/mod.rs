@@ -26,7 +26,6 @@ pub const DEFAULT_MAX_CHARS: usize = 280;
 pub const DEFAULT_THREAD_DELAY_SEC: u32 = 60;
 const MAX_CHARS_CEILING: usize = 25_000;
 const MAX_THREAD_DELAY_SEC: u32 = 3_600;
-const TOPIC_LIMIT: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct CreatorSettings {
@@ -102,10 +101,14 @@ impl AssistKind {
     }
 }
 
+fn shortened(text: &str) -> String {
+    text.trim().chars().take(MAX_CHARS_CEILING).collect()
+}
+
 /// Builds the generation brief for an assist kind. Hooks and outlines stay template-bound; rewrite
 /// keeps the draft's intent while asking for clearer wording.
 pub fn assist_brief(kind: AssistKind, topic: &str, draft_text: Option<&str>) -> String {
-    let topic = topic.trim();
+    let topic = shortened(topic);
     match kind {
         AssistKind::Hooks => format!(
             "Generate three distinct opening hooks for a post about: {topic}. Each variant is ONLY the hook (one or two sentences) that fits this format's hook formula and would stop a scroll. Do not write the rest of the post."
@@ -114,7 +117,7 @@ pub fn assist_brief(kind: AssistKind, topic: &str, draft_text: Option<&str>) -> 
             "Generate three thread outlines about: {topic}. Each variant is a numbered outline with 3 to 5 short beats that fit this format's structure. One short line per beat. This is an outline to edit, not a finished thread, and not a full set of ready-to-post tweets."
         ),
         AssistKind::Rewrite => {
-            let draft: String = draft_text.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(800).collect();
+            let draft = shortened(&draft_text.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "));
             format!(
                 "Rewrite the draft below into three clearer alternatives that still fit this format. Keep the author's intent and concrete details; tighten wording and strengthen the opening hook. Draft to rewrite: {draft}"
             )
@@ -141,7 +144,8 @@ pub async fn generate_variants(
     format_id: &str,
     topic: &str,
 ) -> AppResult<Generated> {
-    generate_with_label(db, profile_id, llm, format_id, topic, topic).await
+    let topic = shortened(topic);
+    generate_with_label(db, profile_id, llm, format_id, &topic, &topic).await
 }
 
 /// Template-first Content AI assist: same storage path as `generate_variants`, labeled drafts only.
@@ -208,10 +212,6 @@ async fn generate_with_label(
 ) -> AppResult<Generated> {
     let topic = topic.trim();
     let topic = if topic.is_empty() { default_topic(&db.lock().unwrap(), profile_id) } else { topic.to_string() };
-    let topic = topic.as_str();
-    if topic.chars().count() > TOPIC_LIMIT {
-        return Err(AppError::Validation(format!("keep the topic under {TOPIC_LIMIT} characters")));
-    }
     let label = if label.trim().is_empty() { "From a template" } else { label.trim() };
     let (format, style, cfg) = {
         let conn = db.lock().unwrap();
@@ -221,7 +221,7 @@ async fn generate_with_label(
         }
         (format, compose::load_style(&conn, profile_id)?, get_settings(&conn)?)
     };
-    let variants = compose::generate(llm, &format, topic, &style, cfg.max_chars)
+    let variants = compose::generate(llm, &format, &topic, &style, cfg.max_chars)
         .await
         .map_err(|e| AppError::Other(e.to_string()))?;
 
@@ -366,6 +366,24 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM ogc_drafts WHERE status = 'published'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(published, 0);
+    }
+
+    #[tokio::test]
+    async fn a_long_text_gets_the_complete_help_and_a_very_long_one_is_shortened() {
+        let (conn, pid, _d) = db();
+        let fid = seed_format(&conn, &pid);
+        let m = Mutex::new(conn);
+        let long = format!("{} the last word", "a lesson from our own work ".repeat(80));
+        let llm = ScriptedLlm::with(vec![Ok(REPLY); 5]);
+        for kind in [AssistKind::Hooks, AssistKind::ThreadOutline] {
+            generate_assist(&m, &pid, &llm, &fid, kind, &long, None).await.unwrap();
+        }
+        generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some(&long)).await.unwrap();
+        generate_variants(&m, &pid, &llm, &fid, &long).await.unwrap();
+        generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, &"x".repeat(200_000), None).await.unwrap();
+        let requests = llm.requests.lock().unwrap();
+        assert!(requests[..4].iter().all(|r| r.user.contains("the last word")));
+        assert!(requests[4].user.chars().count() < 30_000);
     }
 
     #[tokio::test]
