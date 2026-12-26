@@ -110,7 +110,7 @@ for (const {{ a, s }} of feedCards()) {{
     lang: body ? body.getAttribute('lang') : null,
     promoted: !!$all({promo}, a),
     reply_restricted: !!$all({restricted}, a),
-    has_media: !!$all({media_sel}, a),
+    has_media: {media_sel}.some(sel => [...a.querySelectorAll(sel)].some(el => !quote || !quote.contains(el))),
     time: cardTime(a, s.link),
     metrics_label: metricsLabel(a),
     quoted,

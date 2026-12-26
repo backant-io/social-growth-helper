@@ -42,7 +42,7 @@ function card(post) {
   const author = world.people.get(post.handle);
   const quoted = post.quote && byId(post.quote);
   const parent = post.reply_to && byId(post.reply_to);
-  return { ...post, name: author.name, verified: author.followers > 10_000, following: world.following.has(post.handle), replying_to: parent?.handle ?? null, quoted: quoted ? { id: quoted.id, handle: quoted.handle, name: world.people.get(quoted.handle).name, text: quoted.text } : null };
+  return { ...post, name: author.name, verified: author.followers > 10_000, following: world.following.has(post.handle), replying_to: parent?.handle ?? null, quoted: quoted ? { id: quoted.id, handle: quoted.handle, name: world.people.get(quoted.handle).name, text: quoted.text, media: quoted.media } : null };
 }
 
 function feed(posts, cursor) {

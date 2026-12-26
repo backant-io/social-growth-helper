@@ -10,7 +10,8 @@ import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
 
 const EVENTS = ["publish:update", "growth:first_hour", "inbox:updated"];
-const CHECK_EVENTS = ["scout:finished", WINDOW_FOCUS];
+const CHECK_EVENTS = ["scout:finished", "kill:changed", WINDOW_FOCUS];
+const LOOK_AGAIN_AFTER_MS = 15 * 60_000;
 const loadCompletion = () => p3.completionStatus();
 
 function WaitingCard({ item, canDraft, onChanged, onDismiss }: { item: InboxItem; canDraft: boolean; onChanged: () => void; onDismiss: () => void }) {
@@ -60,12 +61,14 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
     onChanged();
   }, [reloadItems, onChanged]);
   const [isLooking, setLooking] = useState(true);
+  const lastLook = useRef(0);
   const checkForNew = useCallback(async () => {
+    if (Date.now() - lastLook.current < LOOK_AGAIN_AFTER_MS) return;
     setLooking(true);
     try {
       const count = await inboxApi().check();
+      lastLook.current = Date.now();
       if (count > 0) await reload();
-      return count;
     } finally {
       setLooking(false);
     }

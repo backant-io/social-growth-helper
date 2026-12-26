@@ -4,7 +4,8 @@ A user answers people who wrote to them.
 
 ## Behaviors
 - Each reply shows the own post, a draft and `Reply`. After it, the card moves to `Answered` and the count in the sidebar goes down.
-- The app reads mentions and replies by itself, inside a small part of the read budget. It says when it looks and why it could not look.
+- The app reads mentions and replies by itself each 2 hours, day and night. The read budget keeps 14 of its 40 pages of the day for this, so Analytics cannot take them.
+- When the user opens the Inbox, the app always looks, but not two times in one minute. A pause, a Scout session or a missing login refuses the look before Chrome starts. The page says why.
 - `Skip this post` has `Undo` in the place of the card, and the text of the user stays.
 - New messages come below the ones on the page, so that a click stays on the same person.
 - Messages are off at the start and private: the app does not read them. The AI drafts from what the user says that the person asked. Without an AI, the user writes the text.

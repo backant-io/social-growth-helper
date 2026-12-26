@@ -105,6 +105,23 @@ describe("replies to the user", () => {
     expect(document.querySelector("[role=alert]")).toBeNull();
   });
 
+  it("does not open X at each return to the window after a look that worked", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const comeBack = async () => {
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await settle();
+    };
+    api = { ...api, check: vi.fn().mockResolvedValue(0) };
+    await open();
+    for (let i = 0; i < 4; i++) await comeBack();
+    expect(api.check).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(start + 16 * 60_000);
+    await comeBack();
+    expect(api.check).toHaveBeenCalledTimes(2);
+    clock.mockRestore();
+  });
+
   it("says so when nobody waits", async () => {
     api = { ...api, list: async () => [] };
     await open();

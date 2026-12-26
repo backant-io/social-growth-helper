@@ -68,13 +68,31 @@ pub async fn replies_under_own_post(d: Desk) {
     assert_eq!(d.x.sent_one_time(text).await["reply_to"], reply["platform_post_id"]);
 }
 
+async fn refused_looks(d: &Desk, why: &str) {
+    for _ in 0..5 {
+        let refused = d.try_call("inbox_check", json!({})).await.expect_err(why);
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert!(!d.state().publish_browser.is_running().await, "no browser starts: {why}");
+    assert_eq!(d.x.opened("/notifications/mentions").await, 0, "{why}");
+}
+
 pub async fn mentions(d: Desk) {
+    refused_looks(&d, "logged out of X").await;
     d.log_in().await;
+    d.call("set_kill_switch", json!({ "engaged": true })).await;
+    refused_looks(&d, "Everything is paused").await;
+    d.call("set_kill_switch", json!({ "engaged": false })).await;
+    let state = d.x.state().await;
+    let picture = state["posts"].as_array().expect("the posts of the copy").iter().find(|p| p["media"] == json!(["photo-1"])).expect("a post with a picture").clone();
+    d.x.set(json!({ "posts": [{ "handle": "rust_ben", "text": "@tester_one do you agree with this one?", "quote": picture["id"] }] })).await;
+
     let new = d.call_if_built("inbox_check", json!({})).await;
     let items = d.call("inbox_list", json!({})).await;
     let of = |handle: &str| items.as_array().expect("a list").iter().find(|i| i["handle"] == handle).unwrap_or_else(|| panic!("no message of {handle}: {items}")).clone();
-    let (mention, reply) = (of("finn_design"), of("eva_data"));
-    assert_eq!((new.as_u64(), &mention["status"], &reply["status"]), (Some(2), &json!("waiting"), &json!("waiting")), "{items}");
+    let (mention, reply, quote) = (of("finn_design"), of("eva_data"), of("rust_ben"));
+    assert_eq!(quote["media"], json!([]), "the picture is in the quoted post, not in the message");
+    assert_eq!((new.as_u64(), &mention["status"], &reply["status"]), (Some(3), &json!("waiting"), &json!("waiting")), "{items}");
     assert!(mention["text"].as_str().is_some_and(|t| t.contains("which post to answer first")), "{mention}");
     d.call("inbox_dismiss", json!({ "id": mention["id"] })).await;
     let after = d.call("inbox_list", json!({})).await;

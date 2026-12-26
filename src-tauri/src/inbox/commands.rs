@@ -1,5 +1,6 @@
 use super::pace::Reader;
 use super::{check, dismiss, list, read_mentions, restore, when_x_is_free, InboxItem};
+use crate::browser::health::BrowserState;
 use crate::error::{AppError, AppResult};
 use crate::growth::library_read::LibraryRelauncher;
 use crate::phase3::Phase3;
@@ -8,7 +9,6 @@ use crate::util::now_epoch_secs;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const SCOUT_READS: &str = "Scout uses X now. The app looks for new replies when it is done.";
 const PAGE_WAIT: Duration = Duration::from_millis(700);
 
 #[tauri::command]
@@ -19,10 +19,13 @@ pub fn inbox_list(state: State<'_, AppState>) -> AppResult<Vec<InboxItem>> {
 #[tauri::command]
 pub async fn inbox_check(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<usize> {
     crate::onboarding::require_acknowledged(&state.db.lock().unwrap())?;
-    if p3.scout.lock().unwrap().is_some() {
-        return Err(AppError::Validation(SCOUT_READS.into()));
-    }
-    when_x_is_free(&p3, || look(&app, Reader::User)).await
+    when_x_is_free(&p3, || async {
+        if !crate::commands::x_login_is_usable(&state).await {
+            return Err(AppError::Validation(BrowserState::LoggedOut.message().into()));
+        }
+        look(&app, Reader::User).await
+    })
+    .await
 }
 
 pub async fn read_in_background(app: &AppHandle) -> AppResult<usize> {
