@@ -105,7 +105,8 @@ fn harness(text: &str, media: &[PathBuf]) -> Harness {
 
 fn approval(h: &Harness, text: &str) -> Approval {
     let conn = h.db.lock().unwrap();
-    approve_top_level(&conn, &h.pid, &h.draft, text, 280, false).unwrap()
+    let media = drafts::get(&conn, &h.pid, &h.draft).unwrap().unwrap().media_paths;
+    approve_top_level(&conn, &h.pid, &h.draft, text, &media, 280, false).unwrap()
 }
 
 async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> JobResult {

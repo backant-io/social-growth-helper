@@ -66,6 +66,20 @@ fn a_reply_with_the_exact_text_under_the_post_is_proof_even_when_the_clock_or_ac
 }
 
 #[test]
+fn a_reply_gets_a_link_only_when_the_page_or_the_attempt_names_the_account() {
+    let url = |account: Option<&str>, me: Option<&str>, author: &str| {
+        let cards = vec![card("111", "naval", "a post", CLICK - 100), card("7", author, "hello", CLICK + 1)];
+        let page = Snapshot { path: "/naval/status/111".into(), me: me.map(str::to_string), cards, ..Default::default() };
+        page.proof_of(&Attempt { account: account.map(str::to_string), ..attempt(TextKind::Reply, "hello") }).map(|p| p.url)
+    };
+    let mine = Some(Some("https://x.com/me/status/7".to_string()));
+    assert_eq!(url(Some("me"), None, "me"), mine);
+    assert_eq!(url(None, Some("me"), "me"), mine);
+    assert_eq!(url(None, Some("me"), "stranger"), None);
+    assert_eq!(url(None, None, "stranger"), Some(None), "it can be the reply of a stranger, so there is no link");
+}
+
+#[test]
 fn a_truncated_reply_card_under_the_target_is_proof() {
     let reply = attempt(TextKind::Reply, "Weights didn't change. Your harness did. Pin an eval suite.");
     let cards = vec![card("111", "naval", "a post", CLICK - 100), card("7", "me", "Weights didn't change. Your harness did.…", CLICK + 1)];

@@ -16,7 +16,7 @@ Covers matrix rows OGC-01 to OGC-09, OGC-13, OGC-14 and BRW-17. OGC-10 (personal
 
 | Rule | Where |
 | --- | --- |
-| Nothing is posted without a click | `gate::approve_top_level` is the only way to build a top-level `Approval`. It requires the draft to be open, the user to have acknowledged, the kill switch to be off, and the confirmed text to equal the stored text. Tested: stale text, empty, over limit, double claim, kill switch, unacknowledged |
+| Nothing is posted without a click | `gate::approve_top_level` is the only way to build a top-level `Approval`. It requires the draft to be open, the user to have acknowledged, the kill switch to be off, and the confirmed text and media to equal the stored text and media. Tested: stale text, media added, removed or changed, empty, over limit, double claim, kill switch, unacknowledged |
 | One publish at a time | The OGC click submits to Phase 3's serial worker (`publish.submit_and_wait`), the same queue as reply and engagement publishes |
 | No duplicate posts | The claim is one atomic `UPDATE ... WHERE status IN (...)`. A click on Post whose result was not seen becomes `unconfirmed` and is never retried until the user says it is not on X. Tested in `top_level_tests` |
 | Text typed is the text approved | The composer is read back and compared before Post is pressed |

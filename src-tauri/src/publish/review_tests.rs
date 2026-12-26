@@ -28,7 +28,7 @@ async fn run(db: &Mutex<Connection>, pid: &str, a: &super::gate::Approval, page:
 async fn click(db: &Mutex<Connection>, pid: &str, id: &str, text: &str, page: &Compose) -> Result<JobResult, String> {
     let a = {
         let c = db.lock().unwrap();
-        approve_top_level(&c, pid, id, text, 4000, false).map_err(|e| e.to_string())?
+        approve_top_level(&c, pid, id, text, &[], 4000, false).map_err(|e| e.to_string())?
     };
     Ok(run(db, pid, &a, page).await)
 }
@@ -190,7 +190,7 @@ async fn f1_hold_no_click_when_the_attempt_cannot_be_stored() {
 async fn f2_a_result_that_cannot_be_stored_has_a_way_out_without_a_restart() {
     let (db, pid) = start();
     let id = own_post(&db.lock().unwrap(), &pid, "my own post");
-    let a = approve_top_level(&db.lock().unwrap(), &pid, &id, "my own post", 280, false).unwrap();
+    let a = approve_top_level(&db.lock().unwrap(), &pid, &id, "my own post", &[], 280, false).unwrap();
     db.lock().unwrap().execute_batch("CREATE TRIGGER t BEFORE UPDATE ON ogc_drafts BEGIN SELECT RAISE(ABORT,'disk full'); END").unwrap();
     let page = compose(Fault::None);
     let r = run(&db, &pid, &a, &page).await;
@@ -203,8 +203,8 @@ async fn f2_a_result_that_cannot_be_stored_has_a_way_out_without_a_restart() {
 async fn f3_hold_two_at_the_same_time() {
     let (db, pid) = start();
     let (x, y) = { let c = db.lock().unwrap(); (own_post(&c, &pid, "my own post"), own_post(&c, &pid, "my own post")) };
-    let (a, b) = { let c = db.lock().unwrap(); (approve_top_level(&c, &pid, &x, "my own post", 280, false).unwrap(), approve_top_level(&c, &pid, &y, "my own post", 280, false).unwrap()) };
-    assert!(approve_top_level(&db.lock().unwrap(), &pid, &x, "my own post", 280, false).is_err());
+    let (a, b) = { let c = db.lock().unwrap(); (approve_top_level(&c, &pid, &x, "my own post", &[], 280, false).unwrap(), approve_top_level(&c, &pid, &y, "my own post", &[], 280, false).unwrap()) };
+    assert!(approve_top_level(&db.lock().unwrap(), &pid, &x, "my own post", &[], 280, false).is_err());
     let page = compose(Fault::None);
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
@@ -303,7 +303,7 @@ async fn a_failed_own_post_stays_in_the_list_when_its_text_changes() {
     ogc::update_text(&c, &pid, &id, "my better post", None).unwrap();
     let list = super::needs_answer::list(&c, &pid).unwrap();
     assert_eq!(list.iter().map(|i| (i.text.as_str(), i.status.as_str())).collect::<Vec<_>>(), [("my better post", "failed")]);
-    assert!(approve_top_level(&c, &pid, &id, "my better post", 280, false).is_ok());
+    assert!(approve_top_level(&c, &pid, &id, "my better post", &[], 280, false).is_ok());
 }
 
 #[tokio::test]

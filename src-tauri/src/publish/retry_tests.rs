@@ -103,7 +103,7 @@ fn a_crash_is_unknown_after_the_click_and_didnt_post_before_it() {
         let own = own_post(&conn, &pid, "my own post");
         approve_bundle(&conn, &pid, &reply, "my words", false).unwrap();
         repo::set_status(&conn, &reply, "publishing", None).unwrap();
-        approve_top_level(&conn, &pid, &own, "my own post", 280, false).unwrap();
+        approve_top_level(&conn, &pid, &own, "my own post", &[], 280, false).unwrap();
         if clicked {
             click(&conn, &pid, &reply, TextKind::Reply, "my words");
             click(&conn, &pid, &own, TextKind::Post, "my own post");
@@ -120,7 +120,7 @@ fn a_crash_after_the_app_saw_the_post_shows_posted_after_the_start() {
     let (conn, pid) = db();
     acknowledge(&conn);
     let own = own_post(&conn, &pid, "my own post");
-    approve_top_level(&conn, &pid, &own, "my own post", 280, false).unwrap();
+    approve_top_level(&conn, &pid, &own, "my own post", &[], 280, false).unwrap();
     let seen = click(&conn, &pid, &own, TextKind::Post, "my own post");
     attempts::mark_on_x(&conn, &seen.id, Some("https://x.com/me/status/7")).unwrap();
     recover_interrupted(&conn).unwrap();
@@ -133,7 +133,7 @@ fn chrome_that_does_not_start_in_the_queue_worker_leaves_a_draft_that_can_be_tri
     let own = own_post(&r.db.lock().unwrap(), &r.pid, "my own post");
     let (a, b) = {
         let db = r.db.lock().unwrap();
-        (approve_bundle(&db, &r.pid, &r.draft, "my words", false).unwrap(), approve_top_level(&db, &r.pid, &own, "my own post", 280, false).unwrap())
+        (approve_bundle(&db, &r.pid, &r.draft, "my words", false).unwrap(), approve_top_level(&db, &r.pid, &own, "my own post", &[], 280, false).unwrap())
     };
     let env = PublishEnv { db: &r.db, browser: &r.browser, kill: &r.page.kill, sink: &NullSink, profile_id: &r.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
     for approval in [&a, &b] {
@@ -141,7 +141,7 @@ fn chrome_that_does_not_start_in_the_queue_worker_leaves_a_draft_that_can_be_tri
     }
     let db = r.db.lock().unwrap();
     approve_bundle(&db, &r.pid, &r.draft, "my words", false).unwrap();
-    approve_top_level(&db, &r.pid, &own, "my own post", 280, false).unwrap();
+    approve_top_level(&db, &r.pid, &own, "my own post", &[], 280, false).unwrap();
 }
 
 #[test]

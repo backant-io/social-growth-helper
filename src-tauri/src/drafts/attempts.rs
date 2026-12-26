@@ -233,7 +233,7 @@ fn read(mut rows: rusqlite::Rows<'_>) -> AppResult<Vec<(String, Attempt)>> {
 pub fn unknown_open(conn: &Connection, profile_id: &str) -> AppResult<Vec<Attempt>> {
     let mut open = vec![];
     for attempt in with_outcome(conn, profile_id, "unknown")? {
-        if !attempt.text_known {
+        if !attempt.text_known || attempt.account.is_none() {
             continue;
         }
         let status: Option<String> = conn
@@ -252,7 +252,7 @@ pub fn unknown_open(conn: &Connection, profile_id: &str) -> AppResult<Vec<Attemp
 
 pub fn on_x_without_link(conn: &Connection, profile_id: &str) -> AppResult<Vec<Attempt>> {
     let since = now_epoch_secs() - LINK_SEARCH_SECS;
-    Ok(with_outcome(conn, profile_id, "on_x")?.into_iter().filter(|a| a.url.is_none() && a.text_known && a.clicked_at >= since).collect())
+    Ok(with_outcome(conn, profile_id, "on_x")?.into_iter().filter(|a| a.url.is_none() && a.text_known && a.account.is_some() && a.clicked_at >= since).collect())
 }
 
 pub fn known_post_ids(conn: &Connection, profile_id: &str) -> AppResult<Vec<String>> {

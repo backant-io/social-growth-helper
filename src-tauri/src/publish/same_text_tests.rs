@@ -43,7 +43,7 @@ async fn two_own_posts_with_the_same_text_in_the_queue_go_out_once() {
     acknowledge(&conn);
     let approvals = ["a", "b"].map(|_| {
         let id = own_post(&conn, &pid, "my own post");
-        approve_top_level(&conn, &pid, &id, "my own post", 280, false).unwrap()
+        approve_top_level(&conn, &pid, &id, "my own post", &[], 280, false).unwrap()
     });
     let db = Mutex::new(conn);
     let page = compose(Fault::None);
@@ -66,16 +66,16 @@ fn a_second_draft_names_the_first_one_and_is_free_after_the_owner_decides() {
     ogc::mark_failed(&conn, &pid, &first, "Not confirmed yet", true).unwrap();
     ogc::discard(&conn, &pid, &first).unwrap();
 
-    let why = approve_top_level(&conn, &pid, &second, " Cafe\u{301} v2.0 ", 280, false).unwrap_err().to_string();
+    let why = approve_top_level(&conn, &pid, &second, " Cafe\u{301} v2.0 ", &[], 280, false).unwrap_err().to_string();
     assert!(why.contains("your own post of 2"), "{why}");
     let blocked = ogc::get(&conn, &pid, &second).unwrap().unwrap();
     assert_eq!((blocked.status.as_str(), blocked.unknown_result.unwrap().draft_id), ("draft", first.clone()));
     assert_eq!(ogc::get(&conn, &pid, &other).unwrap().unwrap().unknown_result, None);
-    approve_top_level(&conn, &pid, &other, "Caf\u{e9} v3.0", 280, false).unwrap();
+    approve_top_level(&conn, &pid, &other, "Caf\u{e9} v3.0", &[], 280, false).unwrap();
 
     owner_says_not_on_x(&conn, &first).unwrap();
     assert_eq!(ogc::get(&conn, &pid, &first).unwrap().unwrap().status, "discarded");
-    approve_top_level(&conn, &pid, &second, " Cafe\u{301} v2.0 ", 280, false).unwrap();
+    approve_top_level(&conn, &pid, &second, " Cafe\u{301} v2.0 ", &[], 280, false).unwrap();
 }
 
 #[tokio::test]

@@ -1,6 +1,3 @@
-//! Live checks against real Chrome and the real macOS Keychain. Ignored by default:
-//! `cargo test --test live_chrome -- --ignored --nocapture --test-threads=1`
-
 use social_growth_helper_lib::browser::chrome_driver::ChromeCdpDriver;
 use social_growth_helper_lib::browser::discovery;
 use social_growth_helper_lib::browser::{AnalyticsPageRequest, BrowserDriver, ChromeLaunchConfig};
@@ -66,6 +63,35 @@ async fn the_reply_field_of_a_post_is_not_taken_for_the_quote_window() {
     driver.close_gracefully().await.unwrap();
 }
 
+#[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "starts a real headless Chrome with an empty profile")]
+async fn the_reply_field_gives_the_text_that_goes_out() {
+    use social_growth_helper_lib::publish::shown::reply_field_js;
+    let on_the_internal_disk = "/tmp";
+    let dir = tempfile::tempdir_in(on_the_internal_disk).unwrap();
+    let cfg = ChromeLaunchConfig { binary_path: chrome_without_keychain(dir.path()), profile_dir: dir.path().join("x-test"), start_url: "about:blank".into(), width: 1280, height: 900, invisible: true };
+    let mut driver = ChromeCdpDriver::new();
+    driver.launch(cfg).await.expect("launch");
+    let field = |n: usize, inside: &str| format!("<div data-testid=tweetTextarea_{n}RichTextInputContainer><div data-testid=tweetTextarea_{n} contenteditable=true role=textbox style='white-space:pre-wrap'>{inside}</div></div>");
+    let rocket = "<span><img alt='\u{1F680}' src='data:,'></span>";
+    let in_window = |inside: &str| format!("<div role=dialog>{inside}</div>");
+    for (page, expected) in [
+        (field(0, "<div><span>hello there</span></div>"), Some("hello there")),
+        (field(0, &format!("<div><span>one</span></div><div><span>two</span></div><div><span>Shipping </span>{rocket}<span> today</span></div><div>end</div>")), Some("one two Shipping \u{1F680} today end")),
+        (field(0, "<div>first</div>") + &field(1, "<div>a second part</div>"), Some("first a second part")),
+        (field(0, "<div>left on the page</div>") + &in_window(&field(0, "<div>in the window</div>")), Some("in the window")),
+        (field(0, "<div><br></div>"), Some("")),
+        ("<article><div data-testid=tweetText>hello there</div></article>".to_string(), None),
+        (format!("<div style='display:none'>{}</div>", field(0, "<div>hello there</div>")), None),
+    ] {
+        driver.eval_json(&format!("document.body.innerHTML = `{page}`; true")).await.unwrap();
+        let shown = driver.eval_json(&reply_field_js()).await.unwrap();
+        let words = shown.as_str().map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+        assert_eq!(words.as_deref(), expected, "{page}");
+    }
+    driver.close_gracefully().await.unwrap();
+}
+
 const INSTALL_WORKER: &str = "navigator.serviceWorker.register('/sw.js').then(r => new Promise(done => {
   const worker = r.installing || r.waiting || r.active;
   const look = () => worker.state === 'activated' && done(true);
@@ -121,7 +147,7 @@ fn own_profile_like_x() -> String {
             700 + n
         )
     };
-    format!("<meta charset=utf-8><title>/me</title>{}", POSTS_AS_X_SHOWS_THEM.iter().enumerate().map(card).collect::<String>())
+    format!("<meta charset=utf-8><title>/me</title><a data-testid='AppTabBar_Profile_Link' href='/me'>Profile</a>{}", POSTS_AS_X_SHOWS_THEM.iter().enumerate().map(card).collect::<String>())
 }
 
 #[tokio::test]
@@ -158,7 +184,7 @@ fn chrome_without_keychain(dir: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let install = discovery::discover_system(None).expect("Chrome installed");
     let script = dir.join("chrome.sh");
-    std::fs::write(&script, format!("#!/bin/sh\nexec '{}' --use-mock-keychain \"$@\"\n", install.path.display())).unwrap();
+    std::fs::write(&script, format!("#!/bin/sh\nexec '{}' --use-mock-keychain --disable-background-networking --disable-features=MacAppCodeSignClone \"$@\"\n", install.path.display())).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     script
 }

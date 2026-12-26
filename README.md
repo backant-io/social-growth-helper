@@ -32,7 +32,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 pnpm build              # typecheck + production frontend build
 ```
 
-Live checks that open real Chrome or write under the real app data directory are ignored by default:
+Live checks that open real Chrome or write under the real app data directory are ignored by default. Only the check of the reply field always runs on macOS: it needs Chrome and opens no window. Run the others with:
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml --test live_chrome -- --ignored --nocapture --test-threads=1
