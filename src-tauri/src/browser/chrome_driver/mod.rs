@@ -26,7 +26,7 @@ use std::time::Duration;
 
 const ENDPOINT_WAIT: Duration = Duration::from_secs(25);
 const TARGET_WAIT: Duration = Duration::from_secs(15);
-const CLOSE_WAIT: Duration = Duration::from_secs(10);
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
 const WHEEL_TIMEOUT: Duration = Duration::from_secs(5);
 const WORLD_NAME: &str = "sgh-isolated";
 

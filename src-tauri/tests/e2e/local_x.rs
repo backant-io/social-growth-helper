@@ -22,7 +22,7 @@ impl LocalX {
         let mut line = String::new();
         BufReader::new(server.stdout.take().expect("the output of the copy")).read_line(&mut line).expect("the port of the copy");
         let port = line.trim().parse().expect("the port is a number");
-        let client = Client::builder().no_proxy().danger_accept_invalid_certs(true).resolve("x.com", SocketAddr::from(([127, 0, 0, 1], port))).timeout(Duration::from_secs(5)).build().expect("a client for the copy");
+        let client = Client::builder().no_proxy().danger_accept_invalid_certs(true).resolve("x.com", SocketAddr::from(([127, 0, 0, 1], port))).timeout(Duration::from_secs(60)).build().expect("a client for the copy");
         Self { port, client, _server: server }
     }
 

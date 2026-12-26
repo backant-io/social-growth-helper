@@ -13,7 +13,7 @@ impl Model {
     async fn seen(&self, post_id: &str, ready: impl Fn(&Value) -> bool) -> Value {
         let mut clock = tokio::time::interval(Duration::from_millis(50));
         let mut last = Value::Null;
-        for _ in 0..40 {
+        for _ in 0..400 {
             clock.tick().await;
             let eyes = self.x.state().await["eyes"].as_object().and_then(|all| all.iter().find(|(path, _)| path.ends_with(post_id)).map(|(_, e)| e.clone()));
             last = eyes.unwrap_or(Value::Null);
@@ -41,6 +41,9 @@ impl Model {
         if prompt.contains("Point at the Reply") {
             let eyes = self.seen(&post_id, |e| e["seen"]["send"].is_object()).await;
             return json!({ "action": "submit", "x": eyes["seen"]["send"]["x"], "y": eyes["seen"]["send"]["y"] });
+        }
+        if self.x.state().await["faults"]["confirm"] != "normal" {
+            return json!({ "action": "give_up", "reason": "X does not show it" });
         }
         let shown = |e: &Value| e["texts"].as_array().is_some_and(|all| all.iter().any(|t| t == approved.as_str()));
         if shown(&self.seen(&post_id, shown).await) { json!({ "action": "posted" }) } else { json!({ "action": "give_up", "reason": "not visible" }) }

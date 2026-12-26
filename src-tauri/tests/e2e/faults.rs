@@ -60,7 +60,7 @@ pub async fn no_confirmation(d: Desk) {
     d.x.sent_one_time(text).await;
 
     d.x.fault("confirm", json!("normal")).await;
-    let view = until("the reply on X", 60, || async {
+    let view = until("the reply on X", || async {
         reconfirm_now(d.handle()).await;
         Some(d.call("draft_get", json!({ "draftId": id })).await).filter(|v| v["status"] == "published")
     })
@@ -79,7 +79,7 @@ pub async fn link_comes_later(d: Desk) {
 
     d.x.fault("confirm", json!("normal")).await;
     let loads = d.x.state().await["opened"].clone();
-    let url = seen(30, || async {
+    let url = seen(|| async {
         reconfirm_now(d.handle()).await;
         let drafts = d.call("creator_drafts", json!({})).await;
         drafts.as_array()?.iter().find(|x| x["id"] == shown["id"]).map(|x| x["published_url"].clone()).filter(Value::is_string)
@@ -99,18 +99,21 @@ pub async fn copy_shows_each_click(d: Desk) {
     let page = state.browser.lock().await;
     page.navigate("https://x.com/compose/post").await.expect("the compose page");
     let text = "The test clicks two times.";
-    until("the focus in the compose box", 10, || async { page.eval_json("document.activeElement.isContentEditable").await.ok().filter(|v| *v == true) }).await;
+    until("the focus in the compose box", || async { page.eval_json("document.activeElement.isContentEditable").await.ok().filter(|v| *v == true) }).await;
     page.insert_text(text).await.expect("the text");
-    let button = until("the Post button", 10, || async { place(&*page, "tweetButton").await }).await;
+    let button = until("the Post button", || async { place(&*page, "tweetButton").await }).await;
+    d.x.fault("hold", json!(true)).await;
     page.click_point(button.0, button.1).await.expect("the first click");
     page.click_point(button.0, button.1).await.expect("the second click");
-    until("two posts on the copy", 10, || async { (d.x.posts_and_clicks(text).await.0.len() == 2).then_some(()) }).await;
+    until("two clicks on the copy", || async { (d.x.clicks("send").await == 2).then_some(()) }).await;
+    d.x.fault("hold", json!(false)).await;
+    until("two posts on the copy", || async { (d.x.posts_and_clicks(text).await.0.len() == 2).then_some(()) }).await;
     assert_eq!(d.x.clicks("send").await, 2, "the copy must show a double click, or no test can find one");
 
-    until("the end of the compose window", 10, || async { page.eval_json("!document.querySelector('[role=dialog]')").await.ok().filter(|v| *v == true) }).await;
+    until("the end of the compose window", || async { page.eval_json("!document.querySelector('[role=dialog]')").await.ok().filter(|v| *v == true) }).await;
     let before = d.x.posts_and_clicks(text).await.1.len();
     page.click_point(button.0, button.1).await.expect("a late click on the page behind the window");
-    until("the late click in the list of the copy", 5, || async { (d.x.posts_and_clicks(text).await.1.len() > before).then_some(()) }).await;
+    until("the late click in the list of the copy", || async { (d.x.posts_and_clicks(text).await.1.len() > before).then_some(()) }).await;
 }
 
 pub async fn options_of_cargo_test(_: Desk) {

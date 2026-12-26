@@ -16,6 +16,7 @@ article img { width: 40px; height: 40px; background: #cfd9de; border-radius: 6px
 [contenteditable] { min-height: 48px; font-size: 20px; outline: 0; white-space: pre-wrap; }
 [contenteditable]:empty::before { content: attr(data-hint); color: #536471; }
 .send { background: #0f1419; color: #fff; border-radius: 99px; padding: 8px 18px; }
+.behind-menu { position: fixed; inset: 0; z-index: 6; }
 .mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 5; }
 [role="dialog"] { position: fixed; top: 60px; left: 50%; width: 600px; margin-left: -300px; background: #fff; border-radius: 16px; z-index: 6; }
 [role="menu"] { position: fixed; background: #fff; box-shadow: 0 0 12px rgba(0, 0, 0, 0.3); border-radius: 12px; z-index: 7; }
