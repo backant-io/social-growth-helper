@@ -7,14 +7,14 @@
 //! - Always bounds result rows (`LIMIT <= 500`).
 //! - Executes under `PRAGMA query_only = ON` so SQLite rejects any mutation even in theory.
 
-use super::spec::{validate_spec, AllowedView, FilterOp, SortDir, WidgetSpec};
+use super::spec::{validate_spec, AllowedView, FilterOp, SortDir, WidgetSpec, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS};
+use super::schedule::now_unix_secs;
 use super::views::view_time_column;
 use crate::error::{AppError, AppResult};
 use crate::util::format_unix;
-use rusqlite::{types::Value as SqlValue, types::ValueRef, Connection};
+use rusqlite::{params, types::Value as SqlValue, types::ValueRef, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WidgetQueryResult {
@@ -23,7 +23,14 @@ pub struct WidgetQueryResult {
     pub row_count: usize,
     pub truncated: bool,
     pub window_days: u32,
+    pub covers: Option<CoveredDays>,
     pub executed_view: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoveredDays {
+    pub since: Option<String>,
+    pub until: String,
 }
 
 /// RAII guard that enforces `PRAGMA query_only = ON` for the duration of a widget read.
@@ -49,13 +56,41 @@ pub fn canonical_period_days(window_days: u32) -> i64 {
     if window_days <= 7 { 7 } else { 30 }
 }
 
-fn cutoff_rfc3339(window_days: u32) -> String {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let cutoff = now_secs - (window_days as i64) * 86_400;
-    format_unix(cutoff)
+const RANKED_POSTS: &str = "(
+    SELECT *, CASE
+        WHEN rank_desc <= (total_posts + 9) / 10 THEN 'winner'
+        WHEN rank_asc <= (total_posts + 9) / 10 THEN 'flop'
+        ELSE 'middle'
+    END AS tier
+    FROM (
+        SELECT *,
+            ROW_NUMBER() OVER (ORDER BY impressions DESC, engagement_rate DESC) AS rank_desc,
+            ROW_NUMBER() OVER (ORDER BY impressions, engagement_rate) AS rank_asc,
+            COUNT(*) OVER () AS total_posts
+        FROM v_analytics_winners_flops
+        WHERE {scope}
+    )
+)";
+
+fn window_dates(window_days: u32) -> CoveredDays {
+    let now = now_unix_secs();
+    CoveredDays { since: Some(format_unix(now - i64::from(window_days) * 86_400)), until: format_unix(now) }
+}
+
+fn dates_of_account_total(conn: &Connection, profile_id: &str, window_days: u32, spec: &WidgetSpec) -> AppResult<Option<CoveredDays>> {
+    let row = conn
+        .query_row(
+            "SELECT since, captured_at, followers_since, followers_at FROM v_analytics_account_overview WHERE profile_id = ?1 AND period_days = ?2",
+            params![profile_id, canonical_period_days(window_days)],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)),
+        )
+        .optional()?;
+    let Some((since, captured_at, followers_since, followers_at)) = row else { return Ok(None) };
+    Ok(match spec.metrics.first().map(|m| m.column.as_str()) {
+        Some("followers_total") => followers_at.map(|until| CoveredDays { since: None, until }),
+        Some("follower_delta") if followers_since.is_some() => followers_at.map(|until| CoveredDays { since: followers_since, until }),
+        _ => since.map(|since| CoveredDays { since: Some(since), until: captured_at }),
+    })
 }
 
 fn json_to_sql(val: &serde_json::Value) -> AppResult<SqlValue> {
@@ -93,12 +128,10 @@ pub fn execute_widget(
     conn: &Connection,
     profile_id: &str,
     spec: &WidgetSpec,
-    window_override_days: Option<u32>,
+    page_window_days: Option<u32>,
 ) -> AppResult<WidgetQueryResult> {
     validate_spec(spec)?;
-    let window_days = window_override_days
-        .unwrap_or(spec.window_days)
-        .clamp(1, super::spec::MAX_WINDOW_DAYS);
+    let window_days = spec.window_days.or(page_window_days).unwrap_or(DEFAULT_WINDOW_DAYS).clamp(1, MAX_WINDOW_DAYS);
 
     // Ensure views exist before flipping to query_only = ON.
     super::views::ensure_views(conn)?;
@@ -122,24 +155,19 @@ pub fn execute_widget(
         }
     }
 
-    let (mut where_parts, mut params) = if spec.view == AllowedView::VAnalyticsAccountOverview {
-        (
-            vec!["profile_id = ?".to_string(), "period_days = ?".to_string()],
-            vec![
-                SqlValue::Text(profile_id.to_string()),
-                SqlValue::Integer(canonical_period_days(window_days)),
-            ],
-        )
+    let profile = SqlValue::Text(profile_id.to_string());
+    let (covers, scope, mut params) = if spec.view == AllowedView::VAnalyticsAccountOverview {
+        let days = SqlValue::Integer(canonical_period_days(window_days));
+        (dates_of_account_total(conn, profile_id, window_days, spec)?, "profile_id = ? AND period_days = ?".to_string(), vec![profile, days])
     } else {
-        let time_col = view_time_column(spec.view);
-        let cutoff = cutoff_rfc3339(window_days);
-        (
-            vec!["profile_id = ?".to_string(), format!("{time_col} >= ?")],
-            vec![
-                SqlValue::Text(profile_id.to_string()),
-                SqlValue::Text(cutoff),
-            ],
-        )
+        let dates = window_dates(window_days);
+        let since = dates.since.clone().map_or(SqlValue::Null, SqlValue::Text);
+        (Some(dates), format!("profile_id = ? AND {} >= ?", view_time_column(spec.view)), vec![profile, since])
+    };
+    let (source, mut where_parts) = if spec.view == AllowedView::VAnalyticsWinnersFlops {
+        (RANKED_POSTS.replace("{scope}", &scope), vec![])
+    } else {
+        (spec.view.sql_name().to_string(), vec![scope])
     };
 
     for f in &spec.filters {
@@ -191,11 +219,12 @@ pub fn execute_widget(
     }
 
     let mut sql = format!(
-        "SELECT {} FROM {} WHERE {}",
+        "SELECT {} FROM {source}",
         select_parts.join(", "),
-        spec.view.sql_name(),
-        where_parts.join(" AND ")
     );
+    if !where_parts.is_empty() {
+        sql.push_str(&format!(" WHERE {}", where_parts.join(" AND ")));
+    }
 
     if !spec.group_by.is_empty() {
         sql.push_str(&format!(" GROUP BY {}", spec.group_by.join(", ")));
@@ -238,6 +267,7 @@ pub fn execute_widget(
         rows: rows_out,
         truncated,
         window_days,
+        covers,
         executed_view: spec.view.sql_name().to_string(),
     })
 }
@@ -320,7 +350,7 @@ mod tests {
             }],
             sort: Some(WidgetSort { column: "avg_impressions".into(), dir: SortDir::Desc }),
             limit: 10,
-            window_days: 30,
+            window_days: None,
             options: WidgetOptions::default(),
         };
 
@@ -346,7 +376,7 @@ mod tests {
             filters: vec![],
             sort: Some(WidgetSort { column: "impressions".into(), dir: SortDir::Desc }),
             limit: 20,
-            window_days: 30,
+            window_days: None,
             options: WidgetOptions::default(),
         };
         let res = execute_widget(&conn, &pid, &spec, None).unwrap();

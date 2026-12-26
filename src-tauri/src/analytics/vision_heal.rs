@@ -281,11 +281,11 @@ mod tests {
 
     #[test]
     fn reads_counters_and_tags_the_source() {
-        let m = parse_heal_response(r#"{"action":"extract","metrics":{"impressions":1200,"likes":30,"replies":2,"reposts":null,"bookmarks":4}}"#, "9").unwrap();
-        assert_eq!((m.impressions, m.likes, m.replies, m.reposts, m.bookmarks), (Some(1200), Some(30), Some(2), None, Some(4)));
+        let m = parse_heal_response(r#"{"action":"extract","metrics":{"impressions":1200,"likes":30,"replies":2,"reposts":0,"bookmarks":null}}"#, "9").unwrap();
+        assert_eq!((m.impressions, m.likes, m.replies, m.reposts, m.bookmarks), (Some(1200), Some(30), Some(2), Some(0), None));
         assert_eq!(m.source, "vision_heal");
         assert_eq!(m.platform_post_id, "9");
-        assert!(m.engagement_rate.is_some());
+        assert_eq!(m.engagement_rate, Some(2.67));
     }
 
     #[test]

@@ -104,6 +104,7 @@ proptest! {
             columns,
             truncated: false,
             window_days: 7,
+            covers: None,
             executed_view: String::new(),
         };
         let opened = read_csv(&to_csv(&result));

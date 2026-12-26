@@ -148,6 +148,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "inbox_and_messages",
         sql: include_str!("migrations/0027_inbox_and_messages.sql"),
     },
+    Migration {
+        version: 28,
+        name: "analytics_known_values",
+        sql: include_str!("migrations/0028_analytics_known_values.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "analytics_own_numbers",
+        sql: include_str!("migrations/0029_analytics_own_numbers.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

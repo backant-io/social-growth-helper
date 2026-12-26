@@ -86,6 +86,8 @@ pub async fn analytics(d: Desk) {
     let post = d.x.sent_one_time(text).await;
 
     let state_of_x = d.x.state().await;
+    let stranger = state_of_x["posts"].as_array().expect("the posts of the copy").iter().find(|p| p["handle"] == "dev_dario").expect("a post of a stranger").clone();
+    d.x.set(json!({ "posts": [{ "handle": state_of_x["me"]["handle"], "text": "I use a small script for that.", "reply_to": stranger["id"], "metrics": { "replies": 0, "reposts": 0, "likes": 1, "bookmarks": 0, "views": 25 } }] })).await;
     let (state, sink) = (d.state(), TauriSink(d.handle().clone()));
     let env = TickEnv { db: &state.db, profile_id: &state.profile_id, fetcher: &*state.publish_browser, healer: None, sink: &sink };
     let mut done = vec![];
@@ -119,4 +121,7 @@ pub async fn analytics(d: Desk) {
         not_built("the follower count has only the verified followers, and the app does not read grid_metrics");
     }
     assert_eq!((numbers, followers), ([Some(1), Some(9), Some(4)], vec![1204]));
+    let stored = |id: &Value| -> i64 { db.query_row("SELECT COUNT(*) FROM analytics_snapshots WHERE platform_post_id = ?1", [id.as_str()], |r| r.get(0)).expect("a count") };
+    let own_reply: i64 = db.query_row("SELECT COUNT(*) FROM analytics_snapshots WHERE json_extract(raw_json, '$.text') = 'I use a small script for that.'", [], |r| r.get(0)).expect("a count");
+    assert_eq!((own_reply, stored(&stranger["id"])), (1, 0), "the page of the replies also shows the post of the stranger");
 }

@@ -157,6 +157,11 @@ fn each_stored_starter_chart_gets_the_labels_of_the_current_starter() {
             let mut spec = json!(starter.spec);
             spec["title"] = json!(title);
             spec["options"]["subtitle"] = json!(subtitle);
+            match *title {
+                "Replies Published" | "Avg Impressions / Reply" => spec["filters"][0]["value"] = json!(["reply", "quote"]),
+                "OGC Published" => spec["filters"][0]["value"] = json!("ogc"),
+                _ => {}
+            }
             old.execute(
                 "INSERT INTO dashboard_widgets (id, layout_id, title, spec_json, position_json, created_at) VALUES (?1, 'l', ?2, ?3, ?4, 't')",
                 params![format!("w{i}"), title, spec.to_string(), json!({ "x": 0, "y": i, "w": 6, "h": 2 }).to_string()],

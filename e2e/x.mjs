@@ -104,7 +104,8 @@ async function look({ url: address }) {
   const person = world.people.get(parts[0]);
   if (!person) return { view: "gone" };
   const theirs = visible().filter((p) => p.handle === person.handle && (parts[1] === "with_replies" || !p.reply_to)).sort(newest);
-  return { view: "profile", person, following: world.following.has(person.handle), ...feed(theirs, cursor) };
+  const withPostAbove = theirs.flatMap((p) => [byId(p.reply_to), p].filter(Boolean));
+  return { view: "profile", person, following: world.following.has(person.handle), ...feed([...new Set(withPostAbove)], cursor) };
 }
 
 async function create({ text, reply_to, quote, media }) {

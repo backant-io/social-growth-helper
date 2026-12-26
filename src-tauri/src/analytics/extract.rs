@@ -255,11 +255,7 @@ pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) 
         let new_follows = find_int_by_keys(&parsed, &["new_follows", "newFollows", "follows"]);
         let unfollows = find_int_by_keys(&parsed, &["unfollows", "Unfollows"]);
         let delta = find_int_by_keys(&parsed, &["follower_delta", "followerDelta", "net_follows", "netFollows"])
-            .or_else(|| match (new_follows, unfollows) {
-                (Some(n), Some(u)) => Some(n - u),
-                (Some(n), None) => Some(n),
-                _ => None,
-            });
+            .or_else(|| Some(new_follows? - unfollows?));
         let likes = find_int_by_keys(&parsed, &["likes", "Likes"]);
         let replies = find_int_by_keys(&parsed, &["replies", "Replies"]);
         let reposts = find_int_by_keys(&parsed, &["reposts", "Reposts", "retweets", "Retweets"]);
@@ -397,11 +393,7 @@ pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) 
     if out.follower_delta.is_none() {
         out.follower_delta = extract_labeled_metric(snippet, "Net follows")
             .and_then(|s| parse_compact_count(&s))
-            .or_else(|| match (out.new_follows, out.unfollows) {
-                (Some(n), Some(u)) => Some(n - u),
-                (Some(n), None) => Some(n),
-                _ => None,
-            });
+            .or_else(|| Some(out.new_follows? - out.unfollows?));
     }
     if out.engagement_rate.is_none() {
         out.engagement_rate = compute_engagement_rate(
@@ -439,7 +431,6 @@ pub struct ProfileTimelineExtract {
     pub posts: Vec<PostMetrics>,
 }
 
-/// Parses own posts and follower count from profile Posts/Replies tabs (ANL-06, ANL-16, ANL-17).
 pub fn parse_profile_timeline(dom: &Value) -> ProfileTimelineExtract {
     let handle = dom.get("handle").and_then(Value::as_str).map(ToString::to_string);
     let followers_total = dom
@@ -459,6 +450,7 @@ pub fn parse_profile_timeline(dom: &Value) -> ProfileTimelineExtract {
             let engagement_rate = compute_engagement_rate(impressions, None, likes, replies, reposts, bookmarks);
             posts.push(PostMetrics {
                 platform_post_id: id.to_string(),
+                author: item.get("handle").and_then(Value::as_str).map(ToString::to_string),
                 text: item.get("text").and_then(Value::as_str).map(ToString::to_string),
                 posted_at: item.get("postedAt").and_then(Value::as_str).map(ToString::to_string),
                 is_reply: item.get("isReply").and_then(Value::as_bool).unwrap_or(false),

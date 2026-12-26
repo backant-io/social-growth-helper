@@ -30,13 +30,17 @@ export function serializeWidgetCsv(result: WidgetQueryResult): string {
   return [header, ...rows].join("\r\n");
 }
 
-export function downloadCsv(filename: string, csvContent: string): void {
-  const safeName = filename.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "analytics-export";
+export function csvFileName(title: string, days: number): string {
+  const name = `${title}-${days}d`.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return `${name}.csv`;
+}
+
+export function downloadInBrowser(fileName: string, csvContent: string): void {
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${safeName}.csv`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

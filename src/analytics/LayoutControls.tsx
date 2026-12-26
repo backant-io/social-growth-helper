@@ -1,11 +1,5 @@
-import { useState, type ReactNode } from "react";
-import {
-  btn,
-  btnGhost,
-  input,
-  PageHeader,
-  Segmented,
-} from "../components/ui";
+import { useRef, useState, type ReactNode } from "react";
+import { btn, btnDanger, btnGhost, btnPrimary, field, input, Modal, PageHeader, Segmented } from "../components/ui";
 import type { DashboardLayout } from "./types";
 
 interface LayoutControlsProps {
@@ -25,6 +19,70 @@ interface LayoutControlsProps {
   onResetStarter: () => void;
 }
 
+const MAX_NAME = 80;
+
+function NameDialog({ title, action, name, onSave, onClose }: { title: string; action: string; name: string; onSave: (name: string) => void; onClose: () => void }) {
+  const [text, setText] = useState(name);
+  const save = () => {
+    onSave(text.trim());
+    onClose();
+  };
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" className={btn} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="layout-name" className={btnPrimary} disabled={!text.trim()}>
+            {action}
+          </button>
+        </>
+      }
+    >
+      <form
+        id="layout-name"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) save();
+        }}
+      >
+        <input data-autofocus aria-label="Name" className={field} maxLength={MAX_NAME} value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteDialog({ name, onDelete, onClose }: { name: string; onDelete: () => void; onClose: () => void }) {
+  return (
+    <Modal
+      title="Delete this layout?"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" data-autofocus className={btn} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={btnDanger}
+            onClick={() => {
+              onDelete();
+              onClose();
+            }}
+          >
+            Delete
+          </button>
+        </>
+      }
+    >
+      <p className="text-sm">{`"${name}" and all its charts go away. You cannot undo this. Your numbers stay.`}</p>
+    </Modal>
+  );
+}
+
 export function LayoutControls({
   activeLayout,
   layouts,
@@ -42,24 +100,16 @@ export function LayoutControls({
   onResetStarter,
 }: LayoutControlsProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dialog, setDialog] = useState<"rename" | "duplicate" | "delete" | null>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const label = `${activeLayout.name} (v${activeLayout.version})`;
 
-  function promptRename() {
-    const next = window.prompt("Rename dashboard layout:", activeLayout.name);
-    if (next && next.trim()) onRenameLayout(next.trim());
+  const item = "block w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900";
+  const choose = (act: () => void) => () => {
     setMenuOpen(false);
-  }
-
-  function promptDuplicate() {
-    const next = window.prompt(
-      "Name for duplicated layout:",
-      `${activeLayout.name} Copy`,
-    );
-    if (next && next.trim()) onDuplicateLayout(next.trim());
-    setMenuOpen(false);
-  }
-
-  const item =
-    "block w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900";
+    moreButton.current?.focus();
+    act();
+  };
   return (
     <div className="space-y-4">
       <PageHeader
@@ -101,6 +151,7 @@ export function LayoutControls({
           </button>
           <div className="relative ml-auto">
             <button
+              ref={moreButton}
               type="button"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((v) => !v)}
@@ -110,45 +161,20 @@ export function LayoutControls({
             </button>
             {menuOpen && (
               <div className="absolute right-0 top-9 z-30 w-52 overflow-hidden rounded-lg border border-zinc-200 bg-[var(--bg)] py-1 text-xs shadow-xl dark:border-zinc-800">
-                <button
-                  type="button"
-                  className={item}
-                  onClick={() => {
-                    onSaveVersion();
-                    setMenuOpen(false);
-                  }}
-                >
+                <button type="button" className={item} onClick={choose(onSaveVersion)}>
                   Save new version (v{activeLayout.version + 1})
                 </button>
-                <button type="button" className={item} onClick={promptRename}>
+                <button type="button" className={item} onClick={choose(() => setDialog("rename"))}>
                   Rename layout
                 </button>
-                <button
-                  type="button"
-                  className={item}
-                  onClick={promptDuplicate}
-                >
+                <button type="button" className={item} onClick={choose(() => setDialog("duplicate"))}>
                   Duplicate layout
                 </button>
-                <button
-                  type="button"
-                  className={item}
-                  onClick={() => {
-                    onResetStarter();
-                    setMenuOpen(false);
-                  }}
-                >
+                <button type="button" className={item} onClick={choose(onResetStarter)}>
                   Reset to starter layout
                 </button>
                 {layouts.length > 1 && (
-                  <button
-                    type="button"
-                    className={`${item} border-t border-zinc-200 text-red-600 dark:border-zinc-800 dark:text-red-400`}
-                    onClick={() => {
-                      onDeleteLayout();
-                      setMenuOpen(false);
-                    }}
-                  >
+                  <button type="button" className={`${item} border-t border-zinc-200 text-red-600 dark:border-zinc-800 dark:text-red-400`} onClick={choose(() => setDialog("delete"))}>
                     Delete this layout
                   </button>
                 )}
@@ -157,6 +183,10 @@ export function LayoutControls({
           </div>
         </div>
       )}
+
+      {dialog === "rename" && <NameDialog title="Rename layout" action="Rename" name={activeLayout.name} onSave={onRenameLayout} onClose={() => setDialog(null)} />}
+      {dialog === "duplicate" && <NameDialog title="Duplicate layout" action="Duplicate" name={`${activeLayout.name} Copy`.slice(0, MAX_NAME)} onSave={onDuplicateLayout} onClose={() => setDialog(null)} />}
+      {dialog === "delete" && <DeleteDialog name={label} onDelete={onDeleteLayout} onClose={() => setDialog(null)} />}
     </div>
   );
 }

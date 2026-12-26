@@ -17,7 +17,7 @@ const loadLearned = () => researchApi().learned();
 const times = (n: number) => `${n} ${n === 1 ? "time" : "times"}`;
 
 export function postSignal(p: OwnPost): string {
-  return [scoreLabel(p.score), p.impressions === null ? null : `${compactCount(p.impressions)} views`, `${p.replies} ${p.replies === 1 ? "reply" : "replies"}`, p.template_name].filter(Boolean).join(" · ");
+  return [scoreLabel(p.score), p.impressions === null ? null : `${compactCount(p.impressions)} views`, p.replies === null ? null : `${p.replies} ${p.replies === 1 ? "reply" : "replies"}`, p.template_name].filter(Boolean).join(" · ");
 }
 
 export function metaSignal(m: MetaStat): string {

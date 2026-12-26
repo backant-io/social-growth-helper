@@ -1043,7 +1043,7 @@ pub(crate) mod tests {
         let now = now_unix_secs();
         let recent = format_unix(now - 3600);
         let dom = json!({ "handle": "pavel", "followersText": "1,200 Followers", "posts": [
-            { "id": "111", "text": "text", "postedAt": recent, "views": "700 Views", "likes": "20 Likes" }
+            { "id": "111", "handle": "pavel", "text": "text", "postedAt": recent, "views": "700 Views", "likes": "20 Likes" }
         ]});
         f.on("https://x.com/pavel", Ok(dom.clone()));
         f.on("https://x.com/pavel/with_replies", Ok(json!({ "handle": "pavel", "followersText": "1,200 Followers", "posts": [] })));

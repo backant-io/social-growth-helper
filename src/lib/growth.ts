@@ -89,10 +89,10 @@ export interface OwnPost {
   has_media: boolean | null;
   answered_first_hour: boolean | null;
   impressions: number | null;
-  likes: number;
-  replies: number;
-  reposts: number;
-  bookmarks: number;
+  likes: number | null;
+  replies: number | null;
+  reposts: number | null;
+  bookmarks: number | null;
   mature: boolean;
   score: number | null;
 }

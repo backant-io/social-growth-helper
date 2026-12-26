@@ -18,10 +18,13 @@ mod post_metrics;
 mod post_tracking_tests;
 #[cfg(test)]
 mod repair_tests;
+mod prompt_words;
 pub mod sandbox;
 pub mod schedule;
 pub mod spec;
 pub mod starter;
+#[cfg(test)]
+mod true_numbers_tests;
 pub mod views;
 pub mod vision_heal;
 pub mod worker;

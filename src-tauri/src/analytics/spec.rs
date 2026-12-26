@@ -63,9 +63,9 @@ impl AllowedView {
             AllowedView::VAnalyticsTimeSeries => "Daily and weekly post metrics grouped by day/week, post kind and model family",
             AllowedView::VAnalyticsByModel => "Post metrics attributed to Claude, Grok, External or Other including user edit distance",
             AllowedView::VAnalyticsTimingTier => "Reply impressions and engagement by reply delay bucket and target author follower tier",
-            AllowedView::VAnalyticsByAction => "Results by post type; draft_kind: reply, quote, ogc (own post), external (posted outside the app)",
+            AllowedView::VAnalyticsByAction => "Results by post type; draft_kind: reply, quote, ogc (own post or first part of a thread), thread_part (later part of a thread), external (posted outside the app)",
             AllowedView::VAnalyticsByFormat => "Results of own posts by template and style",
-            AllowedView::VAnalyticsWinnersFlops => "Top 10% winners and bottom 10% flops with reply text, source post context, model and metrics",
+            AllowedView::VAnalyticsWinnersFlops => "Top 10% winners and bottom 10% flops of the selected days with reply text, source post context, model and metrics",
             AllowedView::VAnalyticsSnapshotHistory => "Time-series age checkpoints (1h, 6h, 24h, 72h, 7d) per published post",
         }
     }
@@ -119,8 +119,8 @@ pub enum AggFn {
 impl AggFn {
     pub fn sql_expr(self, col: &str) -> String {
         match self {
-            AggFn::Sum => format!("COALESCE(SUM({col}), 0)"),
-            AggFn::Avg => format!("ROUND(COALESCE(AVG({col}), 0), 2)"),
+            AggFn::Sum => format!("SUM({col})"),
+            AggFn::Avg => format!("ROUND(AVG({col}), 2)"),
             AggFn::Count => format!("COUNT({col})"),
             AggFn::Min => format!("MIN({col})"),
             AggFn::Max => format!("MAX({col})"),
@@ -222,18 +222,14 @@ pub struct WidgetSpec {
     pub sort: Option<WidgetSort>,
     #[serde(default = "default_limit")]
     pub limit: u32,
-    #[serde(default = "default_window_days")]
-    pub window_days: u32,
+    #[serde(default)]
+    pub window_days: Option<u32>,
     #[serde(default)]
     pub options: WidgetOptions,
 }
 
 fn default_limit() -> u32 {
     DEFAULT_WIDGET_ROWS
-}
-
-fn default_window_days() -> u32 {
-    DEFAULT_WINDOW_DAYS
 }
 
 /// Rejects any raw JSON payload that attempts writes, arbitrary code, or non-allowlisted views (ANL-20).
@@ -322,7 +318,7 @@ pub fn validate_spec(spec: &WidgetSpec) -> AppResult<()> {
             "widget row limit must be between 1 and {MAX_WIDGET_ROWS}"
         )));
     }
-    if spec.window_days == 0 || spec.window_days > MAX_WINDOW_DAYS {
+    if spec.window_days.is_some_and(|days| days == 0 || days > MAX_WINDOW_DAYS) {
         return Err(AppError::Validation(format!(
             "widget window_days must be between 1 and {MAX_WINDOW_DAYS}"
         )));

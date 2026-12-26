@@ -4,6 +4,7 @@
 //! invisible publish browser.
 
 pub mod commands;
+mod depth;
 pub mod first_hour;
 pub mod follow_up;
 pub mod library;

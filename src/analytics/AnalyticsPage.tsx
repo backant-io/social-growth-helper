@@ -3,11 +3,11 @@ import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Notice
 import { listen } from "../lib/api";
 import type { Go } from "../lib/place";
 import { analyticsApi } from "./api";
-import { formatCompact } from "./charts/ChartPrimitives";
-import { downloadCsv } from "./csv";
+import { csvFileName } from "./csv";
+import { coveredNote, formatCompact, onDay } from "./labels";
 import { LayoutControls } from "./LayoutControls";
 import { RepromptBuilderModal } from "./RepromptBuilderModal";
-import { syncStatusLine } from "./syncStatus";
+import { blockedLine } from "./syncStatus";
 import type {
   ActivitySummary,
   DashboardSnapshot,
@@ -57,7 +57,7 @@ function hasLocalActivity(a?: ActivitySummary): boolean {
   );
 }
 
-function CollectedActivity({ activity }: { activity: ActivitySummary }) {
+function CollectedActivity({ activity, days }: { activity: ActivitySummary; days: number }) {
   const items = [
     { label: "Scouted posts", value: activity.scouted_posts },
     { label: "Evaluated", value: activity.evaluated_posts },
@@ -71,7 +71,7 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
   ];
 
   return (
-    <Disclosure summary="Your activity">
+    <Disclosure summary={`Your activity in ${days} days`}>
       <dl className="grid gap-x-10 sm:grid-cols-2">
         {items.map((stat) => (
           <div
@@ -87,31 +87,21 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
   );
 }
 
-const DAY_MS = 86_400_000;
-
-export function followerChangeNote(overview: PeriodOverview): string | null {
-  if (overview.follower_delta == null || !overview.followers_since) return null;
-  const since = new Date(overview.followers_since);
-  const windowStart = new Date(overview.captured_at).getTime() - overview.period_days * DAY_MS;
-  if (Math.abs(since.getTime() - windowStart) <= DAY_MS) return null;
-  return `follower change since ${since.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
-}
-
-/** One quiet line under the title: X period totals, then when the numbers last refreshed. */
-export function headerLine(
-  overview: PeriodOverview | null | undefined,
-  hasData: boolean,
-  syncLine: string | null,
-): string {
-  const parts: Array<string | null> = [];
-  if (hasData && overview) {
-    if (overview.followers_total != null) parts.push(`${formatCompact(overview.followers_total)} followers`);
-    if (overview.engagements != null) parts.push(`${formatCompact(overview.engagements)} engagements`);
-    if (overview.profile_visits != null) parts.push(`${formatCompact(overview.profile_visits)} profile visits`);
-    parts.push(followerChangeNote(overview));
-  }
-  parts.push(syncLine);
-  return parts.filter(Boolean).join(" · ");
+export function headerLine(overview: PeriodOverview | null | undefined, hasData: boolean, now: number = Date.now()): string {
+  if (!hasData || !overview) return "";
+  const { followers_total, followers_at, engagements, profile_visits, since, captured_at } = overview;
+  const totals = [
+    engagements === null ? null : `${formatCompact(engagements)} engagements`,
+    profile_visits === null ? null : `${formatCompact(profile_visits)} profile visits`,
+  ].filter(Boolean);
+  const followersDay = followers_at && onDay(followers_at, now);
+  return [
+    followers_total === null ? null : [`${formatCompact(followers_total)} followers`, followersDay === "today" ? null : followersDay].filter(Boolean).join(" "),
+    ...totals,
+    totals.length > 0 && since ? coveredNote({ since, until: captured_at }, now) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 type WidgetRun =
@@ -174,6 +164,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [savedAs, setSavedAs] = useState<string | null>(null);
   const [builderTarget, setBuilderTarget] = useState<{ open: boolean; widget: DashboardWidget | null }>({
     open: false,
     widget: null,
@@ -247,9 +238,11 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   }
 
   async function handleExportCsv(widget: DashboardWidget) {
+    setSavedAs(null);
+    setError(null);
     try {
-      const csv = await analyticsApi.exportWidgetCsv(widget.spec, windowDays);
-      downloadCsv(`${widget.title}-${windowDays}d`, csv);
+      const fileName = csvFileName(widget.title, widget.spec.window_days ?? windowDays);
+      setSavedAs(await analyticsApi.exportWidgetCsv(widget.spec, windowDays, fileName));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -375,12 +368,8 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   const localActivity = hasLocalActivity(snapshot.activity_summary);
   const showGettingStarted = !hasData && !customizeMode && !showEmptyWidgets;
   const hasPeriodSnapshot = snapshot.period_overview != null && snapshot.period_overview.source !== "profile_header";
-  const syncBlocked = Boolean(snapshot.sync_status?.blocked);
-  const description = headerLine(
-    snapshot.period_overview,
-    hasData,
-    syncBlocked ? null : syncStatusLine(snapshot.sync_status),
-  );
+  const blocked = blockedLine(snapshot.sync_status);
+  const description = headerLine(snapshot.period_overview, hasData);
 
   return (
     <Page wide>
@@ -411,7 +400,13 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
 
       {tabs}
 
-      {syncBlocked && <Notice tone="warn">{syncStatusLine(snapshot.sync_status)}</Notice>}
+      {blocked && <Notice tone="warn">{blocked}</Notice>}
+
+      {savedAs && (
+        <Notice tone="ok">
+          Saved as <span className="break-all">{savedAs}</span>
+        </Notice>
+      )}
 
       {customizeMode && (
         <Notice tone="info">Drag to reorder or resize. Changes save as you go.</Notice>
@@ -444,7 +439,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
             Your numbers appear here after your first reply or post.
           </EmptyBlock>
           {localActivity && snapshot.activity_summary && (
-            <CollectedActivity activity={snapshot.activity_summary} />
+            <CollectedActivity activity={snapshot.activity_summary} days={snapshot.window_days} />
           )}
         </div>
       ) : snapshot.widgets.length === 0 ? (
@@ -509,7 +504,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
       )}
 
       {!showGettingStarted && !customizeMode && localActivity && snapshot.activity_summary && (
-        <CollectedActivity activity={snapshot.activity_summary} />
+        <CollectedActivity activity={snapshot.activity_summary} days={snapshot.window_days} />
       )}
 
       {!customizeMode && (

@@ -1,5 +1,6 @@
 import { inTauri } from "../lib/api";
-import { serializeWidgetCsv } from "./csv";
+import { downloadInBrowser, serializeWidgetCsv } from "./csv";
+import { daysBefore, PREVIEW_PERIOD_OVERVIEWS, previewActivity, previewCovers } from "./previewPeriods";
 import type {
   AllowedView,
   BuilderRouteStatus,
@@ -8,7 +9,6 @@ import type {
   DashboardSnapshot,
   DashboardWidget,
   EvaluatedWidget,
-  PeriodOverview,
   RepromptResult,
   SyncStatus,
   ViewSchemaInfo,
@@ -27,7 +27,7 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
   }
 }
 
-const PREVIEW_STORAGE_KEY = "sgh-analytics-preview-v3";
+const PREVIEW_STORAGE_KEY = "sgh-analytics-preview-v4";
 
 const PREVIEW_BUILDER_ROUTE: BuilderRouteStatus = {
   configured: false,
@@ -35,47 +35,6 @@ const PREVIEW_BUILDER_ROUTE: BuilderRouteStatus = {
   provider_label: null,
   model_id: null,
   note: "No AI model for charts yet (Settings → AI models). The built-in rules make the chart.",
-};
-
-const PREVIEW_PERIOD_OVERVIEWS: Record<7 | 30, PeriodOverview> = {
-  7: {
-    period_days: 7,
-    period_label: "7D",
-    captured_at: "2026-11-27T10:00:00Z",
-    impressions: 31500,
-    engagements: 1543,
-    engagement_rate: 4.9,
-    profile_visits: 420,
-    followers_total: 4465,
-    follower_delta: 25,
-    followers_since: "2026-11-20T10:00:00Z",
-    new_follows: 29,
-    unfollows: 4,
-    likes: 810,
-    replies: 145,
-    reposts: 52,
-    bookmarks: 132,
-    source: "dom_fallback",
-  },
-  30: {
-    period_days: 30,
-    period_label: "4W",
-    captured_at: "2026-11-27T10:00:00Z",
-    impressions: 142300,
-    engagements: 5976,
-    engagement_rate: 4.2,
-    profile_visits: 1800,
-    followers_total: 4465,
-    follower_delta: 127,
-    followers_since: "2026-10-28T10:00:00Z",
-    new_follows: 160,
-    unfollows: 33,
-    likes: 3120,
-    replies: 540,
-    reposts: 215,
-    bookmarks: 488,
-    source: "dom_fallback",
-  },
 };
 
 interface PreviewPostRow {
@@ -90,17 +49,17 @@ interface PreviewPostRow {
   actions_bundle: "like+reply" | "reply-only" | "quote" | "ogc" | "external";
   viral_format_name: string;
   archetype: string;
-  edit_distance: number;
+  edit_distance: number | null;
   timing_bucket: "<15m" | "15-60m" | "1-3h" | ">3h" | "unknown";
   follower_tier: "<1k" | "1k-10k" | "10k-100k" | "100k+" | "unknown";
-  impressions: number;
-  likes: number;
-  replies: number;
-  reposts: number;
-  bookmarks: number;
+  impressions: number | null;
+  likes: number | null;
+  replies: number | null;
+  reposts: number | null;
+  bookmarks: number | null;
   profile_visits?: number | null;
   link_clicks?: number | null;
-  engagement_rate: number;
+  engagement_rate: number | null;
   is_external: number;
 }
 
@@ -109,7 +68,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1001",
     draft_kind: "reply",
     day: "2026-11-05",
-    week: "2026-W45",
+    week: "2026-W44",
     post_text: "Shipping local-first beats waiting for another cloud SaaS auth migration.",
     context_text: "Why are desktop tools suddenly feeling faster than web apps again?",
     context_author: "patio11",
@@ -134,7 +93,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1002",
     draft_kind: "reply",
     day: "2026-11-10",
-    week: "2026-W46",
+    week: "2026-W45",
     post_text: "Half of AI growth advice is just repackaged spam. Good replies still look human.",
     context_text: "Unpopular opinion: automated engagement kills accounts faster than silence.",
     context_author: "levelsio",
@@ -159,7 +118,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1003",
     draft_kind: "ogc",
     day: "2026-11-15",
-    week: "2026-W46",
+    week: "2026-W45",
     post_text: "3 lessons after replacing 4 SaaS dashboards with one local SQLite file:\n1. Zero latency\n2. Own your schema\n3. Reprompt any chart live.",
     context_text: "",
     context_author: "",
@@ -184,7 +143,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1004",
     draft_kind: "reply",
     day: "2026-11-23",
-    week: "2026-W48",
+    week: "2026-W47",
     post_text: "The real moat is taste plus edit distance — not prompt length.",
     context_text: "Everyone has access to the exact same frontier models now. What still separates winners?",
     context_author: "swyx",
@@ -207,7 +166,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1005",
     draft_kind: "reply",
     day: "2026-11-24",
-    week: "2026-W48",
+    week: "2026-W47",
     post_text: "Agreed, though I'd still keep a manual kill switch handy.",
     context_text: "Should creator tools ever post while you sleep?",
     context_author: "dan_abramov",
@@ -230,7 +189,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1006",
     draft_kind: "ogc",
     day: "2026-11-25",
-    week: "2026-W48",
+    week: "2026-W47",
     post_text: "Hot take: if you cannot inspect why a recommendation fired, it is not a learning loop — it is drift.",
     context_text: "",
     context_author: "",
@@ -253,7 +212,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1007",
     draft_kind: "external",
     day: "2026-11-25",
-    week: "2026-W48",
+    week: "2026-W47",
     post_text: "Quick coffee walk before diving into Phase 4 charts.",
     context_text: "",
     context_author: "",
@@ -261,7 +220,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     actions_bundle: "external",
     viral_format_name: "None",
     archetype: "none",
-    edit_distance: 0,
+    edit_distance: null,
     timing_bucket: "unknown",
     follower_tier: "unknown",
     impressions: 620,
@@ -276,7 +235,7 @@ const SAMPLE_POSTS: PreviewPostRow[] = [
     platform_post_id: "1008",
     draft_kind: "reply",
     day: "2026-11-26",
-    week: "2026-W48",
+    week: "2026-W47",
     post_text: "We benchmarked replying under 15m vs 3h later — 5x impression lift on the same voice.",
     context_text: "Does reply timing actually matter on X anymore?",
     context_author: "gregisenberg",
@@ -330,7 +289,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: null,
         limit: 1,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Account impressions for selected period", value_field: "total_impressions", format: "number" },
       },
     },
@@ -347,7 +306,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: null,
         limit: 1,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Account engagement rate for selected period", value_field: "avg_engagement_rate", format: "percent" },
       },
     },
@@ -364,7 +323,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: null,
         limit: 1,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Followers gained or lost in this period", value_field: "net_followers", format: "signed" },
       },
     },
@@ -378,11 +337,11 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         group_by: [],
         metrics: [{ column: "platform_post_id", agg: "count", alias: "reply_count" }],
         select_columns: [],
-        filters: [{ column: "draft_kind", op: "in", value: ["reply", "quote"] }],
+        filters: [{ column: "draft_kind", op: "eq", value: "reply" }],
         sort: null,
         limit: 1,
-        window_days: 30,
-        options: { subtitle: "Tracked replies & quotes", value_field: "reply_count", format: "number" },
+        window_days: null,
+        options: { subtitle: "Replies that you sent", value_field: "reply_count", format: "number" },
       },
     },
     {
@@ -395,11 +354,11 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         group_by: [],
         metrics: [{ column: "platform_post_id", agg: "count", alias: "ogc_count" }],
         select_columns: [],
-        filters: [{ column: "draft_kind", op: "eq", value: "ogc" }],
+        filters: [{ column: "draft_kind", op: "in", value: ["ogc", "quote"] }],
         sort: null,
         limit: 1,
-        window_days: 30,
-        options: { subtitle: "Your own posts", value_field: "ogc_count", format: "number" },
+        window_days: null,
+        options: { subtitle: "Your own posts, quotes and threads", value_field: "ogc_count", format: "number" },
       },
     },
     {
@@ -412,11 +371,11 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         group_by: [],
         metrics: [{ column: "impressions", agg: "avg", alias: "avg_reply_impressions" }],
         select_columns: [],
-        filters: [{ column: "draft_kind", op: "in", value: ["reply", "quote"] }],
+        filters: [{ column: "draft_kind", op: "eq", value: "reply" }],
         sort: null,
         limit: 1,
-        window_days: 30,
-        options: { subtitle: "Average reach per published reply", value_field: "avg_reply_impressions", format: "number" },
+        window_days: null,
+        options: { subtitle: "Average impressions of one reply", value_field: "avg_reply_impressions", format: "number" },
       },
     },
     {
@@ -432,7 +391,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: { column: "day", dir: "asc" },
         limit: 120,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Impressions of each day by AI model", x_field: "day", y_field: "impressions", series_field: "model_family", format: "number" },
       },
     },
@@ -454,7 +413,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 10,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Average impressions, engagement and edits", x_field: "model_family", y_field: "avg_impressions", format: "number" },
       },
     },
@@ -474,7 +433,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 40,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Average impressions by age of the post and followers of its author", x_field: "timing_bucket", y_field: "follower_tier", value_field: "avg_impressions", format: "number" },
       },
     },
@@ -495,7 +454,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 12,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Average impressions of replies, quotes and posts", x_field: "actions_bundle", y_field: "avg_impressions", format: "number" },
       },
     },
@@ -517,7 +476,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [],
         sort: { column: "avg_impressions", dir: "desc" },
         limit: 20,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Which templates work best" },
       },
     },
@@ -547,7 +506,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         filters: [{ column: "tier", op: "in", value: ["winner", "flop"] }],
         sort: { column: "impressions", dir: "desc" },
         limit: 20,
-        window_days: 30,
+        window_days: null,
         options: { subtitle: "Top 10% and bottom 10% posts with text & context", gallery_mode: true },
       },
     },
@@ -623,7 +582,8 @@ function saveStore(store: PreviewStore): void {
   }
 }
 
-function rowsForPreviewView(view: AllowedView): Array<Record<string, unknown>> {
+function rowsForPreviewView(view: AllowedView, windowDays: number): Array<Record<string, unknown>> {
+  const posts = SAMPLE_POSTS.filter((p) => p.day >= daysBefore(windowDays).slice(0, 10));
   if (view === "v_analytics_account_overview") {
     return [
       { ...PREVIEW_PERIOD_OVERVIEWS[7], day: PREVIEW_PERIOD_OVERVIEWS[7].captured_at.slice(0, 10) },
@@ -631,18 +591,18 @@ function rowsForPreviewView(view: AllowedView): Array<Record<string, unknown>> {
     ];
   }
   if (view === "v_analytics_timing_tier") {
-    return SAMPLE_POSTS.filter((p) => p.draft_kind === "reply" || p.draft_kind === "quote").map((p) => ({ ...p }));
+    return posts.filter((p) => p.draft_kind === "reply" || p.draft_kind === "quote").map((p) => ({ ...p }));
   }
   if (view === "v_analytics_by_format") {
-    return SAMPLE_POSTS.filter((p) => p.draft_kind === "ogc").map((p) => ({
+    return posts.filter((p) => p.draft_kind === "ogc").map((p) => ({
       ...p,
       observed_win_rate: 0.34,
       personal_win_rate: 0.42,
     }));
   }
   if (view === "v_analytics_winners_flops") {
-    const sorted = [...SAMPLE_POSTS].sort((a, b) => b.impressions - a.impressions);
-    const k = Math.max(1, Math.ceil(sorted.length * 0.25));
+    const sorted = [...posts].sort((a, b) => (b.impressions ?? 0) - (a.impressions ?? 0));
+    const k = Math.ceil(sorted.length / 10);
     return sorted.map((p, idx) => ({
       ...p,
       tier: idx < k ? "winner" : idx >= sorted.length - k ? "flop" : "middle",
@@ -650,7 +610,7 @@ function rowsForPreviewView(view: AllowedView): Array<Record<string, unknown>> {
       total_posts: sorted.length,
     }));
   }
-  return SAMPLE_POSTS.map((p) => ({ ...p }));
+  return posts.map((p) => ({ ...p }));
 }
 
 export function validatePreviewSpec(rawJson: string): WidgetSpec {
@@ -672,18 +632,17 @@ export function validatePreviewSpec(rawJson: string): WidgetSpec {
   const spec = parsed as unknown as WidgetSpec;
   if (!spec.title?.trim()) throw new Error("widget title is required");
   if ((spec.limit ?? 50) > 500 || (spec.limit ?? 50) < 1) throw new Error("widget row limit must be 1..500");
+  spec.window_days ??= null;
   if ((spec.window_days ?? 30) > 365 || (spec.window_days ?? 30) < 1) throw new Error("widget window_days must be 1..365");
   return spec;
 }
 
 export function evaluatePreviewSpec(spec: WidgetSpec, windowDays?: number): WidgetQueryResult {
-  const effWindow = windowDays ?? spec.window_days ?? 30;
-  let rows = rowsForPreviewView(spec.view);
+  const effWindow = spec.window_days ?? windowDays ?? 30;
+  let rows = rowsForPreviewView(spec.view, effWindow);
   if (spec.view === "v_analytics_account_overview") {
     const canonPeriod = effWindow <= 7 ? 7 : 30;
     rows = rows.filter((r) => Number(r.period_days) === canonPeriod);
-  } else if (effWindow <= 7) {
-    rows = rows.filter((r) => String(r.day ?? "2026-11-26") >= "2026-11-20");
   }
   for (const f of spec.filters ?? []) {
     rows = rows.filter((r) => {
@@ -776,6 +735,7 @@ export function evaluatePreviewSpec(spec: WidgetSpec, windowDays?: number): Widg
     row_count: outRows.length,
     truncated,
     window_days: effWindow,
+    covers: previewCovers(spec, effWindow),
     executed_view: spec.view,
   };
 }
@@ -802,19 +762,23 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
     return null;
   };
 
+  const days = Number(/(\d+) ?d(?:ays?)?\b/.exec(lower)?.[1]) || null;
   let spec: WidgetSpec;
   if (currentSpec) {
     spec = JSON.parse(JSON.stringify(currentSpec)) as WidgetSpec;
     const ct = detectChart();
     if (ct) spec.chart_type = ct;
-    if (lower.includes("7 day") || lower.includes("7d")) spec.window_days = 7;
-    if (lower.includes("30 day") || lower.includes("30d")) spec.window_days = 30;
-    if (lower.includes("claude only") || lower.includes("filter to claude")) {
+    spec.window_days = days ?? spec.window_days;
+    if (/claude only|only claude|filter to claude/.test(lower)) {
       spec.filters = [...spec.filters.filter((f) => f.column !== "model_family"), { column: "model_family", op: "eq", value: "Claude" }];
     }
     if (lower.includes("rename to ")) {
       spec.title = trimmed.slice(lower.indexOf("rename to ") + 10).trim();
     }
+  } else if (lower.includes("heatmap") || lower.includes("template")) {
+    const starter = starterWidgetSpecs().find((widget) => widget.title === (lower.includes("heatmap") ? "Reply Time and Author Size" : "Posts by Template"));
+    if (!starter) throw new Error("the preview has no such starter chart");
+    spec = { ...starter.spec, chart_type: detectChart() ?? "bar", window_days: days };
   } else if (lower.includes("scatter")) {
     spec = {
       title: "Your Edits and Impressions",
@@ -826,7 +790,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
       filters: [],
       sort: { column: "impressions", dir: "desc" },
       limit: 50,
-      window_days: windowDays ?? 30,
+      window_days: days,
       options: { x_field: "edit_distance", y_field: "impressions", series_field: "model_family", subtitle: "Each dot is one post" },
     };
   } else if (lower.includes("funnel")) {
@@ -840,7 +804,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
       filters: [],
       sort: { column: "impressions", dir: "desc" },
       limit: 10,
-      window_days: windowDays ?? 30,
+      window_days: days,
       options: { x_field: "actions_bundle", y_field: "impressions", value_field: "impressions" },
     };
   } else if (lower.includes("week") || lower.includes("trend") || lower.includes("over time")) {
@@ -855,7 +819,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
       filters: lower.includes("reply") ? [{ column: "draft_kind", op: "eq", value: "reply" }] : [],
       sort: { column: timeCol, dir: "asc" },
       limit: 120,
-      window_days: windowDays ?? 30,
+      window_days: days,
       options: { x_field: timeCol, y_field: "impressions", series_field: "model_family", subtitle: `Grouped by ${timeCol} and model` },
     };
   } else {
@@ -872,18 +836,19 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
       filters: [],
       sort: { column: "avg_impressions", dir: "desc" },
       limit: 10,
-      window_days: windowDays ?? 30,
+      window_days: days,
       options: { x_field: "model_family", y_field: "avg_impressions" },
     };
   }
 
+  const preview = evaluatePreviewSpec(spec, windowDays);
   return {
     spec,
-    preview: evaluatePreviewSpec(spec, windowDays),
+    preview,
     source_prompt: trimmed,
     generated_by: "local_planner",
     route_status: PREVIEW_BUILDER_ROUTE,
-    summary: `Data of the last ${spec.window_days} days.`,
+    summary: `Data of the last ${preview.window_days} days.`,
   };
 }
 
@@ -954,19 +919,9 @@ export const analyticsApi = {
       window_days: windowDays,
       period_overview: PREVIEW_PERIOD_OVERVIEWS[windowDays <= 7 ? 7 : 30],
       activity_summary: {
-        scouted_posts: 24,
-        evaluated_posts: 24,
-        queued_posts: 6,
-        drafted_replies: 6,
+        ...previewActivity(windowDays),
         published_replies: SAMPLE_POSTS.filter((p) => p.draft_kind === "reply" || p.draft_kind === "quote").length,
-        drafted_ogc: 3,
         published_ogc: SAMPLE_POSTS.filter((p) => p.draft_kind === "ogc").length,
-        engagement_actions: 14,
-        likes_given: 9,
-        bookmarks_saved: 3,
-        reposts_made: 1,
-        follows_made: 1,
-        quotes_made: 0,
         synced_post_snapshots: SAMPLE_POSTS.length,
         synced_account_snapshots: 3,
         unsynced_published_posts: 0,
@@ -1164,8 +1119,9 @@ export const analyticsApi = {
     return previewReprompt(prompt, currentSpec ?? null, windowDays);
   },
 
-  async exportWidgetCsv(spec: WidgetSpec, windowDays?: number): Promise<string> {
-    if (inTauri()) return invokeCmd("analytics_export_widget_csv", { spec, windowDays: windowDays ?? null });
-    return serializeWidgetCsv(evaluatePreviewSpec(spec, windowDays));
+  async exportWidgetCsv(spec: WidgetSpec, windowDays: number, fileName: string): Promise<string | null> {
+    if (inTauri()) return invokeCmd("analytics_export_widget_csv", { spec, windowDays, fileName });
+    downloadInBrowser(fileName, serializeWidgetCsv(evaluatePreviewSpec(spec, windowDays)));
+    return fileName;
   },
 };

@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { serializeWidgetCsv } from "./csv";
 
 const exportCell = (value: string | number) =>
-  serializeWidgetCsv({ columns: ["a"], rows: [{ a: value }], row_count: 1, truncated: false, window_days: 30, executed_view: "" }).slice("a\r\n".length);
+  serializeWidgetCsv({ columns: ["a"], rows: [{ a: value }], row_count: 1, truncated: false, window_days: 30, covers: null, executed_view: "" }).slice("a\r\n".length);
 
 it("exports each number as a number", () => {
   expect(exportCell(-0.00000029)).toBe("-2.9e-7");
