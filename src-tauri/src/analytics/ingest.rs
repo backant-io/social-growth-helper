@@ -263,11 +263,7 @@ pub fn ingest_account_period_metrics(
         .period_label
         .clone()
         .unwrap_or_else(|| if canonical == 7 { "7D".into() } else { "30D".into() });
-    let follower_delta = m.follower_delta.or_else(|| match (m.new_follows, m.unfollows) {
-        (Some(n), Some(u)) => Some(n - u),
-        (Some(n), None) => Some(n),
-        _ => None,
-    });
+    let follower_delta = m.follower_delta.or_else(|| Some(m.new_follows? - m.unfollows?));
     let captured_at = format_unix(now);
     conn.execute(
         "INSERT INTO analytics_period_snapshots
@@ -331,9 +327,6 @@ fn has_recent_snapshot(conn: &Connection, profile_id: &str, post_id: &str, since
     Ok(hit.is_some())
 }
 
-/// Stores follower count and the public counters of recent own posts from a profile page (`/handle` or
-/// `/handle/with_replies`). Posts seen in the last three hours are not stored again. Returns how many post
-/// snapshots were written.
 pub fn ingest_profile_page(conn: &Connection, profile_id: &str, dom: &serde_json::Value, now: i64, window_days: i64) -> AppResult<usize> {
     let timeline = parse_profile_timeline(dom);
     if let Some(h) = &timeline.handle {
@@ -344,8 +337,10 @@ pub fn ingest_profile_page(conn: &Connection, profile_id: &str, dom: &serde_json
         store_account_snapshot(conn, profile_id, None, None, None, timeline.followers_total, &serde_json::json!({ "source": "profile_header" }))?;
         stored += 1;
     }
+    let own_handle = profile_handle(conn, profile_id)?;
+    let is_own = |post: &PostMetrics| own_handle.as_deref().zip(post.author.as_deref()).is_some_and(|(own, author)| own.eq_ignore_ascii_case(author));
     let cutoff = now - window_days * 86_400;
-    for post in timeline.posts {
+    for post in timeline.posts.into_iter().filter(is_own) {
         if post.posted_at.as_deref().and_then(parse_rfc3339_unix).is_some_and(|ts| ts < cutoff) {
             continue;
         }
@@ -457,7 +452,7 @@ mod tests {
         let private = PostMetrics { profile_visits: Some(64), link_clicks: Some(17), ..metrics(Some(4200), 88) };
         assert!(ingest_post_metrics(&conn, &pid, &item, &private, now - 5 * 3600).unwrap());
         conn.execute("UPDATE analytics_snapshots SET captured_at = ?1", [format_unix(now - 5 * 3600)]).unwrap();
-        let sweep = json!({ "posts": [{ "id": "9001", "postedAt": format_unix(now - 2 * 3600), "views": "5.4K Views", "likes": "140 Likes" }] });
+        let sweep = json!({ "handle": "pavel", "posts": [{ "id": "9001", "handle": "pavel", "postedAt": format_unix(now - 2 * 3600), "views": "5.4K Views", "likes": "140 Likes" }] });
         assert_eq!(ingest_profile_page(&conn, &pid, &sweep, now, 30).unwrap(), 1);
         let shown: (i64, i64, i64) = conn
             .query_row("SELECT impressions, profile_visits, link_clicks FROM v_analytics_post_performance WHERE platform_post_id = '9001'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -487,9 +482,9 @@ mod tests {
             "handle": "pavel",
             "followersText": "4,510 Followers",
             "posts": [
-                { "id": "9001", "text": "sharp reply", "postedAt": recent, "views": "5.4K Views", "likes": "140 Likes" },
-                { "id": "9999", "text": "Posted manually from phone", "postedAt": recent, "views": "1.1K Views", "likes": "25 Likes" },
-                { "id": "7777", "text": "Too old", "postedAt": old, "views": "300 Views", "likes": "5 Likes" }
+                { "id": "9001", "handle": "pavel", "text": "sharp reply", "postedAt": recent, "views": "5.4K Views", "likes": "140 Likes" },
+                { "id": "9999", "handle": "pavel", "text": "Posted manually from phone", "postedAt": recent, "views": "1.1K Views", "likes": "25 Likes" },
+                { "id": "7777", "handle": "pavel", "text": "Too old", "postedAt": old, "views": "300 Views", "likes": "5 Likes" }
             ]
         });
         assert_eq!(ingest_profile_page(&conn, &pid, &dom, now, 30).unwrap(), 3, "followers plus two recent posts");

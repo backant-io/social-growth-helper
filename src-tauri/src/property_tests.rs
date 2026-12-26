@@ -102,8 +102,9 @@ proptest! {
             rows: rows.iter().map(|row| columns.iter().cloned().zip(row.iter().cloned()).collect()).collect(),
             row_count: rows.len(),
             columns,
-            truncated: false,
+            total_rows: 0,
             window_days: 7,
+            covers: None,
             executed_view: String::new(),
         };
         let opened = read_csv(&to_csv(&result));

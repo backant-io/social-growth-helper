@@ -4,7 +4,7 @@ import { InsightCard } from "./InsightCard";
 import { learningApi } from "./api";
 import { diffSummary, targetLabel } from "./model";
 import type { ChangelogEntry, ExampleInfo, Insight, LearningOverview, Patch, ReflectionMode, Signals, VersionInfo } from "./types";
-import { Disclosure, EmptyBlock, LoadingBlock, Notice } from "../components/ui";
+import { btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Modal, Notice } from "../components/ui";
 import { btn, panel } from "./ui";
 
 interface Props {
@@ -107,6 +107,7 @@ function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean
   const [changelog, setChangelog] = useState<ChangelogEntry[]>([]);
   const [examples, setExamples] = useState<ExampleInfo[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [goBackTo, setGoBackTo] = useState<number | null>(null);
 
   useEffect(() => {
     Promise.all([learningApi.rubricVersions(), learningApi.changelog(), learningApi.examples()])
@@ -122,6 +123,35 @@ function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean
   return (
     <div className="space-y-4">
       {loadError && <p role="alert" className="text-sm text-red-600">{loadError}</p>}
+      {goBackTo !== null && (
+        <Modal
+          title={`Go back to version ${goBackTo}?`}
+          onClose={() => setGoBackTo(null)}
+          actions={
+            <>
+              <button type="button" className={btn} onClick={() => setGoBackTo(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-autofocus
+                className={btnPrimary}
+                onClick={() => {
+                  setGoBackTo(null);
+                  void run(async () => {
+                    await learningApi.rollbackRubric(goBackTo);
+                    return `Rolled back to version ${goBackTo}.`;
+                  });
+                }}
+              >
+                Go back
+              </button>
+            </>
+          }
+        >
+          <p className="text-sm">Scout then uses this version. Newer versions stay in the list.</p>
+        </Modal>
+      )}
 
       <section className={panel} aria-label="Scout rubric versions">
         <h2 className="font-display text-lg font-semibold tracking-tight">Scout rubric</h2>
@@ -143,14 +173,7 @@ function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean
                         type="button"
                         className={btn}
                         disabled={busy}
-                        onClick={() => {
-                          if (window.confirm(`Go back to scout rubric version ${v.version}? Newer versions stay in history.`)) {
-                            void run(async () => {
-                              await learningApi.rollbackRubric(v.version);
-                              return `Rolled back to version ${v.version}.`;
-                            });
-                          }
-                        }}
+                        onClick={() => setGoBackTo(v.version)}
                       >
                         Roll back to this
                       </button>

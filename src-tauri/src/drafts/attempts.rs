@@ -9,6 +9,7 @@ use serde::Serialize;
 
 const REPEAT_WINDOW_SECS: i64 = 86_400;
 const LINK_SEARCH_SECS: i64 = 7 * 86_400;
+pub const LATER_THREAD_PARTS: &str = "SELECT draft_id FROM publish_attempts WHERE kind = 'post' AND target_post_id <> '' AND outcome = 'on_x'";
 pub const REPLIES_TAB: &str = "/with_replies";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

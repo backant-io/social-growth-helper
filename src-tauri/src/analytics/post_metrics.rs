@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PostMetrics {
     pub platform_post_id: String,
+    pub author: Option<String>,
     pub text: Option<String>,
     pub posted_at: Option<String>,
     pub is_reply: bool,
@@ -206,13 +207,11 @@ pub fn compute_engagement_rate(
     reposts: Option<i64>,
     bookmarks: Option<i64>,
 ) -> Option<f64> {
-    let imp = impressions?;
-    if imp <= 0 {
-        return Some(0.0);
-    }
-    let eng = explicit_engagements.unwrap_or_else(|| {
-        likes.unwrap_or(0) + replies.unwrap_or(0) + reposts.unwrap_or(0) + bookmarks.unwrap_or(0)
-    });
+    let imp = impressions.filter(|views| *views > 0)?;
+    let eng = match explicit_engagements {
+        Some(total) => total,
+        None => likes? + replies? + reposts? + bookmarks.unwrap_or(0),
+    };
     Some(((eng as f64 / imp as f64) * 10000.0).round() / 100.0)
 }
 
@@ -250,6 +249,16 @@ mod tests {
         assert_eq!(m.profile_visits, Some(64));
         assert_eq!(m.link_clicks, Some(17));
         assert_eq!(m.engagement_rate, Some(3.5));
+    }
+
+    #[test]
+    fn a_rate_needs_views_and_each_public_counter() {
+        let rate = |views, total, likes, replies| compute_engagement_rate(views, total, likes, replies, Some(0), None);
+        assert_eq!(rate(Some(1000), None, Some(40), Some(10)), Some(5.0), "the bookmarks are not on each page of X");
+        assert_eq!(rate(Some(1000), Some(60), None, None), Some(6.0));
+        assert_eq!(rate(Some(1000), None, Some(40), None), None, "unknown replies are not 0 replies");
+        assert_eq!(rate(Some(0), None, Some(0), Some(0)), None);
+        assert_eq!(rate(None, None, Some(40), Some(10)), None);
     }
 
     #[test]

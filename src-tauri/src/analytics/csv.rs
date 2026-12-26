@@ -65,8 +65,9 @@ mod tests {
             columns: vec!["text".into(), "formula".into(), "delta".into()],
             rows: vec![r1],
             row_count: 1,
-            truncated: false,
+            total_rows: 1,
             window_days: 30,
+            covers: None,
             executed_view: "v_analytics_post_performance".into(),
         };
         let csv = to_csv(&res);

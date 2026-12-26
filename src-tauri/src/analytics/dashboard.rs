@@ -275,7 +275,7 @@ pub fn evaluate_layout(
                     filters: vec![],
                     sort: None,
                     limit: 10,
-                    window_days: window_override_days.unwrap_or(30),
+                    window_days: None,
                     options: Default::default(),
                 };
                 out.push(EvaluatedWidget {
@@ -570,7 +570,7 @@ mod tests {
                 filters: vec![],
                 sort: None,
                 limit: 10,
-                window_days: 7,
+                window_days: Some(7),
                 options: WidgetOptions::default(),
             },
             Some(WidgetPosition { x: 0, y: 12, w: 6, h: 2 }),
@@ -690,7 +690,7 @@ mod tests {
         assert!(sched.items.iter().any(|i| i.platform_post_id == "90002" && i.draft_kind == "ogc"));
 
         // Activity summary reflects local + unsynced counts accurately.
-        let summary = crate::analytics::commands::compute_activity_summary(&conn, &pid).unwrap();
+        let summary = crate::analytics::commands::compute_activity_summary(&conn, &pid, 30).unwrap();
         assert_eq!(summary.scouted_posts, 1);
         assert_eq!(summary.published_replies, 1);
         assert_eq!(summary.published_ogc, 1);
@@ -717,7 +717,7 @@ mod tests {
             find_after("Avg Impressions / Reply").data.as_ref().unwrap().rows[0]["avg_reply_impressions"],
             serde_json::json!(2500.0)
         );
-        let summary_after = crate::analytics::commands::compute_activity_summary(&conn, &pid).unwrap();
+        let summary_after = crate::analytics::commands::compute_activity_summary(&conn, &pid, 30).unwrap();
         assert_eq!(summary_after.synced_post_snapshots, 1);
         assert_eq!(summary_after.unsynced_published_posts, 1);
     }

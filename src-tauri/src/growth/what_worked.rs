@@ -3,6 +3,7 @@
 //! Surfaces the posts that worked and the ones that didn't, plus up to three plain-sentence patterns.
 //! Reads SQLite only.
 
+use super::depth::{depth_among, depth_per_1k};
 use super::profiles::hook_kind;
 use crate::error::{AppError, AppResult};
 use crate::formats::detect::PostMetrics;
@@ -17,17 +18,6 @@ const DIDNT_AT: f64 = 0.8;
 const EARLY_BELOW: usize = 10;
 const MIN_GROUP: usize = 2;
 
-/// Same spirit as Research `Sample.weighted`: replies and saves beat likes; reposts still count.
-pub(super) fn depth_weighted(p: &OwnPost) -> f64 {
-    5.0 * p.replies as f64 + p.reposts as f64 + 3.5 * p.bookmarks as f64 + 0.7 * p.likes as f64
-}
-
-/// Depth engagement per 1k impressions so reach alone cannot dominate the rank.
-fn depth_per_1k(p: &OwnPost) -> Option<f64> {
-    let impressions = p.impressions.filter(|&v| v > 0)?;
-    Some(depth_weighted(p) * 1000.0 / impressions as f64)
-}
-
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct OwnPost {
     pub platform_post_id: String,
@@ -41,10 +31,10 @@ pub struct OwnPost {
     pub has_media: Option<bool>,
     pub answered_first_hour: Option<bool>,
     pub impressions: Option<i64>,
-    pub likes: i64,
-    pub replies: i64,
-    pub reposts: i64,
-    pub bookmarks: i64,
+    pub likes: Option<i64>,
+    pub replies: Option<i64>,
+    pub reposts: Option<i64>,
+    pub bookmarks: Option<i64>,
     pub mature: bool,
     pub score: Option<f64>,
 }
@@ -85,14 +75,14 @@ fn first_hour_answered(conn: &Connection, profile_id: &str, post_id: &str) -> Ap
     Ok(Some(times.iter().filter_map(|t| parse_ts(t)).any(|t| t - start <= super::first_hour::HOT_SECS)))
 }
 
-/// Every own post with stats, best snapshot each (mature first, then newest).
 pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OwnPost>, Option<String>)> {
     let handle = crate::analytics::ingest::profile_handle(conn, profile_id)?.unwrap_or_default();
     let mut st = conn.prepare(
-        "SELECT s.platform_post_id, s.draft_id, s.impressions, s.likes, s.replies, s.reposts, s.bookmarks, s.age_hours, s.raw_json, s.captured_at
+        "SELECT s.platform_post_id, s.draft_id, known.impressions, known.likes, known.replies, known.reposts, known.bookmarks, s.age_hours, s.raw_json, s.captured_at
          FROM analytics_snapshots s
-         WHERE s.profile_id = ?1 AND s.scope = 'post' AND s.draft_kind IN ('ogc', 'external') AND s.platform_post_id IS NOT NULL
-         ORDER BY s.platform_post_id, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC",
+         JOIN v_analytics_post_performance known ON known.profile_id = s.profile_id AND known.platform_post_id = s.platform_post_id
+         WHERE s.profile_id = ?1 AND s.scope = 'post' AND s.draft_kind IN ('ogc', 'external') AND known.draft_kind IN ('ogc', 'external')
+         ORDER BY s.platform_post_id, s.impressions IS NULL, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC",
     )?;
     type Row = (String, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<f64>, Option<String>, String);
     let rows: Vec<Row> = st
@@ -147,19 +137,20 @@ pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OwnPost>, Opt
             template_from,
             has_media,
             impressions,
-            likes: likes.unwrap_or(0),
-            replies: replies.unwrap_or(0),
-            reposts: reposts.unwrap_or(0),
-            bookmarks: bookmarks.unwrap_or(0),
+            likes,
+            replies,
+            reposts,
+            bookmarks,
             mature: age.is_some_and(|a| a >= MATURE_AGE_HOURS) && impressions.is_some(),
             score: None,
         });
     }
-    let mut base: Vec<f64> = out.iter().filter(|p| p.mature).filter_map(depth_per_1k).collect();
+    let depth = depth_among(&out);
+    let mut base: Vec<f64> = out.iter().filter(|p| p.mature).filter_map(|p| depth_per_1k(p, &depth)).collect();
     if base.len() >= MIN_BASELINE_ITEMS {
         if let Some(m) = median(&mut base).filter(|m| *m > 0.0) {
             for p in out.iter_mut().filter(|p| p.mature) {
-                p.score = depth_per_1k(p).map(|d| ((d / m) * 10.0).round() / 10.0);
+                p.score = depth_per_1k(p, &depth).map(|d| ((d / m) * 10.0).round() / 10.0);
             }
         }
     }
@@ -309,7 +300,7 @@ pub fn patterns(posts: &[OwnPost]) -> Vec<Pattern> {
             found.push((strength(r), Pattern { text, template_id: None }));
         }
     }
-    if let Some((a, b)) = split(&scored, |p| p.answered_first_hour, |p| p.replies as f64) {
+    if let Some((a, b)) = split(&scored, |p| p.answered_first_hour, |p| p.replies.map_or(0.0, |n| n as f64)) {
         let r = ratio(a, b);
         if r >= 1.3 {
             found.push((r, Pattern { text: "Posts you replied to in the first hour got more replies.".into(), template_id: None }));
@@ -351,11 +342,12 @@ pub fn own_candidate(conn: &Connection, profile_id: &str, post_id: &str) -> AppR
     let (posts, _) = load(conn, profile_id)?;
     let p = posts.into_iter().find(|p| p.platform_post_id == post_id).ok_or_else(|| AppError::Validation("that post has no stats yet".into()))?;
     let handle = crate::analytics::ingest::profile_handle(conn, profile_id)?.ok_or_else(|| AppError::Validation("Your X handle is not known yet. Sync Analytics first.".into()))?;
+    let count = |known: Option<i64>| known.unwrap_or(0).max(0) as u64;
     let input = PostInput {
         platform_post_id: p.platform_post_id,
         author_handle: handle,
         text: p.text,
-        metrics: PostMetrics { likes: p.likes.max(0) as u64, reposts: p.reposts.max(0) as u64, replies: p.replies.max(0) as u64, bookmarks: p.bookmarks.max(0) as u64, views: p.impressions.map(|v| v.max(0) as u64) },
+        metrics: PostMetrics { likes: count(p.likes), reposts: count(p.reposts), replies: count(p.replies), bookmarks: count(p.bookmarks), views: p.impressions.map(|v| v.max(0) as u64) },
         posted_at: p.posted_at,
         ..Default::default()
     };
@@ -407,10 +399,10 @@ mod tests {
             has_media: media,
             answered_first_hour: None,
             impressions: Some(100),
-            likes: 0,
-            replies: 0,
-            reposts: 0,
-            bookmarks: 0,
+            likes: Some(0),
+            replies: Some(0),
+            reposts: Some(0),
+            bookmarks: Some(0),
             mature: true,
             score: Some(score),
         }
@@ -814,31 +806,5 @@ mod tests {
             post(1.0, None, "Plain B"),
         ];
         assert!(patterns(&lonely_story).iter().all(|x| !x.text.contains("Story")), "one story post is not a pattern");
-    }
-
-    #[test]
-    fn depth_per_1k_matches_research_weighted_spirit() {
-        let p = OwnPost {
-            platform_post_id: "x".into(),
-            text: "x".into(),
-            posted_at: None,
-            url: String::new(),
-            template_id: None,
-            template_name: None,
-            template_from: None,
-            has_media: None,
-            answered_first_hour: None,
-            impressions: Some(1000),
-            likes: 10,
-            replies: 4,
-            reposts: 2,
-            bookmarks: 3,
-            mature: true,
-            score: None,
-        };
-        // 5*4 + 2 + 3.5*3 + 0.7*10 = 20+2+10.5+7 = 39.5 per 1k (matches Research Sample.weighted)
-        assert!((depth_weighted(&p) - 39.5).abs() < 1e-9);
-        assert!((depth_per_1k(&p).unwrap() - 39.5).abs() < 1e-9);
-        assert!(depth_per_1k(&OwnPost { impressions: Some(0), ..p.clone() }).is_none());
     }
 }

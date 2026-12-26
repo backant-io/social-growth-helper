@@ -2,7 +2,7 @@
 
 use super::spec::{
     AggFn, AllowedView, ChartType, FilterOp, SortDir, WidgetFilter, WidgetMetric, WidgetOptions,
-    WidgetPosition, WidgetSort, WidgetSpec,
+    WidgetPosition, WidgetSort, WidgetSpec, MAX_WIDGET_ROWS,
 };
 
 #[derive(Debug, Clone)]
@@ -32,7 +32,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: None,
                 limit: 1,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Account impressions for selected period".into()),
                     value_field: Some("total_impressions".into()),
@@ -58,7 +58,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: None,
                 limit: 1,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Account engagement rate for selected period".into()),
                     value_field: Some("avg_engagement_rate".into()),
@@ -84,7 +84,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: None,
                 limit: 1,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Followers gained or lost in this period".into()),
                     value_field: Some("net_followers".into()),
@@ -109,14 +109,14 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 select_columns: vec![],
                 filters: vec![WidgetFilter {
                     column: "draft_kind".into(),
-                    op: FilterOp::In,
-                    value: serde_json::json!(["reply", "quote"]),
+                    op: FilterOp::Eq,
+                    value: serde_json::json!("reply"),
                 }],
                 sort: None,
                 limit: 1,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
-                    subtitle: Some("Tracked replies & quotes".into()),
+                    subtitle: Some("Replies that you sent".into()),
                     value_field: Some("reply_count".into()),
                     format: Some("number".into()),
                     ..Default::default()
@@ -139,14 +139,14 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 select_columns: vec![],
                 filters: vec![WidgetFilter {
                     column: "draft_kind".into(),
-                    op: FilterOp::Eq,
-                    value: serde_json::json!("ogc"),
+                    op: FilterOp::In,
+                    value: serde_json::json!(["ogc", "quote"]),
                 }],
                 sort: None,
                 limit: 1,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
-                    subtitle: Some("Your own posts".into()),
+                    subtitle: Some("Your own posts, quotes and threads".into()),
                     value_field: Some("ogc_count".into()),
                     format: Some("number".into()),
                     ..Default::default()
@@ -169,14 +169,14 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 select_columns: vec![],
                 filters: vec![WidgetFilter {
                     column: "draft_kind".into(),
-                    op: FilterOp::In,
-                    value: serde_json::json!(["reply", "quote"]),
+                    op: FilterOp::Eq,
+                    value: serde_json::json!("reply"),
                 }],
                 sort: None,
                 limit: 1,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
-                    subtitle: Some("Average reach per published reply".into()),
+                    subtitle: Some("Average impressions of one reply".into()),
                     value_field: Some("avg_reply_impressions".into()),
                     format: Some("number".into()),
                     ..Default::default()
@@ -200,8 +200,8 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 select_columns: vec![],
                 filters: vec![],
                 sort: Some(WidgetSort { column: "day".into(), dir: SortDir::Asc }),
-                limit: 120,
-                window_days: 30,
+                limit: MAX_WIDGET_ROWS,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Impressions of each day by AI model".into()),
                     x_field: Some("day".into()),
@@ -247,7 +247,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: Some(WidgetSort { column: "avg_impressions".into(), dir: SortDir::Desc }),
                 limit: 10,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Average impressions, engagement and edits".into()),
                     x_field: Some("model_family".into()),
@@ -282,7 +282,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: Some(WidgetSort { column: "avg_impressions".into(), dir: SortDir::Desc }),
                 limit: 40,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Average impressions by age of the post and followers of its author".into()),
                     x_field: Some("timing_bucket".into()),
@@ -323,7 +323,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: Some(WidgetSort { column: "avg_impressions".into(), dir: SortDir::Desc }),
                 limit: 12,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Average impressions of replies, quotes and posts".into()),
                     x_field: Some("actions_bundle".into()),
@@ -368,7 +368,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 filters: vec![],
                 sort: Some(WidgetSort { column: "avg_impressions".into(), dir: SortDir::Desc }),
                 limit: 20,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Which templates work best".into()),
                     ..Default::default()
@@ -406,7 +406,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 }],
                 sort: Some(WidgetSort { column: "impressions".into(), dir: SortDir::Desc }),
                 limit: 20,
-                window_days: 30,
+                window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Top 10% and bottom 10% posts with text & context".into()),
                     gallery_mode: true,

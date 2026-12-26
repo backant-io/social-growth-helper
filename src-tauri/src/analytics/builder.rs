@@ -7,10 +7,11 @@
 //! [`BuilderCompleter`] cleanly; ships with a deterministic local planner so the builder works
 //! immediately (and clearly reports route status when `dashboard_builder` is unset per LLM-21).
 
+use super::prompt_words::{chart_name, detect_window_days, follows_the_page, own_days, summary_of};
 use super::sandbox::{execute_widget, WidgetQueryResult};
 use super::spec::{
     parse_untrusted_spec_json, reject_unsafe_payload_text, validate_spec, AggFn, AllowedView,
-    ChartType, FilterOp, SortDir, WidgetFilter, WidgetMetric, WidgetOptions, WidgetSort, WidgetSpec,
+    ChartType, FilterOp, SortDir, WidgetFilter, WidgetMetric, WidgetOptions, WidgetSort, WidgetSpec, MAX_WIDGET_ROWS, MAX_WINDOW_DAYS,
 };
 use crate::error::{AppError, AppResult};
 use crate::llm::router::LlmRouter;
@@ -102,7 +103,10 @@ pub fn builder_system_prompt() -> String {
          Allowed agg values: sum, avg, count, min, max.\n\
          Allowed filter op values: eq, neq, gt, gte, lt, lte, contains, in.\n\
          Allowed views and columns (NEVER reference any other table or raw SQL):\n{}\n\
-         Limits: limit <= 500, window_days <= 365.\n\
+         Limits: limit <= {MAX_WIDGET_ROWS}, window_days <= {MAX_WINDOW_DAYS}. A chart by day or by week needs limit {MAX_WIDGET_ROWS}.\n\
+         window_days is null when the chart follows the days of the page. Set a number only when the request names a time, for example 7 for \"this week\".\n\
+         When you change a chart, keep its window_days. Change it only when the request names a different time, and set null when the request wants the days of the page.\n\
+         For v_analytics_account_overview, window_days is only null, 7 or 30, because X gives no other totals.\n\
          Write title and subtitle in everyday words: post, template, post type, author size. Never write OGC, tier, bundle, delta or edit distance.",
         views.join("\n")
     )
@@ -127,6 +131,7 @@ pub fn reprompt_widget_sync(
     let (spec, summary) = plan_widget_from_prompt(trimmed, current_spec)?;
     validate_spec(&spec)?;
     let preview = execute_widget(conn, profile_id, &spec, window_override_days)?;
+    let summary = summary_of(&spec, preview.window_days, &summary);
 
     Ok(RepromptResult {
         spec,
@@ -203,13 +208,14 @@ pub async fn reprompt_widget_with_completer(
                     let spec = parse_untrusted_spec_json(&raw_json)?;
                     let conn = db.lock().unwrap();
                     let preview = execute_widget(&conn, profile_id, &spec, window_override_days)?;
+                    let summary = summary_of(&spec, preview.window_days, "The AI model made this chart.");
                     return Ok(RepromptResult {
                         spec,
                         preview,
                         source_prompt: trimmed.to_string(),
                         generated_by: "dashboard_builder_llm".to_string(),
                         route_status,
-                        summary: "The AI model made this chart.".into(),
+                        summary,
                     });
                 }
                 Err(e) => {
@@ -255,20 +261,23 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
 
         if let Some(ct) = detect_chart_type(&lower) {
             edited.chart_type = ct;
-            changes.push(format!("chart type → {ct:?}").to_lowercase());
+            changes.push(chart_name(ct).into());
             adjust_options_for_chart(&mut edited);
         }
-        if let Some(days) = detect_window_days(&lower) {
-            edited.window_days = days;
-            changes.push(format!("window → {days}d"));
+        if follows_the_page(&lower) {
+            edited.window_days = None;
+            changes.push("the days of the page".into());
+        } else if let Some(days) = detect_window_days(&lower) {
+            edited.window_days = Some(days);
+            changes.push(own_days(edited.view, days));
         }
         if let Some(lim) = detect_limit(&lower) {
             edited.limit = lim;
-            changes.push(format!("limit → {lim}"));
+            changes.push(format!("at most {lim} rows"));
         }
         if let Some(new_title) = extract_rename_title(prompt) {
             edited.title = new_title.clone();
-            changes.push(format!("title → \"{new_title}\""));
+            changes.push(format!("the title \"{new_title}\""));
         }
 
         // Model / kind filters on follow-up
@@ -283,25 +292,25 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
                 if let Some(sort) = &mut edited.sort {
                     sort.column = alias;
                 }
-                changes.push(format!("metric → {col}"));
+                changes.push(col.replace('_', " "));
             }
         }
 
         if lower.contains("per week") || lower.contains("weekly") {
             replace_time_group(&mut edited, "week");
-            changes.push("granularity → weekly".into());
+            changes.push("one value for each week".into());
         } else if lower.contains("per day") || lower.contains("daily") {
             replace_time_group(&mut edited, "day");
-            changes.push("granularity → daily".into());
+            changes.push("one value for each day".into());
         }
 
         if !changes.is_empty() {
-            return Ok((edited, format!("Updated widget ({}).", changes.join(", "))));
+            return Ok((edited, format!("Changed: {}.", changes.join(", "))));
         }
     }
 
     // Fresh widget creation from prompt
-    let window_days = detect_window_days(&lower).unwrap_or(30);
+    let window_days = detect_window_days(&lower);
     let limit = detect_limit(&lower).unwrap_or(50);
 
     let mut spec = if lower.contains("winner") || lower.contains("flop") || lower.contains("top post") || lower.contains("bottom post") {
@@ -459,7 +468,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
         }
     } else if lower.contains("external") {
         WidgetSpec {
-            title: "External Posts Performance".into(),
+            title: "Posts From Outside the App".into(),
             view: AllowedView::VAnalyticsPostPerformance,
             chart_type: detect_chart_type(&lower).unwrap_or(ChartType::Table),
             group_by: vec![],
@@ -510,7 +519,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             select_columns: vec![],
             filters: vec![],
             sort: Some(WidgetSort { column: time_col.into(), dir: SortDir::Asc }),
-            limit: 120,
+            limit: MAX_WIDGET_ROWS,
             window_days,
             options: WidgetOptions {
                 subtitle: Some(format!("Grouped by {time_col}{}", if by_model { " and model" } else { "" })),
@@ -576,11 +585,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
         spec.title = rename;
     }
 
-    let summary = format!(
-        "Data of the last {} days{}.",
-        spec.window_days,
-        if applied.is_empty() { String::new() } else { format!(", {}", applied.join(", ")) }
-    );
+    let summary = if applied.is_empty() { String::new() } else { format!("With {}.", applied.join(", ")) };
     Ok((spec, summary))
 }
 
@@ -601,22 +606,6 @@ fn detect_chart_type(lower: &str) -> Option<ChartType> {
         Some(ChartType::Table)
     } else if lower.contains("kpi") || lower.contains("single number") {
         Some(ChartType::Kpi)
-    } else {
-        None
-    }
-}
-
-fn detect_window_days(lower: &str) -> Option<u32> {
-    if lower.contains("7d") || lower.contains("7 day") || lower.contains("last week") {
-        Some(7)
-    } else if lower.contains("14d") || lower.contains("14 day") || lower.contains("2 week") {
-        Some(14)
-    } else if lower.contains("30d") || lower.contains("30 day") || lower.contains("last month") {
-        Some(30)
-    } else if lower.contains("90d") || lower.contains("90 day") || lower.contains("quarter") {
-        Some(90)
-    } else if lower.contains("365") || lower.contains("year") {
-        Some(365)
     } else {
         None
     }
@@ -694,7 +683,7 @@ fn apply_prompt_filters(lower: &str, spec: &mut WidgetSpec, changes: &mut Vec<St
         }
     }
     if cols.contains(&"model_family") {
-        if lower.contains("claude only") || lower.contains("filter to claude") {
+        if lower.contains("claude only") || lower.contains("only claude") || lower.contains("filter to claude") {
             upsert_filter(
                 spec,
                 WidgetFilter {
@@ -704,7 +693,7 @@ fn apply_prompt_filters(lower: &str, spec: &mut WidgetSpec, changes: &mut Vec<St
                 },
             );
             changes.push("only Claude".into());
-        } else if lower.contains("grok only") || lower.contains("filter to grok") {
+        } else if lower.contains("grok only") || lower.contains("only grok") || lower.contains("filter to grok") {
             upsert_filter(
                 spec,
                 WidgetFilter {
@@ -813,7 +802,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.spec.chart_type, ChartType::StackedBar);
-        assert_eq!(second.spec.window_days, 7);
+        assert_eq!(second.spec.window_days, Some(7));
         assert_eq!(second.spec.title, "Weekly Model Stack");
 
         // Unsafe write / secret requests are rejected by sandbox (ANL-20)
@@ -1031,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_0005_creates_every_allowlisted_view_without_runtime_ddl() {
+    fn the_migrations_create_every_allowlisted_view_without_runtime_ddl() {
         let dir = tempdir().unwrap();
         let (conn, _) = open(&dir.path().join("a.db"), &dir.path().join("b")).unwrap();
         for v in super::super::views::list_view_schemas() {

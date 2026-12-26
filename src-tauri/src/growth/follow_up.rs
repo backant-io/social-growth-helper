@@ -1,3 +1,4 @@
+use super::depth::depth_among;
 use super::what_worked::{self, OwnPost};
 use crate::drafts::repo as drepo;
 use crate::error::AppResult;
@@ -30,7 +31,7 @@ fn beats_the_usual(post: &OwnPost, others: &[&OwnPost], at_least: f64, value: im
 fn does_much_better(post: &OwnPost, posts: &[OwnPost]) -> bool {
     let others: Vec<&OwnPost> = posts.iter().filter(|p| p.mature && p.platform_post_id != post.platform_post_id).collect();
     beats_the_usual(post, &others, MIN_VIEWS, |p| p.impressions.filter(|v| *v > 0).map(|v| v as f64))
-        || beats_the_usual(post, &others, MIN_DEPTH, |p| Some(what_worked::depth_weighted(p)))
+        || beats_the_usual(post, &others, MIN_DEPTH, depth_among(posts))
 }
 
 fn last_link(conn: &Connection, profile_id: &str) -> AppResult<Option<String>> {
