@@ -1,4 +1,6 @@
 import { inTauri } from "./api";
+import { creatorApi } from "./creatorApi";
+import type { FormatRecord } from "./types";
 
 export interface ResearchBucket {
   label: string;
@@ -82,9 +84,12 @@ export interface Learned {
   runs: RunSummary[];
 }
 
+export type ResearchOutcome = { kind: "done"; run: ResearchRun } | { kind: "too_few_posts"; found: number };
+
 export interface ResearchApi {
   last(): Promise<ResearchRun | null>;
-  run(topic: string): Promise<ResearchRun>;
+  run(topic: string): Promise<ResearchOutcome>;
+  template(runId: string, index: number): Promise<FormatRecord>;
   addMeta(runId: string, index: number): Promise<ResearchRun>;
   learned(): Promise<Learned>;
   retireMeta(id: string, retired: boolean): Promise<Learned>;
@@ -103,6 +108,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const tauriResearch: ResearchApi = {
   last: () => call("research_last"),
   run: (topic) => call("research_run", { topic }),
+  template: (runId, index) => call("research_template", { runId, index }),
   addMeta: (runId, index) => call("research_add_meta", { runId, index }),
   learned: () => call("research_learned"),
   retireMeta: (id, retired) => call("research_retire_meta", { id, retired }),
@@ -165,7 +171,13 @@ export function createMockResearch(): ResearchApi {
         learned_from: { own_posts: 7, measured_replies: metas.reduce((n, m) => n + m.measured, 0), prior_runs: runs.length },
       };
       runs.unshift({ id: current.id, created_at: current.created_at, sample_size: current.sample_size, formats: current.formats.map((f) => f.name), avoid: current.avoid });
-      return current;
+      return { kind: "done", run: current };
+    },
+    template: async (_runId, index) => {
+      const format = current?.formats[index];
+      if (!format) throw new Error("That format is gone. Run research again.");
+      const known = (await creatorApi().formats("working", false)).find((f) => f.structural_pattern === format.structure);
+      return known ?? creatorApi().createFormat({ name: format.name, archetype: "research", hook_formula: format.structure, structural_pattern: format.structure, skeleton: "{point}", slots: [{ key: "point", label: "The point", hint: "" }], media_hint: "text_only" });
     },
     addMeta: async (runId, index) => {
       if (!current || current.id !== runId) throw new Error("That research run is gone. Run research again.");

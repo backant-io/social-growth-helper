@@ -27,7 +27,7 @@ export function weighedLine(lf: LearnedFrom | undefined): string | null {
   return `Also weighed ${list}`;
 }
 
-export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRun; busy: number | null; onAddMeta: (index: number) => void; now?: number }) {
+export function ResearchResults({ run, busy, onWrite, onAddMeta, now }: { run: ResearchRun; busy: number | null; onWrite: (index: number) => void; onAddMeta: (index: number) => void; now?: number }) {
   return (
     <div className="space-y-8">
       <p className={`text-xs ${muted}`} data-testid="research-sample">
@@ -44,11 +44,16 @@ export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRu
         <section aria-label="Formats that work now">
           <h2 className={`${heading} pb-3`}>Formats that work now</h2>
           <ul className="border-b border-zinc-200 dark:border-zinc-800">
-            {run.formats.map((f) => (
-              <li key={f.name} className={row}>
-                <p className="text-sm font-medium">{f.name}</p>
-                <p className="mt-0.5 text-sm">{f.structure}</p>
-                {f.why && <p className={`mt-1 text-xs ${muted}`}>{f.why}</p>}
+            {run.formats.map((f, i) => (
+              <li key={f.name} className={`${row} flex items-start justify-between gap-3`}>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{f.name}</p>
+                  <p className="mt-0.5 text-sm">{f.structure}</p>
+                  {f.why && <p className={`mt-1 text-xs ${muted}`}>{f.why}</p>}
+                </div>
+                <button type="button" className={`${btn} shrink-0`} onClick={() => onWrite(i)}>
+                  Write from this
+                </button>
               </li>
             ))}
           </ul>
@@ -94,11 +99,12 @@ export function ResearchResults({ run, busy, onAddMeta, now }: { run: ResearchRu
 
 const loadLast = () => researchApi().last();
 
-export function ResearchView({ onConnect }: { onConnect: () => void }) {
+export function ResearchView({ onWrite, onScout, onConnect }: { onWrite: (run: ResearchRun, index: number) => void; onScout: () => void; onConnect: () => void }) {
   const last = useLoaded(loadLast);
   const [typed, setTyped] = useState<string | null>(null);
   const [busy, setBusy] = useState<"run" | number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tooFew, setTooFew] = useState<number | null>(null);
   const run = last.value;
   const topic = typed ?? run?.terms.join(", ") ?? "";
   const failure = error ?? last.error;
@@ -106,6 +112,7 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
   const work = async (job: "run" | number, start: () => Promise<unknown>) => {
     setBusy(job);
     setError(null);
+    setTooFew(null);
     try {
       await start();
       await last.reload();
@@ -122,7 +129,10 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
         className="flex flex-wrap items-center gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          void work("run", () => researchApi().run(topic));
+          void work("run", async () => {
+            const outcome = await researchApi().run(topic);
+            if (outcome.kind === "too_few_posts") setTooFew(outcome.found);
+          });
         }}
       >
         <label className="min-w-56 flex-1">
@@ -133,6 +143,14 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
           {busy === "run" ? "Researching…" : "Run research"}
         </button>
       </form>
+      {tooFew !== null && (
+        <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+          <span>{tooFew === 0 ? "No stored post is about this topic." : `Only ${plural(tooFew, "stored post is", "stored posts are")} about this topic.`} Run Scout for a while, or use a wider topic.</span>
+          <button type="button" className={btn} onClick={onScout}>
+            Open Scout
+          </button>
+        </p>
+      )}
       {failure && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
           <span>{parseLlmError(failure).message}</span>
@@ -142,9 +160,10 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
         </p>
       )}
       {run ? (
-        <ResearchResults run={run} busy={typeof busy === "number" ? busy : null} onAddMeta={(index) => void work(index, () => researchApi().addMeta(run.id, index))} />
+        <ResearchResults run={run} busy={typeof busy === "number" ? busy : null} onWrite={(index) => onWrite(run, index)} onAddMeta={(index) => void work(index, () => researchApi().addMeta(run.id, index))} />
       ) : (
-        !failure && <p className={`text-sm ${muted}`}>Compares the posts that Scout read in your topics and shows which formats do well now.</p>
+        !failure &&
+        tooFew === null && <p className={`text-sm ${muted}`}>Compares the posts that Scout read in your topics and shows which formats do well now.</p>
       )}
     </div>
   );

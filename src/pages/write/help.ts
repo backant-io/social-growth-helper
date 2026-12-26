@@ -1,4 +1,5 @@
 import { creatorApi } from "../../lib/creatorApi";
+import { researchApi, type ResearchRun } from "../../lib/researchApi";
 import type { AssistKind, FormatRecord } from "../../lib/types";
 import { compose, type StartFromPost } from "./compose";
 
@@ -42,6 +43,15 @@ export function writeFromTemplate(format: Pick<FormatRecord, "id" | "name">, top
     source: null,
     asThread: false,
     make: () => creatorApi().generate(format.id, topic),
+  });
+}
+
+export function writeFromResearch(run: ResearchRun, index: number): void {
+  void compose().begin({
+    label: run.formats[index].name,
+    source: null,
+    asThread: false,
+    make: async () => creatorApi().generate((await researchApi().template(run.id, index)).id, run.terms.join(", ")),
   });
 }
 

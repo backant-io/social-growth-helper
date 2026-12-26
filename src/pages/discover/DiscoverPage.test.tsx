@@ -33,6 +33,15 @@ describe("Discover", () => {
     expect(compose().get().versions).toMatchObject({ kind: "ready", start: { label: "From @alicepark" } });
   });
 
+  it("starts a draft from a format of Research", async () => {
+    await open("research");
+    await press("button", "Run research");
+    await press("button", "Write from this", find("region", "Formats that work now"));
+    expect(visited).toEqual([{ section: "write", tab: "write" }]);
+    const { versions } = compose().get();
+    expect(versions).toMatchObject({ kind: "ready", start: { label: "Number-led lesson" } });
+  });
+
   it("makes templates from viral posts and says how many", async () => {
     await open("viral");
     await press("button", "Make templates from these");

@@ -5,19 +5,22 @@
 
 pub mod commands;
 pub mod learned;
+pub mod template;
+#[cfg(test)]
+mod topic_tests;
 
 use crate::error::{AppError, AppResult};
 use crate::formats::llm::{JsonRequest, LlmError, StructuredLlm, TASK_FORMAT_EXTRACTION};
+use crate::growth::topics::matches_niche;
 use crate::guard::{extract_json, leaks, neutralize, FENCE_CLOSE, FENCE_OPEN, UNTRUSTED_RULES};
 use crate::replyvoice::repo::{self as voice, NewFormat};
 use crate::storage::repo as settings;
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::sync::Mutex;
 
-const SCAN_LIMIT: i64 = 600;
+const MAX_SAMPLES: usize = 600;
 pub const MIN_POSTS: usize = 8;
 const MAX_EXAMPLES: usize = 12;
 const MIN_BUCKET: usize = 5;
@@ -216,15 +219,15 @@ pub fn topic_terms(conn: &Connection, profile_id: &str, topic: &str) -> Vec<Stri
         .unwrap_or_default()
 }
 
-/// Captured posts that mention any term, newest first, one row per X post.
 pub fn gather(conn: &Connection, profile_id: &str, terms: &[String]) -> AppResult<Vec<Sample>> {
     let mut st = conn.prepare(
-        "SELECT platform_post_id, text, author_followers, has_media, metrics_at_capture_json FROM observed_posts WHERE profile_id=?1
+        "SELECT platform_post_id, text, author_followers, has_media, metrics_at_capture_json, first_seen_at FROM observed_posts WHERE profile_id=?1
          UNION ALL
-         SELECT platform_post_id, text, author_followers, 0, metrics_json FROM format_candidates WHERE profile_id=?1
-         LIMIT ?2",
+         SELECT c.platform_post_id, c.text, c.author_followers, c.media_json <> '[]', c.metrics_json, c.created_at FROM format_candidates c
+         WHERE c.profile_id=?1 AND NOT EXISTS (SELECT 1 FROM observed_posts o WHERE o.profile_id=c.profile_id AND o.platform_post_id=c.platform_post_id)
+         ORDER BY 6 DESC",
     )?;
-    let rows = st.query_map(params![profile_id, SCAN_LIMIT], |r| {
+    let rows = st.query_map([profile_id], |r| {
         let m: StoredMetrics = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
         Ok(Sample {
             platform_post_id: r.get(0)?,
@@ -238,19 +241,9 @@ pub fn gather(conn: &Connection, profile_id: &str, terms: &[String]) -> AppResul
             views: m.views.filter(|v| *v > 0),
         })
     })?;
-    let mut seen = HashSet::new();
-    let mut out = vec![];
-    for s in rows {
-        let s = s?;
-        let lower = s.text.to_lowercase();
-        if s.text.trim().chars().count() < 20 || !seen.insert(s.platform_post_id.clone()) {
-            continue;
-        }
-        if terms.is_empty() || terms.iter().any(|t| lower.contains(t.as_str())) {
-            out.push(s);
-        }
-    }
-    Ok(out)
+    let is_on_topic = |s: &Sample| s.text.trim().chars().count() >= 20 && (terms.is_empty() || terms.iter().any(|t| matches_niche(t, &s.text)));
+    let on_topic = rows.filter(|row| row.as_ref().map_or(true, is_on_topic)).take(MAX_SAMPLES);
+    Ok(on_topic.collect::<Result<_, _>>()?)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -390,8 +383,15 @@ fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<Resear
     Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Outcome {
+    Done { run: Box<ResearchRun> },
+    TooFewPosts { found: usize },
+}
+
 /// Compares captured posts in the niche, asks the model to name the shapes, and stores the run.
-pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, topic: &str) -> AppResult<ResearchRun> {
+pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, topic: &str) -> AppResult<Outcome> {
     if topic.chars().count() > TOPIC_LIMIT {
         return Err(AppError::Validation(format!("Keep the topic under {TOPIC_LIMIT} characters.")));
     }
@@ -402,11 +402,7 @@ pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredL
         (terms, samples, learned::load(&conn, profile_id)?)
     };
     if samples.len() < MIN_POSTS {
-        return Err(AppError::Validation(format!(
-            "Only {} captured {} match. Run Scout for a while or widen the topic, then try again.",
-            samples.len(),
-            if samples.len() == 1 { "post" } else { "posts" }
-        )));
+        return Ok(Outcome::TooFewPosts { found: samples.len() });
     }
     let (top, buckets) = buckets(&samples);
     let system = format!("{SYSTEM}\n\n{UNTRUSTED_RULES}");
@@ -438,7 +434,7 @@ pub async fn run(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredL
         learned_from: known.learned_from(),
     };
     save(&db.lock().unwrap(), profile_id, &run)?;
-    Ok(run)
+    Ok(Outcome::Done { run: Box::new(run) })
 }
 
 /// Adds one comment structure from a run to the reply voice, so Scout and First hour drafts start using it.
@@ -602,7 +598,7 @@ mod tests {
             }
         }
         let llm = ScriptedLlm::with(vec![Ok(ANSWER)]);
-        let run = run(&db, &p, &llm, "rust").await.unwrap();
+        let Outcome::Done { run } = run(&db, &p, &llm, "rust").await.unwrap() else { unreachable!() };
         assert_eq!(run.sample_size, 10);
         assert_eq!(run.formats.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Number-led lesson"], "quoted format dropped");
         assert_eq!(run.comment_metas.len(), 1, "bait meta dropped");
@@ -631,7 +627,7 @@ mod tests {
             }
         }
         let llm = ScriptedLlm::with(vec![Ok(ANSWER), Ok(ANSWER)]);
-        let first = run(&db, &p, &llm, "rust").await.unwrap();
+        let Outcome::Done { run: first } = run(&db, &p, &llm, "rust").await.unwrap() else { unreachable!() };
         assert!(!llm.requests.lock().unwrap()[0].user.contains("already learned"), "nothing learned yet");
         assert_eq!(first.learned_from, learned::LearnedFrom::default());
 
@@ -644,7 +640,7 @@ mod tests {
             assert_eq!(l.runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![first.id.as_str()]);
             id
         };
-        let second = run(&db, &p, &llm, "rust").await.unwrap();
+        let Outcome::Done { run: second } = run(&db, &p, &llm, "rust").await.unwrap() else { unreachable!() };
         let user = llm.requests.lock().unwrap()[1].user.clone();
         assert!(user.contains("already learned") && user.contains("Earlier research named: \"Number-led lesson\""));
         assert!(user.contains("never propose these or close variants: \"Add the missing number\""));
@@ -690,7 +686,7 @@ mod tests {
     async fn run_needs_enough_posts_and_a_model() {
         let (db, p) = db();
         let llm = ScriptedLlm::with(vec![]);
-        assert!(matches!(run(&db, &p, &llm, "rust").await, Err(AppError::Validation(_))));
+        assert!(matches!(run(&db, &p, &llm, "rust").await, Ok(Outcome::TooFewPosts { found: 0 })));
         {
             let conn = db.lock().unwrap();
             for i in 0..MIN_POSTS {
