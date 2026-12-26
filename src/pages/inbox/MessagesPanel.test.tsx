@@ -37,7 +37,7 @@ describe("messages", () => {
   it("are off until the user turns them on, with the rule for whom to write", async () => {
     await show(page);
     expect(document.body.textContent).toContain("Messages are off");
-    expect(document.body.textContent).toContain("Liking or following is not consent.");
+    expect(document.body.textContent).toContain("A like or a follow is not permission.");
     expect((await api.settings()).enabled).toBe(false);
   });
 

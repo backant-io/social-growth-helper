@@ -3,7 +3,8 @@ import { postConfirmMediaLine } from "../lib/creator";
 import { creatorApi } from "../lib/creatorApi";
 import { answerTitle, notOnXLine, refreshNeedsAnswer, useNeedsAnswer, type NeedsAnswer } from "../lib/needsAnswer";
 import { p3 } from "../phase3/api";
-import { btn, btnPrimary, Modal, muted, Notice } from "./ui";
+import { ReadFailure } from "./ReadFailure";
+import { ActionNotice, btn, btnPrimary, Modal, muted, Notice } from "./ui";
 import { UnknownResultPanel } from "./UnknownResultPanel";
 
 function publish(item: NeedsAnswer): Promise<unknown> {
@@ -43,12 +44,20 @@ export function NeedsAnswerStrip() {
 
   return (
     <>
-      <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-10 py-2 text-sm dark:border-zinc-800">
-        <span>{readError ? `The posts that are not on X could not be read: ${readError}` : notOnXLine(items)}</span>
-        <button type="button" className={btn} onClick={() => (readError ? void refreshNeedsAnswer() : setOpen(true))}>
-          {readError ? "Try again" : "Check"}
-        </button>
-      </div>
+      {readError ? (
+        <ReadFailure what="the posts that are not on X" error={readError} reload={refreshNeedsAnswer} />
+      ) : (
+        <ActionNotice
+          tone="warn"
+          action={
+            <button type="button" className={btn} onClick={() => setOpen(true)}>
+              Check
+            </button>
+          }
+        >
+          {notOnXLine(items)}
+        </ActionNotice>
+      )}
       {open && confirming && (
         <Modal
           title={`Post this to X? ${answerTitle(confirming)}`}

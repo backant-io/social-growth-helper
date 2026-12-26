@@ -141,9 +141,10 @@ it("reads the list again after a failure, with one message and one button", asyn
   fakeScout([scoutPost(1)]);
   vi.spyOn(p3, "scoutStatus").mockRejectedValueOnce(new Error("The database is locked."));
   await open();
-  expect(document.body.textContent).toContain("The database is locked.");
-  expect(document.body.textContent).not.toContain("Loading the queue");
+  expect(document.body.textContent?.split("The app could not read the posts of Scout.")).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("The database is locked.");
+  expect(document.querySelector('[aria-label^="Loading"]')).toBeNull();
   await press("button", "Try again");
   expect(names()).toEqual(["Person 1"]);
-  expect(document.body.textContent).not.toContain("The database is locked.");
+  expect(document.body.textContent).not.toContain("The app could not read");
 });

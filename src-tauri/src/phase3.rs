@@ -6,6 +6,7 @@ use crate::completion::{CompletionProvider, UnconfiguredProvider};
 use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::error::{AppError, AppResult};
 use crate::llm::fallback::ModelProblem;
+use crate::llm::TaskType;
 use crate::publish::queue::PublishQueue;
 use crate::publish::thread::Threads;
 use crate::state::AppState;
@@ -312,6 +313,11 @@ pub fn completion_status(p3: State<'_, Phase3>) -> CompletionStatus {
         drafting_problem: c.problem(TaskSlot::ReplyDrafting),
         scoring_problem: c.problem(TaskSlot::PostScoring),
     }
+}
+
+#[tauri::command]
+pub fn llm_task_problem(state: State<'_, AppState>, task_type: TaskType) -> AppResult<Option<ModelProblem>> {
+    state.llm_router.problem(&state.db.lock().unwrap(), task_type)
 }
 
 const RETENTION_KEY: &str = "retention_days";

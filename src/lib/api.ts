@@ -340,7 +340,7 @@ export const api = {
     saveMock(s);
     return visible;
   },
-  async launchX(): Promise<boolean> {
+  async launchX(): Promise<void> {
     return call("browser_launch_x");
   },
   async closeX(): Promise<void> {

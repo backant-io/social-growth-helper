@@ -9,7 +9,7 @@ export const DEFAULT_AUTO_DM_SETTINGS: AutoDmSettings = {
 };
 
 export const AUTO_DM_CONSENT_LINE =
-  "Only draft people who messaged you first or replied with a keyword you stated. Liking or following is not consent.";
+  "Write only to people who wrote to you first, or who answered with a keyword that you gave. A like or a follow is not permission.";
 
 export type AutoDmTriggerKind = "prior_ask" | "keyword_reply";
 

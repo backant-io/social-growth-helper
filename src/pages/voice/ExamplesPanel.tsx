@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { btn, btnGhost, btnPrimary, danger, Disclosure, EmptyBlock, field, list, LoadingBlock, muted, Segmented } from "../../components/ui";
+import { NotRead, ReadFailure } from "../../components/ReadFailure";
+import { btn, btnGhost, btnPrimary, danger, Disclosure, EmptyBlock, field, list, muted, Segmented } from "../../components/ui";
 import { api } from "../../lib/api";
 import { errorText, offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import type { ExampleKind, ImportCandidate, StyleExample, StyleExampleInput } from "../../lib/types";
+import { unsaved, useUnsaved } from "../../lib/unsaved";
 import { useLoaded } from "../../lib/useLoaded";
 
 const KINDS: Array<{ value: ExampleKind; label: string }> = [
@@ -10,6 +12,8 @@ const KINDS: Array<{ value: ExampleKind; label: string }> = [
   { value: "ogc", label: "Posts" },
 ];
 
+const typedExample = unsaved<string>();
+const chosenKind = unsaved<ExampleKind>();
 const loadExamples = () => api.styleListExamples(null);
 
 function newExample(kind: ExampleKind, text: string, from?: ImportCandidate): StyleExampleInput {
@@ -94,8 +98,8 @@ function ExampleRow({ example, isBusy, onPin, onDelete }: { example: StyleExampl
 
 export function ExamplesPanel() {
   const examples = useLoaded(loadExamples);
-  const [kind, setKind] = useState<ExampleKind>("reply");
-  const [text, setText] = useState("");
+  const kind = useUnsaved(chosenKind) ?? "reply";
+  const text = useUnsaved(typedExample) ?? "";
   const [isBusy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -116,7 +120,7 @@ export function ExamplesPanel() {
     run(async () => {
       const parts = await api.styleParsePastedExamples(text, kind);
       for (const part of parts) await api.styleUpsertExample(newExample(kind, part.example_text, part));
-      setText("");
+      typedExample.settle(text);
       return `Added ${parts.length} ${parts.length === 1 ? "example" : "examples"}.`;
     });
   const pin = ({ profile_id: _profile, created_at: _created, ...example }: StyleExample) =>
@@ -129,8 +133,6 @@ export function ExamplesPanel() {
       await api.styleDeleteExample(example.id);
       return null;
     });
-  const problem = error ?? examples.error;
-
   return (
     <div role="tabpanel" aria-label="Examples" className="space-y-8">
       <form
@@ -140,17 +142,17 @@ export function ExamplesPanel() {
           void add();
         }}
       >
-        <textarea aria-label="Example text" rows={3} className={`${field} text-[15px]`} placeholder="Paste replies or posts that sound like you. Put an empty line between them." value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea aria-label="Example text" rows={3} className={`${field} text-[15px]`} placeholder="Paste replies or posts that sound like you. Put an empty line between them." value={text} onChange={(e) => typedExample.write(e.target.value)} />
         <div className="flex items-center justify-between gap-3">
-          <Segmented label="Kind of example" options={KINDS} value={kind} onChange={setKind} />
+          <Segmented label="Kind of example" options={KINDS} value={kind} onChange={chosenKind.write} />
           <button type="submit" className={btnPrimary} disabled={isBusy || !text.trim()}>
             Add
           </button>
         </div>
       </form>
-      {problem && (
+      {error && (
         <p role="alert" className={`text-sm ${danger}`}>
-          {problem}
+          {error}
         </p>
       )}
       {note && (
@@ -158,7 +160,8 @@ export function ExamplesPanel() {
           {note}
         </p>
       )}
-      {!examples.value && !examples.error && <LoadingBlock label="Loading examples" />}
+      {!examples.value && <NotRead what="your examples" {...examples} />}
+      {examples.value && examples.error && <ReadFailure what="your examples" error={examples.error} reload={examples.reload} />}
       {examples.value?.length === 0 && <EmptyBlock title="No examples yet">Five of your own texts teach the app more than a long description.</EmptyBlock>}
       {examples.value && examples.value.length > 0 && (
         <ul aria-label="Your examples" className={list}>

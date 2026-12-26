@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ReadFailure } from "../../components/ReadFailure";
 import { btn, btnGhost, btnPrimary, input, muted } from "../../components/ui";
 import { errorText, parseLlmError } from "../../lib/errors";
 import { ago } from "../../lib/growth";
@@ -107,7 +108,6 @@ export function ResearchView({ onWrite, onScout, onConnect }: { onWrite: (run: R
   const [tooFew, setTooFew] = useState<number | null>(null);
   const run = last.value;
   const topic = typed ?? run?.terms.join(", ") ?? "";
-  const failure = error ?? last.error;
 
   const work = async (job: "run" | number, start: () => Promise<unknown>) => {
     setBusy(job);
@@ -143,6 +143,7 @@ export function ResearchView({ onWrite, onScout, onConnect }: { onWrite: (run: R
           {busy === "run" ? "Researching…" : "Run research"}
         </button>
       </form>
+      {last.error && <ReadFailure what="your last research" error={last.error} reload={last.reload} />}
       {tooFew !== null && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
           <span>{tooFew === 0 ? "No stored post is about this topic." : `Only ${plural(tooFew, "stored post is", "stored posts are")} about this topic.`} Run Scout for a while, or use a wider topic.</span>
@@ -151,9 +152,9 @@ export function ResearchView({ onWrite, onScout, onConnect }: { onWrite: (run: R
           </button>
         </p>
       )}
-      {failure && (
+      {error && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-          <span>{parseLlmError(failure).message}</span>
+          <span>{parseLlmError(error).message}</span>
           <button type="button" className={btn} onClick={onConnect}>
             Check the AI
           </button>
@@ -162,7 +163,8 @@ export function ResearchView({ onWrite, onScout, onConnect }: { onWrite: (run: R
       {run ? (
         <ResearchResults run={run} busy={typeof busy === "number" ? busy : null} onWrite={(index) => onWrite(run, index)} onAddMeta={(index) => void work(index, () => researchApi().addMeta(run.id, index))} />
       ) : (
-        !failure &&
+        !error &&
+        !last.error &&
         tooFew === null && <p className={`text-sm ${muted}`}>Compares the posts that Scout read in your topics and shows which formats do well now.</p>
       )}
     </div>

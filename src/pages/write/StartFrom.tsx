@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { ReadFailure } from "../../components/ReadFailure";
 import { btn, btnGhost, danger, EmptyBlock, list, LoadingBlock, muted, subTitle } from "../../components/ui";
 import { percent, templateBody } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -74,7 +75,7 @@ export function StartFrom({ go }: { go: Go }) {
     scrollToTop();
   };
 
-  const problem = error ?? formats.error ?? posts.error;
+  const readError = formats.error ?? posts.error;
   const shown = isAll ? (formats.value ?? []) : (formats.value ?? []).slice(0, SHOWN);
 
   return (
@@ -82,16 +83,17 @@ export function StartFrom({ go }: { go: Go }) {
       <h2 id="start-from" className="text-lg font-semibold">
         Start from
       </h2>
-      {problem && (
+      {readError && <ReadFailure what="the templates and the picked posts" error={readError} reload={() => Promise.all([formats.reload(), posts.reload()])} />}
+      {error && (
         <p role="alert" className={`text-sm ${danger}`}>
-          {problem}
+          {error}
         </p>
       )}
 
       <div className="space-y-2">
         <h3 className={subTitle}>Templates</h3>
         {!formats.value ? (
-          <LoadingBlock label="Loading templates" rows={2} />
+          !formats.error && <LoadingBlock label="Loading templates" rows={2} />
         ) : shown.length === 0 ? (
           <EmptyBlock
             title="No templates yet"

@@ -2,7 +2,6 @@ use crate::local_x::LocalX;
 use crate::model::Model;
 use crate::parts::Part;
 use serde_json::{json, Value};
-use social_growth_helper_lib::browser::x_login::NEED_X_LOGIN;
 use social_growth_helper_lib::browser::BrowserDriver;
 use social_growth_helper_lib::phase3::Phase3;
 use social_growth_helper_lib::secrets::{MemoryBackend, Platform, SecretsService};
@@ -130,8 +129,8 @@ impl Desk {
     }
 
     pub async fn log_in(&self) {
-        let refused = self.try_call("browser_launch_x", json!({})).await.expect_err("no login exists");
-        assert_eq!(refused, NEED_X_LOGIN);
+        self.call("browser_launch_x", json!({})).await;
+        assert_eq!(self.call("browser_info", json!({})).await["x_logged_in"], false, "the login is open and nobody signed in");
         let state = self.state();
         let button = until("the login button", || async { place(&*state.browser.lock().await, "LoginForm_Login_Button").await }).await;
         state.browser.lock().await.click_point(button.0, button.1).await.expect("the click on Log in");

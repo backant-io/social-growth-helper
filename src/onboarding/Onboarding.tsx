@@ -1,23 +1,25 @@
 import { useEffect, useState } from "react";
+import { OfflineBanner } from "../components/OfflineBanner";
 import { btn, btnGhost, btnPrimary } from "../components/ui";
 import { api } from "../lib/api";
+import { useOnlineStatus } from "../lib/errors";
 import type { Go, Place } from "../lib/place";
-import type { RulesStatus } from "../lib/types";
 import { PreferencesStep } from "./PreferencesStep";
 import { ReadyStep } from "./ReadyStep";
 import { RulesStep } from "./RulesStep";
+import { keepSetupStep, setupStep } from "./setupSkip";
 import { SetupStep } from "./SetupSteps";
 import { Spotlight } from "./Spotlight";
-import { TOUR_STEPS, wizardOrder } from "./tourSteps";
+import { TOUR_STEPS, wizardOrder, type WizardStep } from "./tourSteps";
 
 export type OnboardingMode = "full" | "tour" | "rules" | "setup";
 
 interface Props {
   mode: OnboardingMode;
   rulesAcknowledged: boolean;
-  onFinished: (next?: Place) => void;
-  onRulesAcknowledged?: (status: RulesStatus) => void | Promise<void>;
-  onDismiss?: () => void;
+  onFinished: (next: Place) => void;
+  onRulesAcknowledged: () => Promise<void>;
+  onDismiss: () => void;
   /** Leaves setup unfinished and opens the app. Shown on every first-run and resume screen. */
   onSkip?: () => void;
   onNavigate: Go;
@@ -48,28 +50,39 @@ function Welcome({ onStart, onSkip }: { onStart: () => void; onSkip?: () => void
   );
 }
 
+function firstOpenStep(steps: WizardStep[]): number {
+  const stopped = steps.findIndex(({ kind }) => kind === setupStep());
+  return Math.max(stopped, steps.findIndex(({ kind }) => kind === "preferences"));
+}
+
 export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowledged, onDismiss, onSkip, onNavigate }: Props) {
   const [steps] = useState(() => {
     if (mode === "rules") return [{ kind: "rules" as const }];
     if (mode === "tour") return wizardOrder().filter((s) => s.kind === "tour");
-    if (mode === "setup") return wizardOrder(rulesAcknowledged).filter((s) => s.kind !== "tour");
+    if (mode === "setup") return wizardOrder().filter((s) => s.kind !== "tour");
     return wizardOrder(rulesAcknowledged);
   });
   const [welcomed, setWelcomed] = useState(mode !== "full");
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => (mode === "setup" && rulesAcknowledged ? firstOpenStep(steps) : 0));
+  const online = useOnlineStatus();
   const step = steps[index];
   const wizard = mode === "full" || mode === "setup";
-  const back = () => setIndex((i) => Math.max(0, i - 1));
-  const next = () => setIndex((i) => Math.min(steps.length - 1, i + 1));
+  const moveTo = (to: number) => {
+    const next = Math.min(steps.length - 1, Math.max(0, to));
+    if (wizard) keepSetupStep(steps[next].kind);
+    setIndex(next);
+  };
+  const back = () => moveTo(index - 1);
+  const next = () => moveTo(index + 1);
   const tourStep = step.kind === "tour" ? TOUR_STEPS[step.tourIndex] : null;
 
   useEffect(() => {
     if (welcomed && tourStep) onNavigate(tourStep.place);
   }, [welcomed, tourStep, onNavigate]);
 
-  const finishTour = async (next?: Place) => {
+  const finishSetup = async (to: Place) => {
     await api.completeTour();
-    onFinished(next);
+    onFinished(to);
   };
   const isLast = index === steps.length - 1;
   const tourCount = steps.filter((s) => s.kind === "tour").length;
@@ -85,7 +98,7 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
         index={index}
         total={tourCount}
         onBack={back}
-        onNext={mode === "tour" && isLast ? () => void finishTour() : next}
+        onNext={mode === "tour" && isLast ? onDismiss : next}
         onSkip={mode === "tour" ? onDismiss : onSkip}
         skipLabel={mode === "tour" ? "Close" : "Skip setup"}
         nextLabel={mode === "tour" && isLast ? "Done" : index === tourCount - 1 ? "Continue to setup" : undefined}
@@ -96,7 +109,7 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
   return (
     <div className="atmosphere fixed inset-0 z-40 flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label="Welcome">
       <div className="flex h-[min(660px,92vh)] w-full max-w-2xl flex-col">
-        <div className="mb-5 flex items-center justify-between">
+        <div className="mb-5 flex shrink-0 items-center justify-between">
           <div className="eyebrow">
             {wizard ? `Setup, step ${index - tourCount + 1} of ${steps.length - tourCount}` : "Rules"}
           </div>
@@ -106,13 +119,18 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
                 Skip setup
               </button>
             )}
-            {onDismiss && (
+            {!wizard && (
               <button type="button" onClick={onDismiss} className={btnGhost}>
                 Close
               </button>
             )}
           </div>
         </div>
+        {wizard && !online && (
+          <div className="mb-4">
+            <OfflineBanner offline text="You are offline. You can connect X and an AI when the internet is back." />
+          </div>
+        )}
         <div className="min-h-0 flex-1">
           {step.kind === "preferences" && (
             <div className="flex h-full flex-col">
@@ -125,17 +143,16 @@ export function Onboarding({ mode, rulesAcknowledged, onFinished, onRulesAcknowl
           {(step.kind === "browser" || step.kind === "providers" || step.kind === "style") && (
             <SetupStep key={step.kind} kind={step.kind} rulesAcknowledged={rulesAcknowledged} onBack={back} onNext={next} />
           )}
-          {step.kind === "ready" && <ReadyStep onBack={back} onFinish={finishTour} />}
+          {step.kind === "ready" && <ReadyStep onBack={back} onFinish={finishSetup} />}
           {step.kind === "rules" && (
             <RulesStep
               alreadyAcknowledged={rulesAcknowledged}
               onBack={wizard && index > 0 ? back : undefined}
               onClose={wizard ? next : onDismiss}
               closeLabel={wizard ? "Continue" : "Close"}
-              onAcknowledged={async (status) => {
-                await onRulesAcknowledged?.(status);
+              onAcknowledged={async () => {
+                await onRulesAcknowledged();
                 if (wizard) next();
-                else onFinished();
               }}
             />
           )}

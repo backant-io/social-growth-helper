@@ -1,216 +1,167 @@
-import { useEffect, useState } from "react";
-import { btn, field, muted, Notice, sectionTitle } from "../../components/ui";
+import type { ReactNode } from "react";
+import { NotRead } from "../../components/ReadFailure";
+import { SaveForm } from "../../components/SaveForm";
+import { btnGhost, field, muted, sectionTitle } from "../../components/ui";
 import { AUTO_DM_CONSENT_LINE, DEFAULT_AUTO_DM_SETTINGS, type AutoDmSettings } from "../../lib/autoDm";
 import { autoDmApi } from "../../lib/autoDmApi";
 import { creatorApi } from "../../lib/creatorApi";
 import { DEFAULT_GROWTH_SETTINGS, type GrowthSettings } from "../../lib/growth";
 import { growthApi } from "../../lib/growthApi";
 import type { CreatorSettings, ViralThresholds } from "../../lib/types";
+import { unsaved, useSetting, type Edits } from "../../lib/unsaved";
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const typedThresholds = unsaved<Edits<ViralThresholds>>();
+const typedWriting = unsaved<Edits<CreatorSettings>>();
+const typedGrowth = unsaved<Edits<GrowthSettings>>();
+const typedMessages = unsaved<Edits<AutoDmSettings>>();
+const loadThresholds = () => creatorApi().thresholds();
+const loadWriting = () => creatorApi().settings();
+const loadGrowth = () => growthApi().settings();
+const loadMessages = () => autoDmApi().settings();
 
-function useGrowthSettings() {
-  const [s, setS] = useState<GrowthSettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    growthApi()
-      .settings()
-      .then(setS)
-      .catch((e) => setError(message(e)));
-  }, []);
-  const save = async (next: GrowthSettings) => {
-    setError(null);
-    try {
-      setS(await growthApi().saveSettings(next));
-      return true;
-    } catch (e) {
-      setError(message(e));
-      return false;
-    }
-  };
-  return { s, setS, save, error };
-}
+const { first_hour_notifications: _notification, ...DEFAULT_LIMITS } = DEFAULT_GROWTH_SETTINGS;
 
-/** Settings → General: off by default; one batched notification when replies arrive under a fresh post. */
-export function FirstHourNotifications() {
-  const { s, save, error } = useGrowthSettings();
-  if (!s) return null;
+function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-2" aria-labelledby="fh-n">
-      <label className="flex items-start gap-2.5 text-sm">
-        <input type="checkbox" className="mt-0.5" checked={s.first_hour_notifications} onChange={(e) => void save({ ...s, first_hour_notifications: e.target.checked })} />
-        <span>
-          <span id="fh-n" className="font-medium">
-            Notify me about replies in the first hour
-          </span>
-          <span className={`block ${muted}`}>One quiet notification when new replies arrive under a post you just published.</span>
-        </span>
-      </label>
-      {error && <Notice tone="error">{error}</Notice>}
+    <section className="space-y-3" aria-label={title}>
+      <h2 className={sectionTitle}>{title}</h2>
+      {children}
     </section>
   );
 }
 
-function useAutoDmSettings() {
-  const [s, setS] = useState<AutoDmSettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    autoDmApi()
-      .settings()
-      .then(setS)
-      .catch((e) => setError(message(e)));
-  }, []);
-  const save = async (next: AutoDmSettings) => {
-    setError(null);
-    try {
-      setS(await autoDmApi().saveSettings(next));
-      return true;
-    } catch (e) {
-      setError(message(e));
-      return false;
-    }
-  };
-  return { s, setS, save, error };
+function NumberField({ label, value, onChange, step = 1, min, max }: { label: string; value: number; onChange: (next: number) => void; step?: number; min?: number; max?: number }) {
+  return (
+    <label className="block text-sm">
+      <span className={`mb-1 block ${muted}`}>{label}</span>
+      <input type="number" step={step} min={min} max={max} className={field} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </label>
+  );
+}
+
+function Check({ label, detail, checked, onChange }: { label: string; detail: string; checked: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <label className="flex items-start gap-2.5 text-sm">
+      <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        <span className="font-medium">{label}</span>
+        <span className={`block ${muted}`}>{detail}</span>
+      </span>
+    </label>
+  );
+}
+
+function DefaultsButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className={btnGhost} onClick={onClick}>
+      Use the defaults
+    </button>
+  );
+}
+
+function ViralSettings() {
+  const setting = useSetting(loadThresholds, typedThresholds);
+  const { value, edit } = setting;
+  return (
+    <Block title="What counts as viral">
+      {!value && <NotRead what="the limits for viral posts" {...setting} rows={1} />}
+      {value && (
+        <SaveForm label="Save thresholds" isChanged={setting.isChanged} onSave={() => setting.save((next) => creatorApi().setThresholds(next))}>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <NumberField label="Minimum engagement" value={value.min_engagement} onChange={(min_engagement) => edit({ min_engagement })} />
+            <NumberField label="Reach multiple" step={0.05} value={value.reach_multiple} onChange={(reach_multiple) => edit({ reach_multiple })} />
+            <NumberField label="Bookmark ratio" step={0.01} value={value.bookmark_ratio} onChange={(bookmark_ratio) => edit({ bookmark_ratio })} />
+            <NumberField label="Minimum bookmarks" value={value.min_bookmarks} onChange={(min_bookmarks) => edit({ min_bookmarks })} />
+            <NumberField label="Assumed followers" value={value.assumed_followers} onChange={(assumed_followers) => edit({ assumed_followers })} />
+          </div>
+        </SaveForm>
+      )}
+    </Block>
+  );
+}
+
+function TextSettings() {
+  const setting = useSetting(loadWriting, typedWriting);
+  const { value, edit } = setting;
+  return (
+    <Block title="Writing">
+      {!value && <NotRead what="the writing settings" {...setting} rows={1} />}
+      {value && (
+        <SaveForm label="Save writing settings" isChanged={setting.isChanged} onSave={() => setting.save((next) => creatorApi().saveSettings(next))}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block text-sm">
+              <span className={`mb-1 block ${muted}`}>Originality warning at {Math.round(value.similarity_threshold * 100)}% overlap</span>
+              <input
+                type="range"
+                aria-label="Originality warning threshold"
+                className="w-full"
+                min={20}
+                max={95}
+                step={5}
+                value={Math.round(value.similarity_threshold * 100)}
+                onChange={(e) => edit({ similarity_threshold: Number(e.target.value) / 100 })}
+              />
+              <span className={`text-xs ${muted}`}>Lower is stricter.</span>
+            </label>
+            <NumberField label="Character limit" value={value.max_chars} onChange={(max_chars) => edit({ max_chars })} />
+            <NumberField label="Seconds between thread posts" min={0} max={3600} value={value.thread_delay_sec} onChange={(thread_delay_sec) => edit({ thread_delay_sec })} />
+          </div>
+        </SaveForm>
+      )}
+    </Block>
+  );
+}
+
+function ProfileSettings() {
+  const setting = useSetting(loadGrowth, typedGrowth);
+  const { value, edit } = setting;
+  return (
+    <Block title="Profiles">
+      {!value && <NotRead what="the settings for profiles" {...setting} rows={1} />}
+      {value && (
+        <SaveForm label="Save growth limits" isChanged={setting.isChanged} onSave={() => setting.save((next) => growthApi().saveSettings(next))} actions={<DefaultsButton onClick={() => edit(DEFAULT_LIMITS)} />}>
+          <Check label="Show Follow on suggested profiles" detail="One click follows one account. Never automatic." checked={value.follow_enabled} onChange={(follow_enabled) => edit({ follow_enabled })} />
+          <Check
+            label="Check suggested profiles in the background"
+            detail="About 5 profiles a day, inside the Analytics reading budget."
+            checked={value.background_lookups}
+            onChange={(background_lookups) => edit({ background_lookups })}
+          />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <NumberField label="Follows per day" min={1} max={40} value={value.follow_daily_cap} onChange={(follow_daily_cap) => edit({ follow_daily_cap })} />
+            <NumberField label="Seconds between follows" min={30} max={3600} value={value.follow_gap_secs} onChange={(follow_gap_secs) => edit({ follow_gap_secs })} />
+            <NumberField label="Profiles to watch" min={5} max={50} value={value.watchlist_cap} onChange={(watchlist_cap) => edit({ watchlist_cap })} />
+          </div>
+        </SaveForm>
+      )}
+    </Block>
+  );
+}
+
+function MessageSettings() {
+  const setting = useSetting(loadMessages, typedMessages);
+  const { value, edit } = setting;
+  return (
+    <Block title="Messages">
+      <p className={`text-sm ${muted}`}>{AUTO_DM_CONSENT_LINE}</p>
+      {!value && <NotRead what="the settings for messages" {...setting} rows={1} />}
+      {value && (
+        <SaveForm label="Save messages" isChanged={setting.isChanged} onSave={() => setting.save((next) => autoDmApi().saveSettings(next))} actions={<DefaultsButton onClick={() => edit(DEFAULT_AUTO_DM_SETTINGS)} />}>
+          <Check label="Draft messages in the Inbox" detail="Each message waits for your click." checked={value.enabled} onChange={(enabled) => edit({ enabled })} />
+          <NumberField label="Messages per day" min={1} max={20} value={value.daily_cap} onChange={(daily_cap) => edit({ daily_cap })} />
+        </SaveForm>
+      )}
+    </Block>
+  );
 }
 
 export function WritingSettings() {
-  const api = creatorApi();
-  const growth = useGrowthSettings();
-  const autoDm = useAutoDmSettings();
-  const [thresholds, setThresholds] = useState<ViralThresholds | null>(null);
-  const [settings, setSettings] = useState<CreatorSettings | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    Promise.all([api.thresholds(), api.settings()])
-      .then(([t, s]) => {
-        setThresholds(t);
-        setSettings(s);
-      })
-      .catch((e) => setError(message(e)));
-  }, [api]);
-
-  const run = async (fn: () => Promise<void>) => {
-    setError(null);
-    setNotice(null);
-    try {
-      await fn();
-      setNotice("Saved.");
-    } catch (e) {
-      setError(message(e));
-    }
-  };
-
-  const num = (label: string, value: number, apply: (n: number) => void, opts: { step?: number; min?: number; max?: number } = {}) => (
-    <label className="block text-sm">
-      <span className={`mb-1 block ${muted}`}>{label}</span>
-      <input type="number" step={opts.step ?? 1} min={opts.min} max={opts.max} className={field} value={value} onChange={(e) => apply(Number(e.target.value))} />
-    </label>
-  );
-
-  const g = growth.s;
-  const dm = autoDm.s;
   return (
     <div className="space-y-8">
-      {(error || growth.error || autoDm.error) && <Notice tone="error">{error ?? growth.error ?? autoDm.error}</Notice>}
-      {notice && <p className={`text-sm ${muted}`}>{notice}</p>}
-
-      {thresholds && (
-        <section className="space-y-3" aria-labelledby="th-h">
-          <h2 id="th-h" className={sectionTitle}>
-            What counts as viral
-          </h2>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {num("Minimum engagement", thresholds.min_engagement, (n) => setThresholds({ ...thresholds, min_engagement: n }))}
-            {num("Reach multiple", thresholds.reach_multiple, (n) => setThresholds({ ...thresholds, reach_multiple: n }), { step: 0.05 })}
-            {num("Bookmark ratio", thresholds.bookmark_ratio, (n) => setThresholds({ ...thresholds, bookmark_ratio: n }), { step: 0.01 })}
-            {num("Minimum bookmarks", thresholds.min_bookmarks, (n) => setThresholds({ ...thresholds, min_bookmarks: n }))}
-            {num("Assumed followers", thresholds.assumed_followers, (n) => setThresholds({ ...thresholds, assumed_followers: n }))}
-          </div>
-          <button type="button" className={btn} onClick={() => void run(async () => setThresholds(await api.setThresholds(thresholds)))}>
-            Save thresholds
-          </button>
-        </section>
-      )}
-
-      {settings && (
-        <section className="space-y-3" aria-labelledby="cs-h">
-          <h2 id="cs-h" className={sectionTitle}>
-            Writing
-          </h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-sm">
-              <span className={`mb-1 block ${muted}`}>Originality warning at {Math.round(settings.similarity_threshold * 100)}% overlap</span>
-              <input type="range" aria-label="Originality warning threshold" className="w-full" min={20} max={95} step={5} value={Math.round(settings.similarity_threshold * 100)} onChange={(e) => setSettings({ ...settings, similarity_threshold: Number(e.target.value) / 100 })} />
-              <span className={`text-xs ${muted}`}>Lower is stricter.</span>
-            </label>
-            {num("Character limit", settings.max_chars, (n) => setSettings({ ...settings, max_chars: n }))}
-            {num("Seconds between thread posts", settings.thread_delay_sec, (n) => setSettings({ ...settings, thread_delay_sec: n }), { min: 0, max: 3600 })}
-          </div>
-          <button type="button" className={btn} onClick={() => void run(async () => setSettings(await api.saveSettings(settings)))}>
-            Save writing settings
-          </button>
-        </section>
-      )}
-
-      {g && (
-        <section className="space-y-3" aria-labelledby="gh-h">
-          <h2 id="gh-h" className={sectionTitle}>
-            Profiles
-          </h2>
-          <label className="flex items-start gap-2.5 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={g.follow_enabled} onChange={(e) => growth.setS({ ...g, follow_enabled: e.target.checked })} />
-            <span>
-              <span className="font-medium">Show Follow on suggested profiles</span>
-              <span className={`block ${muted}`}>One click follows one account. Never automatic.</span>
-            </span>
-          </label>
-          <label className="flex items-start gap-2.5 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={g.background_lookups} onChange={(e) => growth.setS({ ...g, background_lookups: e.target.checked })} />
-            <span>
-              <span className="font-medium">Check suggested profiles in the background</span>
-              <span className={`block ${muted}`}>About 5 profiles a day, inside the Analytics reading budget.</span>
-            </span>
-          </label>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {num("Follows per day", g.follow_daily_cap, (n) => growth.setS({ ...g, follow_daily_cap: n }), { min: 1, max: 40 })}
-            {num("Seconds between follows", g.follow_gap_secs, (n) => growth.setS({ ...g, follow_gap_secs: n }), { min: 30, max: 3600 })}
-            {num("Profiles to watch", g.watchlist_cap, (n) => growth.setS({ ...g, watchlist_cap: n }), { min: 5, max: 50 })}
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" className={btn} onClick={() => void growth.save(g).then((ok) => ok && setNotice("Saved."))}>
-              Save growth limits
-            </button>
-            <button type="button" className={`text-sm underline ${muted}`} onClick={() => growth.setS({ ...DEFAULT_GROWTH_SETTINGS, first_hour_notifications: g.first_hour_notifications })}>
-              Reset to defaults
-            </button>
-          </div>
-
-          {dm && (
-            <div className="space-y-3 border-t border-zinc-200 pt-4 dark:border-zinc-800">
-              <h3 className="text-sm font-medium">Messages</h3>
-              <p className={`text-sm ${muted}`}>{AUTO_DM_CONSENT_LINE}</p>
-              <label className="flex items-start gap-2.5 text-sm">
-                <input type="checkbox" className="mt-0.5" checked={dm.enabled} onChange={(e) => autoDm.setS({ ...dm, enabled: e.target.checked })} />
-                <span>
-                  <span className="font-medium">Draft messages in the Inbox</span>
-                  <span className={`block ${muted}`}>Each message waits for your click.</span>
-                </span>
-              </label>
-              {num("Messages per day", dm.daily_cap, (n) => autoDm.setS({ ...dm, daily_cap: n }), { min: 1, max: 20 })}
-              <div className="flex items-center gap-2">
-                <button type="button" className={btn} onClick={() => void autoDm.save(dm).then((ok) => ok && setNotice("Saved."))}>
-                  Save messages
-                </button>
-                <button type="button" className={`text-sm underline ${muted}`} onClick={() => autoDm.setS({ ...DEFAULT_AUTO_DM_SETTINGS })}>
-                  Reset messages
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
+      <ViralSettings />
+      <TextSettings />
+      <ProfileSettings />
+      <MessageSettings />
     </div>
   );
 }

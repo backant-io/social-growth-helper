@@ -2,6 +2,8 @@ import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as inboxApiModule from "../../lib/inboxApi";
 import { createMockInbox } from "../../lib/inboxApi";
+import { p3 } from "../../phase3/api";
+import type { ModelProblem } from "../../phase3/types";
 import { held } from "../../test/fakeScout";
 import { clearScreen, find, press, settle, show, type } from "../../test/screen";
 import { InboxPage } from "./InboxPage";
@@ -53,6 +55,16 @@ describe("replies to the user", () => {
     check.resolve(1);
     await settle();
     expect([...document.querySelectorAll("article span.font-bold")].map((name) => name.textContent)).toEqual(["Marc Lind", "Sara Kim"]);
+  });
+
+  it("says one time why no draft comes when the connected AI does not work", async () => {
+    const problem: ModelProblem = { message: "Claude Code does not answer.", fix: "open_models", account_id: "a" };
+    vi.spyOn(p3, "completionStatus").mockResolvedValue({ scoring: true, drafting: true, browser_navigation: true, drafting_problem: problem, scoring_problem: null });
+    const go = vi.fn();
+    await show(<InboxPage tab="replies" go={go} onChanged={() => undefined} />);
+    expect(document.body.textContent?.split(problem.message)).toHaveLength(2);
+    await press("button", "Open AI models");
+    expect(go).toHaveBeenCalledWith({ section: "settings", tab: "models" });
   });
 
   it("reads new mentions one time and shows them", async () => {

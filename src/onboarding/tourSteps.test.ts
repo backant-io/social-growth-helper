@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { SECTIONS } from "../components/sections";
+import { TASK_METAS, type TaskModelRoute } from "../lib/types";
 import { browserHint, providerHint, TOUR_STEPS, wizardOrder } from "./tourSteps";
+
+const routes = (unset: string[] = []): TaskModelRoute[] =>
+  TASK_METAS.map(({ id }) => ({ task_type: id, provider_account_id: unset.includes(id) ? null : "a", model_id: unset.includes(id) ? null : "m", reasoning_effort: null, temperature: null, fallback_account_id: null, fallback_model_id: null, max_calls_per_hour: null, updated_at: "" }));
 
 const kinds = (acknowledged?: boolean) => wizardOrder(acknowledged).map((s) => s.kind).filter((kind) => kind !== "tour");
 
@@ -40,7 +44,15 @@ describe("guided setup steps", () => {
   });
 
   it("is done with the AI after one connection", () => {
-    expect(providerHint([{ status: "disconnected" }]).done).toBe(false);
-    expect(providerHint([{ status: "connected" }]).done).toBe(true);
+    expect(providerHint([{ status: "disconnected" }], routes()).done).toBe(false);
+    expect(providerHint([{ status: "connected" }], routes())).toEqual({ done: true, text: "Connected. A model is set for each task." });
+  });
+
+  it("names the tasks that have no model, because one account cannot do each task", () => {
+    expect(providerHint([{ status: "connected" }], routes(["browser_navigation"]))).toEqual({ done: true, text: "Connected. No model yet for: Buttons on X." });
+  });
+
+  it("does not promise a setup in the last card, because a replayed tour has none", () => {
+    expect(TOUR_STEPS.at(-1)?.body).not.toContain("setup");
   });
 });

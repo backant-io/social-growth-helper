@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { NotRead } from "../components/ReadFailure";
 import { btnGhost, btnPrimary } from "../components/ui";
 import { api } from "../lib/api";
-import type { RulesNotice, RulesStatus } from "../lib/types";
+import { errorText } from "../lib/errors";
+import { useLoaded } from "../lib/useLoaded";
 
 interface Props {
-  onAcknowledged: (status: RulesStatus) => void;
+  onAcknowledged: () => Promise<void>;
   onBack?: () => void;
   alreadyAcknowledged?: boolean;
   onClose?: () => void;
@@ -20,24 +22,28 @@ function renderNotice(text: string) {
   });
 }
 
+const loadNotice = () => api.rulesNotice();
+
+function focusRules(text: HTMLElement | null) {
+  text?.focus();
+}
+
 export function RulesStep({ onAcknowledged, onBack, alreadyAcknowledged, onClose, closeLabel = "Close" }: Props) {
-  const [notice, setNotice] = useState<RulesNotice | null>(null);
+  const rules = useLoaded(loadNotice);
+  const notice = rules.value;
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    api.rulesNotice().then(setNotice).catch((e: Error) => setError(e.message));
-  }, []);
 
   const confirm = async () => {
     if (!notice) return;
     setBusy(true);
     setError(null);
     try {
-      onAcknowledged(await api.acknowledgeRules(notice.version, checked));
+      await api.acknowledgeRules(notice.version, checked);
+      await onAcknowledged();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -45,8 +51,8 @@ export function RulesStep({ onAcknowledged, onBack, alreadyAcknowledged, onClose
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex-1 overflow-y-auto text-sm leading-relaxed" data-testid="rules-text">
-        {notice ? renderNotice(notice.text) : <p>Loading...</p>}
+      <div ref={focusRules} tabIndex={0} role="region" aria-label="Rules" className="flex-1 overflow-y-auto text-sm leading-relaxed outline-none" data-testid="rules-text">
+        {notice ? renderNotice(notice.text) : <NotRead what="the rules" {...rules} />}
       </div>
       {alreadyAcknowledged ? (
         <div className="mt-4 flex items-center justify-between border-t border-zinc-200 pt-4 dark:border-zinc-800">
@@ -71,7 +77,7 @@ export function RulesStep({ onAcknowledged, onBack, alreadyAcknowledged, onClose
             <button
               type="button"
               onClick={confirm}
-              disabled={!checked || busy}
+              disabled={!notice || !checked || busy}
               className={btnPrimary}
             >
               Confirm and continue

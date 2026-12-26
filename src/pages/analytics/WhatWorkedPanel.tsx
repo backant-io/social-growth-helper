@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { btn, btnGhost, danger, Disclosure, EmptyBlock, link, list, LoadingBlock, muted } from "../../components/ui";
+import { NotRead, ReadFailure } from "../../components/ReadFailure";
+import { btn, btnGhost, danger, Disclosure, EmptyBlock, link, list, muted } from "../../components/ui";
 import { creatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
 import { ago, compactCount, scoreLabel, type OwnPost, type WhatWorked } from "../../lib/growth";
@@ -94,8 +95,8 @@ export function WhatWorkedPanel({ go }: { go: Go }) {
   const [isBusy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const problem = error ?? worked.error ?? learned.error;
-  if (!worked.value || !learned.value) return problem ? <p className={`text-sm ${danger}`}>{problem}</p> : <LoadingBlock label="Loading your results" />;
+  const read = { what: "your results", error: worked.error ?? learned.error, reload: async () => void (await Promise.all([worked.reload(), learned.reload()])) };
+  if (!worked.value || !learned.value) return <NotRead {...read} />;
 
   const { patterns, worked: good, didnt } = worked.value;
   const metas = learned.value.metas.map((m) => ({ ...m, signal: metaSignal(m), setRetired: (retired: boolean) => researchApi().retireMeta(m.id, retired) }));
@@ -131,9 +132,10 @@ export function WhatWorkedPanel({ go }: { go: Go }) {
 
   return (
     <div role="tabpanel" aria-label="What worked" className="space-y-8">
-      {problem && (
+      {read.error && <ReadFailure {...read} error={read.error} />}
+      {error && (
         <p role="alert" className={`text-sm ${danger}`}>
-          {problem}
+          {error}
         </p>
       )}
       {note && (

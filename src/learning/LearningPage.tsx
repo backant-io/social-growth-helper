@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import { NotRead, ReadFailure } from "../components/ReadFailure";
 import { DiffView } from "./DiffView";
 import { InsightCard } from "./InsightCard";
 import { learningApi } from "./api";
 import { diffSummary, targetLabel } from "./model";
-import type { ChangelogEntry, ExampleInfo, Insight, LearningOverview, Patch, ReflectionMode, Signals, VersionInfo } from "./types";
-import { btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Modal, Notice } from "../components/ui";
+import type { Insight, LearningOverview, Patch, ReflectionMode, Signals } from "./types";
+import { btnPrimary, Disclosure, EmptyBlock, Modal, Notice } from "../components/ui";
+import { errorText } from "../lib/errors";
+import { useLoaded } from "../lib/useLoaded";
 import { btn, panel } from "./ui";
 
 interface Props {
@@ -25,17 +28,23 @@ function emptyText({ examined, missing, last_run }: Signals): string {
 export function LearningPage({ onProposedChange }: Props) {
   const [data, setData] = useState<LearningOverview | null>(null);
   const [busy, setBusy] = useState(false);
+  const [readError, setReadError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [historyKey, setHistoryKey] = useState(0);
 
   const load = useCallback(async () => {
-    const d = await learningApi.overview();
-    setData(d);
-    onProposedChange?.(d.proposed.length);
+    try {
+      const d = await learningApi.overview();
+      setData(d);
+      setReadError(null);
+      onProposedChange?.(d.proposed.length);
+    } catch (e) {
+      setReadError(errorText(e));
+    }
   }, [onProposedChange]);
 
   useEffect(() => {
-    load().catch((e: Error) => setMessage({ kind: "error", text: e.message }));
+    void load();
   }, [load]);
 
   const run = async (fn: () => Promise<string | void>) => {
@@ -47,7 +56,7 @@ export function LearningPage({ onProposedChange }: Props) {
     } catch (e) {
       setMessage({ kind: "error", text: (e as Error).message });
     } finally {
-      await load().catch(() => undefined);
+      await load();
       setHistoryKey((k) => k + 1);
       setBusy(false);
     }
@@ -71,7 +80,7 @@ export function LearningPage({ onProposedChange }: Props) {
       return "Rejected. This suggestion will not come back.";
     });
 
-  if (!data) return message ? <Notice tone="error">{message.text}</Notice> : <LoadingBlock label="Loading suggestions" />;
+  if (!data) return <NotRead what="your suggestions" error={readError} reload={load} />;
 
   const { signals } = data;
   const lookButton = (
@@ -82,6 +91,7 @@ export function LearningPage({ onProposedChange }: Props) {
 
   return (
     <div className="space-y-6" role="tabpanel" aria-label="Suggestions">
+      {readError && <ReadFailure what="your suggestions" error={readError} reload={load} />}
       {message && <Notice tone={message.kind === "error" ? "error" : "ok"}>{message.text}</Notice>}
       {data.proposed.length === 0 ? (
         <EmptyBlock title={signals.examined ? "Nothing to review" : "Not enough data yet"} action={lookButton}>
@@ -96,33 +106,23 @@ export function LearningPage({ onProposedChange }: Props) {
         </>
       )}
       <Disclosure summary="Changes until now">
-        <HistoryTab key={historyKey} data={data} busy={busy} run={run} />
+        <HistoryTab key={historyKey} busy={busy} run={run} />
       </Disclosure>
     </div>
   );
 }
 
-function HistoryTab({ data, busy, run }: { data: LearningOverview; busy: boolean; run: (fn: () => Promise<string | void>) => Promise<void> }) {
-  const [rubric, setRubric] = useState<VersionInfo[]>([]);
-  const [changelog, setChangelog] = useState<ChangelogEntry[]>([]);
-  const [examples, setExamples] = useState<ExampleInfo[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [goBackTo, setGoBackTo] = useState<number | null>(null);
+const loadHistory = () => Promise.all([learningApi.rubricVersions(), learningApi.changelog(), learningApi.examples()]);
 
-  useEffect(() => {
-    Promise.all([learningApi.rubricVersions(), learningApi.changelog(), learningApi.examples()])
-      .then(([versions, log, ex]) => {
-        setRubric(versions);
-        setChangelog(log);
-        setExamples(ex);
-      })
-      .catch((e: Error) => setLoadError(e.message));
-  }, [data]);
+function HistoryTab({ busy, run }: { busy: boolean; run: (fn: () => Promise<string | void>) => Promise<void> }) {
+  const history = useLoaded(loadHistory);
+  const [goBackTo, setGoBackTo] = useState<number | null>(null);
+  if (!history.value) return <NotRead what="the changes until now" {...history} />;
+  const [rubric, changelog, examples] = history.value;
 
   const activeV = rubric.find((v) => v.is_active)?.version ?? 0;
   return (
     <div className="space-y-4">
-      {loadError && <p role="alert" className="text-sm text-red-600">{loadError}</p>}
       {goBackTo !== null && (
         <Modal
           title={`Go back to version ${goBackTo}?`}

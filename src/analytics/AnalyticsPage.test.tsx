@@ -16,7 +16,7 @@ const layouts = async () => (await analyticsApi.getDashboard(30)).layouts.map((l
 const cardOf = (title: string) => find("region", new RegExp(`^${title}`));
 
 async function customize() {
-  await show(<AnalyticsPage />);
+  await show(<AnalyticsPage go={() => undefined} />);
   await press("button", "Customize");
   await press("button", "More");
 }
@@ -74,7 +74,7 @@ describe("the chart window", () => {
   });
 
   it("changes the days of one chart, and the page does not change them back", async () => {
-    await show(<AnalyticsPage />);
+    await show(<AnalyticsPage go={() => undefined} />);
     await press("button", "Change", cardOf("Claude vs Grok Performance"));
     await type(find("textbox", "What do you want to change?"), "last 7 days");
     await press("button", "Preview");
@@ -93,7 +93,7 @@ describe("the chart window", () => {
   });
 
   it("does not offer an account total for days that X does not give", async () => {
-    await show(<AnalyticsPage />);
+    await show(<AnalyticsPage go={() => undefined} />);
     await press("button", "Change", cardOf("ImpressionsChange"));
     await type(find("textbox", "What do you want to change?"), "last 14 days");
     await press("button", "Preview");
@@ -107,7 +107,7 @@ describe("the chart window", () => {
 describe("export of the numbers of a chart", () => {
   it("says where the file is, and says nothing after Cancel", async () => {
     const save = vi.spyOn(analyticsApi, "exportWidgetCsv").mockResolvedValue(null);
-    await show(<AnalyticsPage />);
+    await show(<AnalyticsPage go={() => undefined} />);
     await press("button", "CSV", cardOf("Claude vs Grok Performance"));
     expect(shown()).not.toContain("Saved as");
     save.mockResolvedValue("/Users/demo/Desktop/numbers.csv");
@@ -119,7 +119,7 @@ describe("export of the numbers of a chart", () => {
 
 describe("the days of the numbers", () => {
   it("are on each total and on the activity", async () => {
-    await show(<AnalyticsPage />);
+    await show(<AnalyticsPage go={() => undefined} />);
     expect(cardOf("ImpressionsChange").textContent).toMatch(/142\.3K28 days to Nov 27/);
     expect(shown()).toMatch(/Your activity in 30 days\+Scouted posts24/);
     expect(shown()).not.toMatch(/Updated|just now/);

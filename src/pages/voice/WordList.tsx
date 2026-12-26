@@ -1,20 +1,18 @@
-import { useState } from "react";
 import { btn, input, muted } from "../../components/ui";
+import { withWord } from "./useGuideForm";
 
 interface Props {
   label: string;
   words: string[];
+  typed: string;
   placeholder: string;
-  onChange: (words: string[]) => void;
+  onType: (typed: string) => void;
+  onWords: (words: string[], typed: string) => void;
 }
 
-export function WordList({ label, words, placeholder, onChange }: Props) {
-  const [typed, setTyped] = useState("");
+export function WordList({ label, words, typed, placeholder, onType, onWords }: Props) {
   const add = () => {
-    const word = typed.trim();
-    if (!word) return;
-    if (!words.some((other) => other.toLowerCase() === word.toLowerCase())) onChange([...words, word]);
-    setTyped("");
+    if (typed.trim()) onWords(withWord(words, typed), "");
   };
   return (
     <div className="space-y-2">
@@ -22,10 +20,11 @@ export function WordList({ label, words, placeholder, onChange }: Props) {
         {label}
         <span className="mt-1.5 flex gap-2 font-normal">
           <input
+            aria-label={label}
             className={`${input} flex-1`}
             placeholder={placeholder}
             value={typed}
-            onChange={(e) => setTyped(e.target.value)}
+            onChange={(e) => onType(e.target.value)}
             onKeyDown={(e) => {
               if (e.key !== "Enter") return;
               e.preventDefault();
@@ -38,11 +37,11 @@ export function WordList({ label, words, placeholder, onChange }: Props) {
         </span>
       </label>
       {words.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5">
+        <ul aria-label={`${label}: words`} className="flex flex-wrap gap-1.5">
           {words.map((word) => (
             <li key={word} className="flex items-center gap-1 rounded-full border border-zinc-300 py-0.5 pr-1 pl-3 text-sm dark:border-zinc-700">
-              {word}
-              <button type="button" aria-label={`Remove ${word}`} className={`rounded-full px-1.5 ${muted} hover:text-zinc-950 dark:hover:text-zinc-50`} onClick={() => onChange(words.filter((other) => other !== word))}>
+              <span className="min-w-0">{word}</span>
+              <button type="button" aria-label={`Remove ${word}`} className={`rounded-full px-1.5 ${muted} hover:text-zinc-950 dark:hover:text-zinc-50`} onClick={() => onWords(words.filter((other) => other !== word), typed)}>
                 ×
               </button>
             </li>

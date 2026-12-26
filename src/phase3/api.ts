@@ -1,6 +1,7 @@
 import { inTauri, listen } from "../lib/api";
 import { askBeforeRepeat } from "../lib/askRepeat";
 import { refreshNeedsAnswer } from "../lib/needsAnswer";
+import type { TaskType } from "../lib/types";
 import type {
   ActionName,
   ComposeMode,
@@ -15,6 +16,7 @@ import type {
   PacingUsage,
   PostActionState,
   ModelOption,
+  ModelProblem,
   FormatFetchSummary,
   QueueItem,
   ReplyVoice,
@@ -330,6 +332,9 @@ export const p3 = {
   },
   async completionStatus(): Promise<CompletionStatus> {
     return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false, drafting_problem: null, scoring_problem: null };
+  },
+  async taskProblem(taskType: TaskType): Promise<ModelProblem | null> {
+    return inTauri() ? call("llm_task_problem", { taskType }) : null;
   },
   async retentionDays(): Promise<number> {
     return inTauri() ? call("retention_get") : mem.retention;

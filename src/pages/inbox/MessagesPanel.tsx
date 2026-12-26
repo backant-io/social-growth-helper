@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
-import { btn, btnGhost, btnPrimary, danger, Disclosure, EmptyBlock, field, list, LoadingBlock, Modal, muted } from "../../components/ui";
+import { NotRead, ReadFailure } from "../../components/ReadFailure";
+import { btn, btnGhost, btnPrimary, danger, Disclosure, EmptyBlock, field, list, Modal, muted } from "../../components/ui";
 import { AUTO_DM_CONSENT_LINE, dmStatusLine, isPossiblyOnX, type AutoDmDraft, type AutoDmQueueView } from "../../lib/autoDm";
 import { autoDmApi } from "../../lib/autoDmApi";
 import { errorText, offlineActionHint, useOnlineStatus } from "../../lib/errors";
@@ -172,7 +173,7 @@ export function MessagesPanel({ go }: { go: Go }) {
   };
 
   const view = queue.value;
-  if (!view) return queue.error ? <p className={`text-sm ${danger}`}>{queue.error}</p> : <LoadingBlock label="Loading messages" />;
+  if (!view) return <NotRead what="your messages" {...queue} />;
   if (!view.settings.enabled) {
     return (
       <EmptyBlock
@@ -197,9 +198,10 @@ export function MessagesPanel({ go }: { go: Go }) {
         </button>
       </div>
       <NewMessage canDraft={canDraft} onAdded={queue.reload} />
-      {(error ?? queue.error) && (
+      {queue.error && <ReadFailure what="your messages" error={queue.error} reload={queue.reload} />}
+      {error && (
         <p role="alert" className={`text-sm ${danger}`}>
-          {error ?? queue.error}
+          {error}
         </p>
       )}
       {result && (

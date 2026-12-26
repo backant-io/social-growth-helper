@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Notice, Page, PageHeader } from "../components/ui";
+import { NotRead, ReadFailure } from "../components/ReadFailure";
+import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, Notice, Page, PageHeader } from "../components/ui";
 import { listen } from "../lib/api";
+import { errorText } from "../lib/errors";
 import type { Go } from "../lib/place";
 import { analyticsApi } from "./api";
 import { csvFileName } from "./csv";
@@ -20,7 +22,7 @@ import type {
 import { WidgetCard } from "./WidgetCard";
 
 interface AnalyticsPageProps {
-  go?: Go;
+  go: Go;
   tabs?: ReactNode;
 }
 
@@ -160,10 +162,10 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [windowDays, setWindowDays] = useState<number>(30);
   const [customizeMode, setCustomizeMode] = useState(false);
-  const [showEmptyWidgets, setShowEmptyWidgets] = useState(false);
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const [savedAs, setSavedAs] = useState<string | null>(null);
   const [builderTarget, setBuilderTarget] = useState<{ open: boolean; widget: DashboardWidget | null }>({
     open: false,
@@ -187,9 +189,10 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
       const next = await analyticsApi.getDashboard(days);
       if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setSnapshot(next);
+      setReadError(null);
     } catch (e) {
       if (!mountedRef.current || reqId !== requestIdRef.current) return;
-      setError((e as Error).message);
+      setReadError(errorText(e));
     }
   }, []);
 
@@ -233,7 +236,6 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
     } else {
       await analyticsApi.addWidget(snapshot.active_layout.id, spec, undefined, sourcePrompt);
     }
-    setShowEmptyWidgets(true);
     await loadDashboard(windowDays);
   }
 
@@ -323,16 +325,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
       <Page wide>
         <PageHeader title="Analytics" />
         {tabs}
-        {error ? (
-          <div className="space-y-3">
-            <Notice tone="error">{error}</Notice>
-            <button type="button" onClick={() => void loadDashboard(windowDays)} className={btn}>
-              Retry
-            </button>
-          </div>
-        ) : (
-          <LoadingBlock label="Loading analytics" rows={4} />
-        )}
+        <NotRead what="your numbers" error={readError} reload={() => loadDashboard(windowDays)} rows={4} />
       </Page>
     );
   }
@@ -366,7 +359,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
 
   const hasData = hasPerformanceData(snapshot);
   const localActivity = hasLocalActivity(snapshot.activity_summary);
-  const showGettingStarted = !hasData && !customizeMode && !showEmptyWidgets;
+  const showGettingStarted = !hasData && !customizeMode;
   const hasPeriodSnapshot = snapshot.period_overview != null && snapshot.period_overview.source !== "profile_header";
   const blocked = blockedLine(snapshot.sync_status);
   const description = headerLine(snapshot.period_overview, hasData);
@@ -412,6 +405,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
         <Notice tone="info">Drag to reorder or resize. Changes save as you go.</Notice>
       )}
 
+      {readError && <ReadFailure what="your numbers" error={readError} reload={() => loadDashboard(windowDays)} />}
       {error && <Notice tone="error">{error}</Notice>}
 
       {showGettingStarted ? (
@@ -419,21 +413,9 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
           <EmptyBlock
             title="Nothing here yet"
             action={
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {go && (
-                  <>
-                    <button type="button" onClick={() => go({ section: "scout", setup: false })} className={btnPrimary}>
-                      Open Scout
-                    </button>
-                    <button type="button" onClick={() => go({ section: "write", tab: "write" })} className={btn}>
-                      Write a post
-                    </button>
-                  </>
-                )}
-                <button type="button" onClick={() => setShowEmptyWidgets(true)} className={btnGhost}>
-                  Show starter widgets
-                </button>
-              </div>
+              <button type="button" onClick={() => go({ section: "scout", setup: false })} className={btnPrimary}>
+                Open Scout
+              </button>
             }
           >
             Your numbers appear here after your first reply or post.
@@ -468,19 +450,6 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
         </EmptyBlock>
       ) : (
         <div className="space-y-4">
-          {!hasData && showEmptyWidgets && !customizeMode && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-              <span>Previewing the starter layout.</span>
-              <button
-                type="button"
-                onClick={() => setShowEmptyWidgets(false)}
-                className="underline hover:text-zinc-900 dark:hover:text-zinc-100"
-              >
-                Back
-              </button>
-            </div>
-          )}
-
           <div className="grid grid-cols-12 gap-x-10 gap-y-10 [&>*]:min-w-0">
             {(customizeMode
               ? snapshot.widgets.map((item, index) => ({ kind: "chart" as const, item, index }))
@@ -507,7 +476,7 @@ export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
         <CollectedActivity activity={snapshot.activity_summary} days={snapshot.window_days} />
       )}
 
-      {!customizeMode && (
+      {!showGettingStarted && !customizeMode && (
         <div className="flex justify-end">
           <button type="button" onClick={() => setCustomizeMode(true)} className={btnGhost}>
             Customize

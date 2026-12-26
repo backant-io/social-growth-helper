@@ -1,6 +1,6 @@
 import type { KeyboardEvent, ReactNode } from "react";
 
-export const panel = "border-t border-zinc-200 pt-5 pb-1 dark:border-zinc-800";
+export const panel = "border-t border-zinc-200 pt-5 pb-1 first:border-t-0 first:pt-0 dark:border-zinc-800";
 export const btn =
   "inline-flex shrink-0 items-center whitespace-nowrap justify-center gap-1.5 rounded-lg border border-zinc-300 bg-transparent px-3.5 py-1.5 text-sm font-medium transition-colors hover:border-zinc-900 hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-40 dark:border-zinc-700 dark:hover:border-zinc-300 dark:hover:bg-zinc-900";
 export const btnPrimary =
@@ -17,6 +17,7 @@ export const list = "divide-y divide-zinc-200 border-y border-zinc-200 dark:divi
 export const muted = "text-zinc-600 dark:text-zinc-400";
 export const danger = "text-red-600 dark:text-red-400";
 export const sectionTitle = "font-display text-base font-semibold tracking-tight";
+export const panelTitle = "font-display text-lg font-semibold tracking-tight";
 export const subTitle = "text-sm font-medium";
 
 export function chip(active: boolean): string {
@@ -80,12 +81,25 @@ export function Modal({ title, children, onClose, wide, actions }: { title: stri
   );
 }
 
-export function Notice({ tone, children }: { tone: "info" | "warn" | "error" | "ok"; children: ReactNode }) {
+type Tone = "info" | "warn" | "error" | "ok";
+
+export function Notice({ tone, children }: { tone: Tone; children: ReactNode }) {
   const bar = { info: "border-zinc-400", warn: "border-amber-500", error: "border-red-600", ok: "border-emerald-600" }[tone];
   return (
     <div role={tone === "error" ? "alert" : "status"} className={`border-l-2 ${bar} bg-zinc-100/70 py-2 pr-3 pl-3.5 text-sm text-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200`}>
       {children}
     </div>
+  );
+}
+
+export function ActionNotice({ tone, action, children }: { tone: Tone; action: ReactNode; children: ReactNode }) {
+  return (
+    <Notice tone={tone}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="min-w-0 flex-1 basis-64">{children}</span>
+        <span className="flex gap-2">{action}</span>
+      </div>
+    </Notice>
   );
 }
 

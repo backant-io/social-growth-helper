@@ -6,8 +6,8 @@ import { resetMockAutoDm } from "./autoDmMock";
 describe("Auto DM defaults", () => {
   it("stays off with a modest daily cap", () => {
     expect(DEFAULT_AUTO_DM_SETTINGS).toEqual({ enabled: false, daily_cap: 5 });
-    expect(AUTO_DM_CONSENT_LINE.toLowerCase()).toContain("messaged");
-    expect(AUTO_DM_CONSENT_LINE.toLowerCase()).toContain("not consent");
+    expect(AUTO_DM_CONSENT_LINE.toLowerCase()).toContain("wrote to you first");
+    expect(AUTO_DM_CONSENT_LINE.toLowerCase()).toContain("not permission");
   });
 
   it("uses calm status copy", () => {

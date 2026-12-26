@@ -73,6 +73,7 @@ export function Spotlight({ target, title, body, index, total, onNext, onBack, o
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && e.target instanceof HTMLButtonElement) return;
       if (e.key === "ArrowRight" || e.key === "Enter") {
         e.preventDefault();
         onNext();

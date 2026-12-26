@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { unsaved, useUnsaved } from "../lib/unsaved";
 import { DiffView } from "./DiffView";
 import { describeOp, editedPatch, opLabel, opText, patchesEqual } from "./model";
 import type { Insight } from "./types";
@@ -11,11 +11,15 @@ interface Props {
   onReject: (insight: Insight) => void;
 }
 
-export function InsightCard({ insight, busy, onAccept, onReject }: Props) {
-  const [editing, setEditing] = useState(false);
-  const [texts, setTexts] = useState<Record<number, string>>({});
+type Texts = Record<number, string>;
 
-  const draftPatch = editing ? editedPatch(insight.patch, texts) : insight.patch;
+const typedEdits = unsaved<Record<string, Texts | undefined>>();
+
+export function InsightCard({ insight, busy, onAccept, onReject }: Props) {
+  const texts = useUnsaved(typedEdits)?.[insight.id];
+  const setTexts = (next: Texts | undefined) => typedEdits.write({ ...typedEdits.read(), [insight.id]: next });
+
+  const draftPatch = texts ? editedPatch(insight.patch, texts) : insight.patch;
   const changed = draftPatch ? !patchesEqual(draftPatch, insight.patch) : false;
   const canApply = !busy && !insight.stale && draftPatch !== null;
 
@@ -24,7 +28,7 @@ export function InsightCard({ insight, busy, onAccept, onReject }: Props) {
       <p className="font-display text-base leading-snug font-semibold tracking-tight">{insight.hypothesis}</p>
 
       <div className="mt-3">
-        {editing ? (
+        {texts ? (
           <div className="space-y-2">
             {insight.patch.ops.map((op, i) => {
               const text = opText(op);
@@ -73,12 +77,9 @@ export function InsightCard({ insight, busy, onAccept, onReject }: Props) {
           type="button"
           className={btn}
           disabled={busy}
-          onClick={() => {
-            setEditing((v) => !v);
-            setTexts({});
-          }}
+          onClick={() => setTexts(texts ? undefined : {})}
         >
-          {editing ? "Cancel edit" : "Edit"}
+          {texts ? "Cancel edit" : "Edit"}
         </button>
         <button type="button" className={btnGhost} disabled={busy} onClick={() => onReject(insight)}>
           Reject

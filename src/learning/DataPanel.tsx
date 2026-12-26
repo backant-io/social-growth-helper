@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Modal } from "../components/ui";
+import { forgetUnsaved } from "../lib/unsaved";
 import { resetCompose } from "../pages/write/compose";
+import { forgetAllReplies } from "../phase3/replies";
 import { learningApi } from "./api";
 import { canConfirmWipe, formatBytes, WIPE_CONFIRMATION } from "./model";
 import type { ExportSummary, ImportSummary, Manifest } from "./types";
@@ -15,6 +17,12 @@ interface ChosenImport {
   path: string;
   manifest: Manifest;
 }
+
+const forgetTypedText = () => {
+  resetCompose();
+  forgetUnsaved();
+  forgetAllReplies();
+};
 
 const countRecords = ({ tables }: Manifest) => Object.values(tables).reduce((a, b) => a + b, 0);
 
@@ -55,7 +63,7 @@ export function DataPanel({ onDataChanged }: Props) {
   const importData = async ({ path }: ChosenImport) => {
     setChosen(null);
     setImported(await learningApi.importData(path));
-    resetCompose();
+    forgetTypedText();
     onDataChanged();
   };
 
@@ -137,7 +145,7 @@ export function DataPanel({ onDataChanged }: Props) {
                   run(async () => {
                     const r = await learningApi.wipe(typed, ignoreKeychain);
                     localStorage.clear();
-                    resetCompose();
+                    forgetTypedText();
                     setWipeOpen(false);
                     setTyped("");
                     setNotice(`Deleted ${r.rows_deleted} records and ${r.files_removed} files.${r.warnings.length ? ` ${r.warnings.join(" ")}` : ""}`);

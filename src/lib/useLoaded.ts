@@ -6,12 +6,18 @@ export interface Loaded<T> {
   value: T | null;
   error: string | null;
   reload: () => Promise<void>;
+  put: (value: T) => void;
 }
 
 const NO_EVENTS: readonly string[] = [];
 export const WINDOW_FOCUS = "window:focus";
+export const EACH_2_SECONDS = "timer:2000";
 
 async function subscribe(name: string, handler: () => void): Promise<() => void> {
+  if (name === EACH_2_SECONDS) {
+    const timer = setInterval(handler, 2000);
+    return () => clearInterval(timer);
+  }
   if (name !== WINDOW_FOCUS) return listen(name, handler);
   window.addEventListener("focus", handler);
   return () => window.removeEventListener("focus", handler);
@@ -31,11 +37,16 @@ export function useLoaded<T>(load: () => Promise<T>, events: readonly string[] =
     }
   }, [load]);
 
+  const put = useCallback((value: T) => {
+    turn.current++;
+    setState({ value, error: null });
+  }, []);
+
   useEffect(() => {
     void reload();
     const listeners = events.map((name) => subscribe(name, () => void reload()));
     return () => listeners.forEach((listener) => void listener.then((stop) => stop()));
   }, [reload, events]);
 
-  return { ...state, reload };
+  return { ...state, reload, put };
 }

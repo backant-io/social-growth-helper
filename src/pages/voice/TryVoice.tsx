@@ -3,8 +3,11 @@ import { btn, danger, field, list, muted } from "../../components/ui";
 import { api } from "../../lib/api";
 import { offlineActionHint, parseLlmError, useOnlineStatus, type ParsedLlmError } from "../../lib/errors";
 import type { BenchModelRun, BenchVariant } from "../../lib/types";
+import { unsaved, useUnsaved } from "../../lib/unsaved";
 
 const SAMPLE = "We cut database query latency by 60% just by batching our dashboard metrics into one materialized view.";
+
+const typedPost = unsaved<string>();
 
 function VariantRow({ variant }: { variant: BenchVariant }) {
   const { passed, char_count, max_reply_chars, violations, banned_hits } = variant.check;
@@ -19,7 +22,7 @@ function VariantRow({ variant }: { variant: BenchVariant }) {
 
 export function TryVoice({ onConnect }: { onConnect: () => void }) {
   const online = useOnlineStatus();
-  const [post, setPost] = useState(SAMPLE);
+  const post = useUnsaved(typedPost) ?? SAMPLE;
   const [isWriting, setWriting] = useState(false);
   const [result, setResult] = useState<BenchModelRun | null>(null);
   const [failure, setFailure] = useState<ParsedLlmError | null>(null);
@@ -37,7 +40,7 @@ export function TryVoice({ onConnect }: { onConnect: () => void }) {
   };
   return (
     <div className="space-y-3">
-      <textarea aria-label="A post to reply to" rows={3} className={field} value={post} onChange={(e) => setPost(e.target.value)} />
+      <textarea aria-label="A post to reply to" rows={3} className={field} value={post} onChange={(e) => typedPost.write(e.target.value)} />
       <button type="button" className={btn} disabled={isWriting || !online || !post.trim()} title={offlineActionHint(online)} onClick={() => void run()}>
         {isWriting ? "Writing…" : "Draft replies"}
       </button>

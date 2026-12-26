@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { ReadFailure } from "../../components/ReadFailure";
 import { btn, btnPrimary, danger, EmptyBlock, input, list, LoadingBlock, Modal, muted, Page, PageHeader } from "../../components/ui";
 import { learningApi } from "../../learning/api";
 import { api } from "../../lib/api";
 import { creatorApi } from "../../lib/creatorApi";
 import { queueIsDue } from "../../lib/creator";
+import { checkModel } from "../../lib/checkModel";
 import { errorText } from "../../lib/errors";
 import { growthApi } from "../../lib/growthApi";
 import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
@@ -14,7 +16,7 @@ import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { waitsForReply } from "../../phase3/logic";
 import { ReplyBox } from "../../phase3/ReplyBox";
-import { doneLine, nextActions, type NextStep } from "./nextActions";
+import { doneLine, nextActions, type NextAction } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
@@ -125,12 +127,12 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const followUp = useLoaded(loadOffer, EVENTS);
   const [isEditingGoals, setEditingGoals] = useState(false);
   const [openOffer, setOpenOffer] = useState<FollowUp | null>(null);
+  const [busyActions, setBusyActions] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const reads = [summary, inbox, queue, scout, session, completion, browser, worked, suggestions, followUp];
   const isLoading = [inbox, queue, scout, session, completion].some(({ value, error: failure }) => value === null && failure === null);
-  const readProblem = reads.find(({ error: failure }) => failure)?.error;
-  const problem = error ?? readProblem;
+  const readError = reads.find(({ error: failure }) => failure)?.error;
   const readAgain = () => reads.forEach(({ reload }) => void reload());
   const offer = followUp.value?.offer ?? null;
   const canDraft = completion.value?.drafting ?? false;
@@ -139,16 +141,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     return (
       <Page>
         <PageHeader title="Today" />
-        {problem ? (
-          <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-            <span>{problem}</span>
-            <button type="button" className={btn} onClick={readAgain}>
-              Try again
-            </button>
-          </p>
-        ) : (
-          <LoadingBlock label="Loading your day" />
-        )}
+        {readError ? <ReadFailure what="your day" error={readError} reload={readAgain} /> : <LoadingBlock label="Loading your day" />}
       </Page>
     );
   }
@@ -157,7 +150,9 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     summary: summary.value,
     isSetupOpen,
     isSignedIn: browser.value?.x_logged_in ?? true,
+    isXOpen: browser.value?.running ?? false,
     hasModel: completion.value?.drafting ?? true,
+    modelProblem: completion.value?.drafting_problem ?? null,
     waitingReplies: inbox.value?.filter((item) => item.status === "waiting").length ?? 0,
     isQueueDue: queueIsDue(queue.value ?? []),
     scoutPosts: scout.value?.filter(waitsForReply).length ?? null,
@@ -167,7 +162,17 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     suggestions: suggestions.value ?? 0,
   });
 
-  const run = (step: NextStep) => {
+  const wait = async (id: string, work: () => Promise<unknown>) => {
+    setBusyActions((busy) => [...busy, id]);
+    try {
+      await work();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusyActions((busy) => busy.filter((other) => other !== id));
+    }
+  };
+  const run = ({ id, step }: NextAction) => {
     setError(null);
     switch (step.kind) {
       case "go":
@@ -180,7 +185,10 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
         setOpenOffer(offer);
         return;
       case "sign-in":
-        void api.launchX().catch((e) => setError(errorText(e)));
+        void wait(id, () => api.launchX().then(browser.reload));
+        return;
+      case "check-model":
+        void wait(id, () => checkModel(step.accountId).then(completion.reload));
     }
   };
   const closeOffer = () => {
@@ -196,27 +204,23 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
         <h2 id="next" className="text-lg font-semibold">
           Next
         </h2>
-        {problem && (
-          <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-            <span className={danger}>{problem}</span>
-            {readProblem && (
-              <button type="button" className={btn} onClick={readAgain}>
-                Try again
-              </button>
-            )}
+        {readError && <ReadFailure what="all parts of your day" error={readError} reload={readAgain} />}
+        {error && (
+          <p role="alert" className={`text-sm ${danger}`}>
+            {error}
           </p>
         )}
-        {actions.length === 0 && !readProblem && <EmptyBlock title="Done for today">{doneLine(summary.value)}</EmptyBlock>}
+        {actions.length === 0 && !readError && <EmptyBlock title="Done for today">{doneLine(summary.value)}</EmptyBlock>}
         {actions.length > 0 && (
           <ol className={list}>
             {actions.map((action, index) => (
               <li key={action.id} className="flex items-center justify-between gap-6 py-4">
                 <div className="min-w-0">
                   <p className="text-[15px] font-medium">{action.title}</p>
-                  {action.detail && <p className={`mt-0.5 truncate text-sm ${muted}`}>{action.detail}</p>}
+                  {action.detail && <p className={`mt-0.5 line-clamp-2 text-sm ${muted}`}>{action.detail}</p>}
                 </div>
-                <button type="button" className={index === 0 ? btnPrimary : btn} onClick={() => run(action.step)}>
-                  {action.button}
+                <button type="button" className={index === 0 ? btnPrimary : btn} disabled={busyActions.includes(action.id)} onClick={() => run(action)}>
+                  {busyActions.includes(action.id) ? "One moment…" : action.button}
                 </button>
               </li>
             ))}

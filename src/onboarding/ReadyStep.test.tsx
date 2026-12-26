@@ -40,6 +40,36 @@ describe("the end of the setup", () => {
     expect(finish).not.toHaveBeenCalled();
   });
 
+  it("opens the X window with no error, and says what to do in it", async () => {
+    prepare({ isSignedIn: false, model: null });
+    vi.spyOn(api, "launchX").mockImplementation(async () => {
+      vi.spyOn(api, "browserInfo").mockResolvedValue(browser({ x_logged_in: false, running: true }));
+    });
+    vi.spyOn(api, "browserInfo").mockResolvedValue(browser({ x_logged_in: false, running: false }));
+    await show(<ReadyStep onBack={() => undefined} onFinish={async () => undefined} />);
+    expect(document.body.textContent).toContain("One time, in the X window of this app.");
+    await press("button", "Open the X window");
+    expect(document.body.textContent).toContain("The X window is open. Sign in there.");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("has Try again, Back and Go to Today when the state cannot be read", async () => {
+    prepare({ isSignedIn: true, model: "sonnet" });
+    vi.spyOn(api, "llmListTaskRoutes").mockRejectedValue(new Error("storage error: database is locked"));
+    const back = vi.fn();
+    const finish = vi.fn(async () => undefined);
+    await show(<ReadyStep onBack={back} onFinish={finish} />);
+    expect(document.body.textContent).toContain("The app could not read the state of your setup.");
+    expect(document.body.textContent).not.toContain("database");
+    await press("button", "Back");
+    expect(back).toHaveBeenCalledTimes(1);
+    await press("button", "Go to Today");
+    expect(finish).toHaveBeenCalledWith({ section: "today" });
+    vi.spyOn(api, "llmListTaskRoutes").mockResolvedValue([route("sonnet")]);
+    await press("button", "Try again");
+    expect(document.body.textContent).toContain("Ready for your first session");
+  });
+
   it("names what is missing and does not offer a session that cannot work", async () => {
     prepare({ isSignedIn: false, model: null });
     const finish = vi.fn(async () => undefined);

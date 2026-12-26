@@ -1,5 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { forgetUnsaved } from "../lib/unsaved";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -29,6 +30,7 @@ export async function clearElementsOnly(): Promise<void> {
 export async function clearScreen(): Promise<void> {
   await clearElementsOnly();
   localStorage.clear();
+  forgetUnsaved();
 }
 
 function nameOf(element: Element): string {

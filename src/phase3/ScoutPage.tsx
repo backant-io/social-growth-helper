@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listen } from "../lib/api";
+import { checkModel } from "../lib/checkModel";
 import { errorText } from "../lib/errors";
 import { growthApi } from "../lib/growthApi";
 import { useLoaded } from "../lib/useLoaded";
 import { InlineModelGuard } from "../components/InlineModelGuard";
+import { NotRead, ReadFailure } from "../components/ReadFailure";
 import { XPostCard } from "../components/XPostCard";
-import { EmptyBlock, LoadingBlock, Modal, Page, PageHeader, Segmented } from "../components/ui";
+import { ActionNotice, EmptyBlock, Modal, Page, PageHeader, Segmented } from "../components/ui";
 import { p3 } from "./api";
 import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
 import { WatchedFeed } from "./WatchedFeed";
-import { DEFAULT_TARGET, DEFAULT_THRESHOLD, replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
+import { DEFAULT_TARGET, DEFAULT_THRESHOLD, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, waitsForReply, type RepostChoice, type ScoutFeed } from "./logic";
 import { skipReply } from "./replies";
 import { ReplyBox } from "./ReplyBox";
 import { emptySessionHelp, modelHelp, type HelpStep } from "./scoutHelp";
@@ -26,6 +28,7 @@ const loadWatched = () => growthApi().watchlist();
 interface Props {
   startOpen: boolean;
   go: Go;
+  onFinishSetup?: () => void;
 }
 
 interface Problem {
@@ -37,22 +40,23 @@ function ProblemNotice({ problem }: { problem: Problem | null | undefined }) {
   if (!problem) return null;
   return (
     <div className="mb-2">
-      <Notice tone="error">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span>{problem.text}</span>
+      <ActionNotice
+        tone="error"
+        action={
           <button type="button" className={btn} onClick={problem.tryAgain}>
             Try again
           </button>
-        </div>
-      </Notice>
+        }
+      >
+        {problem.text}
+      </ActionNotice>
     </div>
   );
 }
 
-const isOpen = ({ draft_status }: QueueItem) => draft_status !== "published" && !replyInFlight(draft_status);
 const idOf = (item: QueueItem) => item.evaluation_id;
 
-export function ScoutPage({ startOpen, go }: Props) {
+export function ScoutPage({ startOpen, go, onFinishSetup }: Props) {
   const [feed, setFeed] = useState<ScoutFeed>("for_you");
   const [niches, setNiches] = useState<string[]>([]);
   const [ownKeywords, setKeywords] = useState<string[] | null>(null);
@@ -66,7 +70,7 @@ export function ScoutPage({ startOpen, go }: Props) {
   const [progress, setProgress] = useState<ScoutProgress | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [readProblem, setReadProblem] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const [selection, setSelection] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
   const [busy, setBusy] = useState(false);
   const [setup, setSetup] = useState(startOpen);
@@ -88,7 +92,7 @@ export function ScoutPage({ startOpen, go }: Props) {
   const refreshQueue = useCallback(() => void p3.scoutQueue().then(setQueue).catch(() => undefined), []);
   const refreshCompletion = useCallback(() => void p3.completionStatus().then(setCompletion).catch(() => undefined), []);
   const showModelProblem = useCallback((problem: ModelProblem) => setCompletion((c) => ({ ...c, drafting_problem: problem })), []);
-  const visible = useSteadyOrder(queue.filter(isOpen), idOf);
+  const visible = useSteadyOrder(queue.filter(waitsForReply), idOf);
   const place = visible.findIndex((item) => idOf(item) === selection.id);
   const selected = place >= 0 ? place : Math.max(0, Math.min(selection.index, visible.length - 1));
   const selectedId = visible.length > 0 ? idOf(visible[selected]) : null;
@@ -99,7 +103,7 @@ export function ScoutPage({ startOpen, go }: Props) {
     const [status, q, comp, preferences] = await Promise.all([p3.scoutStatus(), p3.scoutQueue(), p3.completionStatus(), api.getPreferences()]);
     if (seq !== reloadSeq.current) return;
     setNiches(preferences.niche_topics);
-    setReadProblem(null);
+    setReadError(null);
     setRunning(status.running);
     setSessionId(status.running ? status.session_id : null);
     if (status.running) {
@@ -123,7 +127,7 @@ export function ScoutPage({ startOpen, go }: Props) {
     setQueue(q);
     setLoaded(true);
   }, []);
-  const reload = useCallback(() => read().catch((e) => setReadProblem(errorText(e))), [read]);
+  const reload = useCallback(() => read().catch((e) => setReadError(errorText(e))), [read]);
 
   useEffect(() => {
     void reload();
@@ -279,7 +283,7 @@ export function ScoutPage({ startOpen, go }: Props) {
       if (step.kind === "open_x") await api.launchX();
       if (step.kind === "lower_limit") await p3.setThreshold(step.limit);
       if (step.kind === "check_model") {
-        await api.llmHealthCheckProvider(step.accountId);
+        await checkModel(step.accountId);
         setDraftRound((round) => round + 1);
       }
       await reload();
@@ -319,7 +323,7 @@ export function ScoutPage({ startOpen, go }: Props) {
       />
 
       {error && <Notice tone="error">{error}</Notice>}
-      <ProblemNotice problem={readProblem === null ? null : { text: readProblem, tryAgain: () => void reload() }} />
+      {loaded && readError && <ReadFailure what="the posts of Scout" error={readError} reload={reload} />}
       {paused && <Notice tone="info">Paused while you use the X window. It resumes a few seconds after you stop.</Notice>}
       {loaded && help && !guardHasTheSameFix && <ScoutHelpNotice help={help} busy={helping} onStep={() => void takeStep(help.step)} />}
       {!completion.drafting && <InlineModelGuard taskType="reply_drafting" onAssigned={reload} onGoToSettings={openModels} compact />}
@@ -334,7 +338,7 @@ export function ScoutPage({ startOpen, go }: Props) {
         </p>
       )}
 
-      {setup && (loaded || readProblem) && (
+      {setup && (loaded || readError) && (
         <Modal
           title="Start scouting"
           onClose={() => !busy && setSetup(false)}
@@ -350,7 +354,26 @@ export function ScoutPage({ startOpen, go }: Props) {
           }
         >
           <div className="space-y-5">
-            {startError && <Notice tone="error">{startError}</Notice>}
+            {startError && !onFinishSetup && <Notice tone="error">{startError}</Notice>}
+            {startError && onFinishSetup && (
+              <ActionNotice
+                tone="error"
+                action={
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() => {
+                      setSetup(false);
+                      onFinishSetup();
+                    }}
+                  >
+                    Finish setup
+                  </button>
+                }
+              >
+                {startError}
+              </ActionNotice>
+            )}
             <div>
               <span className={`mb-1.5 block text-sm ${muted}`}>Feed</span>
               <Segmented
@@ -373,7 +396,8 @@ export function ScoutPage({ startOpen, go }: Props) {
                 onSubmit={() => !busy && void start()}
               />
             )}
-            {feed === "watchlist" && watched.value && <WatchedFeed count={watched.value.length} onChoose={() => go({ section: "discover", tab: "profiles" })} />}
+            {feed === "watchlist" &&
+              (watched.value ? <WatchedFeed count={watched.value.length} onChoose={() => go({ section: "discover", tab: "profiles" })} /> : <NotRead what="the profiles that you watch" {...watched} rows={1} />)}
             <label className="block">
               <span className={`mb-1.5 block text-sm ${muted}`}>Posts to find</span>
               <input type="number" min={1} max={500} value={target} onChange={(e) => setTarget(Number(e.target.value))} onKeyDown={(e) => e.key === "Enter" && !busy && void start()} className={`${input} w-28`} data-autofocus />
@@ -386,7 +410,7 @@ export function ScoutPage({ startOpen, go }: Props) {
       )}
 
       {!loaded ? (
-        !readProblem && <LoadingBlock label="Loading the queue" />
+        <NotRead what="the posts of Scout" error={readError} reload={reload} />
       ) : visible.length === 0 ? (
         <EmptyBlock title={running ? "Looking for posts" : "No posts to answer"}>{running ? "Good posts show up here while Scout reads." : "Start Scout. It reads X for you and shows the posts worth an answer."}</EmptyBlock>
       ) : (

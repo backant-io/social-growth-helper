@@ -23,13 +23,21 @@ export async function finishSetup({ page, save }, isRecorded = false) {
   await dialog.getByRole("checkbox").check();
   await confirm.click();
 
-  await dialog.getByLabel("Niche topics").fill(NICHE);
-  await button(dialog, "Save and continue").click();
+  await page.keyboard.type(NICHE);
+  assert.equal(await dialog.getByLabel("Niche topics").inputValue(), NICHE, "The topics field is not ready to type");
+  await page.keyboard.press("Enter");
   await heading(dialog, "Sign in to X").waitFor();
+  if (isRecorded) {
+    await page.reload();
+    await heading(dialog, "Sign in to X").waitFor();
+    await keep("sign-in-after-a-restart");
+  }
   await button(dialog, "Skip for now").click();
   await heading(dialog, "Connect an AI").waitFor();
+  await keep("connect-an-ai");
   await button(dialog, "Skip for now").click();
   await heading(dialog, "How do you write?").waitFor();
+  await keep("how-do-you-write");
   await button(dialog, "Skip for now").click();
   await heading(dialog, "Almost ready").waitFor();
   await keep("what-is-missing");

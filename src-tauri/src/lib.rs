@@ -218,6 +218,7 @@ pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
             phase3::get_notifications,
             phase3::set_notifications,
             phase3::completion_status,
+            phase3::llm_task_problem,
             phase3::retention_get,
             phase3::retention_set,
             phase3::activity_list,

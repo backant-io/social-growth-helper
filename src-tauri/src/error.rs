@@ -10,7 +10,7 @@ pub enum AppError {
     Validation(String),
     #[error("[ask:repeat] {0}")]
     AskBeforeRepeat(String),
-    #[error("rules of engagement not acknowledged: complete the intro tour first")]
+    #[error("Finish the setup first. The app reads and posts on X only after you confirm the rules.")]
     RulesNotAcknowledged,
     #[error(transparent)]
     Secret(#[from] crate::secrets::SecretError),

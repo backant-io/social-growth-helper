@@ -28,7 +28,7 @@ export function createMockAutoDm(): AutoDmApi {
       return { ...settings };
     },
     async saveSettings(s) {
-      if (s.daily_cap < 1 || s.daily_cap > 20) throw new Error("daily DM cap must be between 1 and 20");
+      if (s.daily_cap < 1 || s.daily_cap > 20) throw new Error("the messages per day must be between 1 and 20");
       settings = { enabled: !!s.enabled, daily_cap: s.daily_cap };
       return { ...settings };
     },
