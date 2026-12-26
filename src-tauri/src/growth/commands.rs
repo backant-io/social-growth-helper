@@ -301,6 +301,6 @@ pub fn growth_own_post_candidate(state: State<'_, AppState>, post_id: String) ->
 }
 
 #[tauri::command]
-pub fn growth_follow_up(state: State<'_, AppState>, post_id: String) -> AppResult<Option<follow_up::FollowUp>> {
-    follow_up::offer(&state.db.lock().unwrap(), &state.profile_id, &post_id, now_unix())
+pub fn growth_follow_up(state: State<'_, AppState>) -> AppResult<Option<follow_up::FollowUp>> {
+    follow_up::offer(&state.db.lock().unwrap(), &state.profile_id, now_unix())
 }

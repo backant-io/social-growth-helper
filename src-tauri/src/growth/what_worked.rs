@@ -4,6 +4,7 @@
 //! Reads SQLite only.
 
 use super::profiles::hook_kind;
+use crate::drafts::attempts::LATER_THREAD_PARTS;
 use crate::error::{AppError, AppResult};
 use crate::formats::detect::PostMetrics;
 use crate::formats::pipeline::{PostInput, PostSource};
@@ -17,12 +18,10 @@ const DIDNT_AT: f64 = 0.8;
 const EARLY_BELOW: usize = 10;
 const MIN_GROUP: usize = 2;
 
-/// Same spirit as Research `Sample.weighted`: replies and saves beat likes; reposts still count.
 pub(super) fn depth_weighted(p: &OwnPost) -> f64 {
     5.0 * p.replies as f64 + p.reposts as f64 + 3.5 * p.bookmarks as f64 + 0.7 * p.likes as f64
 }
 
-/// Depth engagement per 1k impressions so reach alone cannot dominate the rank.
 fn depth_per_1k(p: &OwnPost) -> Option<f64> {
     let impressions = p.impressions.filter(|&v| v > 0)?;
     Some(depth_weighted(p) * 1000.0 / impressions as f64)
@@ -88,12 +87,13 @@ fn first_hour_answered(conn: &Connection, profile_id: &str, post_id: &str) -> Ap
 /// Every own post with stats, best snapshot each (mature first, then newest).
 pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OwnPost>, Option<String>)> {
     let handle = crate::analytics::ingest::profile_handle(conn, profile_id)?.unwrap_or_default();
-    let mut st = conn.prepare(
+    let mut st = conn.prepare(&format!(
         "SELECT s.platform_post_id, s.draft_id, s.impressions, s.likes, s.replies, s.reposts, s.bookmarks, s.age_hours, s.raw_json, s.captured_at
          FROM analytics_snapshots s
          WHERE s.profile_id = ?1 AND s.scope = 'post' AND s.draft_kind IN ('ogc', 'external') AND s.platform_post_id IS NOT NULL
-         ORDER BY s.platform_post_id, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC",
-    )?;
+           AND NOT EXISTS (SELECT 1 FROM ogc_drafts d WHERE d.published_post_id = s.platform_post_id AND d.id IN ({LATER_THREAD_PARTS}))
+         ORDER BY s.platform_post_id, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC"
+    ))?;
     type Row = (String, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<f64>, Option<String>, String);
     let rows: Vec<Row> = st
         .query_map(params![profile_id, MATURE_AGE_HOURS], |r| {

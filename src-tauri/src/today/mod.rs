@@ -1,5 +1,6 @@
 pub mod commands;
 
+use crate::drafts::attempts::LATER_THREAD_PARTS;
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
 use crate::storage::repo::{get_setting, set_setting};
@@ -79,11 +80,11 @@ fn followers(conn: &Connection, profile_id: &str) -> AppResult<(Option<i64>, Opt
 pub fn summary(conn: &Connection, profile_id: &str, tz_offset_minutes: i32, now: i64) -> AppResult<TodaySummary> {
     let days = |sql: &str| published_days(conn, sql, profile_id, tz_offset_minutes);
     let replies = days("SELECT published_at FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND draft_kind = 'reply' AND published_at IS NOT NULL")?;
-    let posts = days(
-        "SELECT published_at FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published' AND published_at IS NOT NULL
+    let posts = days(&format!(
+        "SELECT published_at FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published' AND published_at IS NOT NULL AND id NOT IN ({LATER_THREAD_PARTS})
          UNION ALL
-         SELECT published_at FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND draft_kind = 'quote' AND published_at IS NOT NULL",
-    )?;
+         SELECT published_at FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND draft_kind = 'quote' AND published_at IS NOT NULL"
+    ))?;
     let today = local_day(now, tz_offset_minutes);
     let on = |days: &[i64]| days.iter().filter(|d| **d == today).count();
     let goals = goals(conn)?;
@@ -154,6 +155,28 @@ mod tests {
         reply(&conn, &profile, "5", "reply", NOW);
         assert_eq!(summary(&conn, &profile, 0, NOW).unwrap().streak_days, 3);
         assert_eq!(summary(&conn, &profile, 0, NOW + 2 * DAY).unwrap().streak_days, 0);
+    }
+
+    #[test]
+    fn a_thread_is_one_post_also_when_it_ends_after_midnight() {
+        let (conn, profile) = db();
+        for (index, at) in [NOW - 120, NOW - 60, NOW + DAY].into_iter().enumerate() {
+            let id = format!("part-{index}");
+            own_post(&conn, &profile, &id, at);
+            answers(&conn, &profile, &id, if index == 0 { "" } else { "900" });
+        }
+        own_post(&conn, &profile, "alone", NOW - 30);
+        assert_eq!(summary(&conn, &profile, 0, NOW).unwrap().posts_today, 2);
+        let next_day = summary(&conn, &profile, 0, NOW + DAY).unwrap();
+        assert_eq!((next_day.posts_today, next_day.streak_days), (0, 1));
+    }
+
+    fn answers(conn: &Connection, profile: &str, draft_id: &str, target_post_id: &str) {
+        conn.execute(
+            "INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_post_id, body, clicked_at, outcome) VALUES ('try-' || ?1, ?2, ?1, 'post', ?3, 't', '2027-01-14T23:00:00Z', 'on_x')",
+            params![draft_id, profile, target_post_id],
+        )
+        .unwrap();
     }
 
     #[test]

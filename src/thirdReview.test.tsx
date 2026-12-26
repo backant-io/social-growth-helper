@@ -82,7 +82,7 @@ async function openList(items: unknown[], published: unknown[]) {
   });
   const el = await show(<NeedsAnswerStrip />);
   await act(async () => refreshNeedsAnswer());
-  if (items.length) await press(el, "Open");
+  if (items.length) await press(el, "Check");
   return el;
 }
 
@@ -90,7 +90,7 @@ it("the list shows each unknown and failed post, and sends a quote as a quote on
   const published: unknown[] = [];
   const unknown = { draft_id: "d2", what: "your own post", look_url: "https://example.invalid", text_known: false, can_deny: false };
   const el = await openList([waiting({}), waiting({ draft_id: "d2", kind: "post", handle: null, post_url: null, status: "unconfirmed", reason: null, unknown_result: unknown })], published);
-  for (const part of ["2 posts need your answer", "Quote of @naval", "Didn't post: The X window is not open.", "Own post", "The text can be different from the text on X."]) expect(el.textContent).toContain(part);
+  for (const part of ["2 posts did not go out or are not confirmed", "Quote of @naval", "Didn't post: The X window is not open.", "Own post", "The text can be different from the text on X."]) expect(el.textContent).toContain(part);
   expect(el.textContent).not.toContain("post again");
   await press(el, "Try again");
   expect(published).toEqual([]);
@@ -167,7 +167,7 @@ for (const [answer, calls] of [["Post again", [false, true]], ["Do not post", [f
     });
     const el = await show(<><NeedsAnswerStrip /><RepeatQuestionModal /></>);
     await act(async () => refreshNeedsAnswer());
-    await press(el, "Open");
+    await press(el, "Check");
     await press(el, "Try again");
     await press(el, "Post");
     expect(el.textContent).toContain("your own post of 2026-12-20 10:00 UTC. Post it again?");
