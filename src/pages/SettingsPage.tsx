@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import {
   btn,
   btnGhost,
@@ -723,12 +723,10 @@ export function SettingsPage({
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [providers, setProviders] = useState<ProviderAccountView[]>([]);
   const [routes, setRoutes] = useState<TaskModelRoute[]>([]);
+  const [dataVersion, setDataVersion] = useState(0);
 
   const loadLlm = useCallback(async () => {
-    const [p, r] = await Promise.all([
-      api.llmListProviders(),
-      api.llmListTaskRoutes(),
-    ]);
+    const [p, r] = await Promise.all([api.llmListProviders(), api.llmListTaskRoutes()]);
     setProviders(p);
     setRoutes(r);
   }, []);
@@ -737,6 +735,12 @@ export function SettingsPage({
     api.appInfo().then(setInfo);
     void loadLlm();
   }, [loadLlm]);
+
+  const readAgain = () => {
+    setDataVersion((version) => version + 1);
+    void loadLlm();
+    onDataChanged();
+  };
 
   const tabs: Array<{ id: SettingsTab; label: string }> = [
     { id: "general", label: "General" },
@@ -752,11 +756,7 @@ export function SettingsPage({
         actions={
           <>
             {onResumeSetup && (
-              <button
-                type="button"
-                className={primaryBtn}
-                onClick={onResumeSetup}
-              >
+              <button type="button" className={primaryBtn} onClick={onResumeSetup}>
                 Finish setup
               </button>
             )}
@@ -798,23 +798,24 @@ export function SettingsPage({
 
       {tab === "advanced" && (
         <div className="space-y-8">
-          <UsagePanel />
-          <PublishSettings />
-          <Disclosure summary="Viral posts, writing and messages">
-            <WritingSettings />
-          </Disclosure>
-          <PromptsPanel />
-          <LayoutPanel />
-          <SecurityPanel />
-          <DiagnosticsPanel />
-          <DataPanel onDataChanged={onDataChanged} />
-          <Disclosure summary="Live action check">
-            <Checklist />
-          </Disclosure>
+          <DataPanel onDataChanged={readAgain} />
+          <Fragment key={dataVersion}>
+            <UsagePanel />
+            <PublishSettings />
+            <Disclosure summary="Viral posts, writing and messages">
+              <WritingSettings />
+            </Disclosure>
+            <PromptsPanel />
+            <LayoutPanel />
+            <SecurityPanel />
+            <DiagnosticsPanel />
+            <Disclosure summary="Live action check">
+              <Checklist />
+            </Disclosure>
+          </Fragment>
           {info && (
             <p className="font-mono text-xs text-zinc-500">
-              v{info.version} / {info.platform} {info.arch} / schema{" "}
-              {info.schema_version}
+              v{info.version} / {info.platform} {info.arch} / schema {info.schema_version}
             </p>
           )}
         </div>

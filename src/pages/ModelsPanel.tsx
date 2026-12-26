@@ -41,6 +41,7 @@ const STATUS: Record<ProviderHealth, string> = {
   offline: "Offline",
   error: "Error",
   disconnected: "Not connected",
+  needs_key: "Needs your key or login again",
 };
 
 function Dot({ status }: { status: ProviderHealth | "none" }) {

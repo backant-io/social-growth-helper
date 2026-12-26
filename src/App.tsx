@@ -12,6 +12,7 @@ import { learningApi } from "./learning/api";
 import { api, listen } from "./lib/api";
 import { useOnlineStatus } from "./lib/errors";
 import { inboxApi } from "./lib/inboxApi";
+import { refreshNeedsAnswer } from "./lib/needsAnswer";
 import { homeOf, placeFromEvent, type Go, type Place } from "./lib/place";
 import type { OnboardingStatus, QuitGuardPayload } from "./lib/types";
 import { checkForAppUpdate, installAppUpdate } from "./lib/updater";
@@ -215,8 +216,10 @@ export default function App() {
             onReplayTour={openTour}
             onReadRules={() => setOverlay("rules")}
             onDataChanged={() => {
-              setSuggestions(0);
               void refresh();
+              void reloadWaiting();
+              void refreshNeedsAnswer();
+              void learningApi.proposedCount().then(setSuggestions, () => setSuggestions(0));
             }}
           />
         );
