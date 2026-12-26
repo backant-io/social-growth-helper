@@ -35,13 +35,21 @@ async function finishSetup({ page, save }, isRecorded = false) {
   await dialog.getByRole("checkbox").check();
   await confirm.click();
 
-  await dialog.getByLabel("Niche topics").fill(NICHE);
-  await button(dialog, "Save and continue").click();
+  await page.keyboard.type(NICHE);
+  assert.equal(await dialog.getByLabel("Niche topics").inputValue(), NICHE, "The topics field is not ready to type");
+  await page.keyboard.press("Enter");
   await heading(dialog, "Sign in to X").waitFor();
+  if (isRecorded) {
+    await page.reload();
+    await heading(dialog, "Sign in to X").waitFor();
+    await keep("sign-in-after-a-restart");
+  }
   await button(dialog, "Skip for now").click();
   await heading(dialog, "Connect an AI").waitFor();
+  await keep("connect-an-ai");
   await button(dialog, "Skip for now").click();
   await heading(dialog, "How do you write?").waitFor();
+  await keep("how-do-you-write");
   await button(dialog, "Skip for now").click();
   await heading(dialog, "Almost ready").waitFor();
   await keep("what-is-missing");
@@ -63,6 +71,35 @@ async function driveOnboarding(app) {
   await open("Settings");
   assert.equal(await page.getByLabel("Niche topics").inputValue(), NICHE);
   await save("topics-after-restart");
+}
+
+async function driveSkip(app) {
+  const { page, save, open } = app;
+  await button(page, "Skip setup and explore").click();
+  await open("Scout");
+  await page.getByText("The setup is not finished.").waitFor();
+  await save("scout-shows-the-open-setup");
+  await button(page, "Finish setup").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox").check();
+  await button(dialog, "Confirm and continue").click();
+  await button(dialog, "Skip setup").click();
+  await dialog.waitFor({ state: "hidden" });
+  await heading(page, "Today").waitFor();
+  assert.equal(await page.getByText("The setup is not finished.").count(), 0, "The setup is open after the rules are confirmed");
+
+  await open("Settings");
+  await button(page, "Replay tour").click();
+  await page.keyboard.press("ArrowRight");
+  await page.getByText("2 of 8").waitFor();
+  await button(dialog, "Back").focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("1 of 8").waitFor();
+  while (!(await button(dialog, "Done").isVisible())) await button(dialog, "Next").click();
+  await save("last-card-of-the-replayed-tour");
+  await button(dialog, "Done").click();
+  await dialog.waitFor({ state: "hidden" });
+  await heading(page, "Settings").waitFor();
 }
 
 async function driveToday(app) {
@@ -101,12 +138,15 @@ async function driveSettings(app) {
   await open("Settings");
   await page.getByLabel("Accounts to avoid").fill("@spam_account");
   await button(page, "Save preferences").click();
-  await page.getByRole("status").filter({ hasText: /^Saved$/ }).waitFor();
+  await page.getByRole("status").filter({ hasText: /^Saved\.$/ }).waitFor();
   await save("preferences-saved");
 
   const hashtags = await openHashtags(app);
   assert.equal(await hashtags.inputValue(), "none");
   await hashtags.selectOption({ label: "Max 1 hashtag" });
+  await tab(page, "Examples").click();
+  await tab(page, "Your voice").click();
+  assert.equal(await hashtags.inputValue(), "max_1", "A change in Voice is lost after a change of the tab");
   await save("max-1-hashtag-selected");
   await button(page, "Save").click();
   await page.getByText("Saved as version 1.").waitFor();
@@ -124,6 +164,16 @@ async function driveSettings(app) {
   await tab(page, "Activity").click();
   await page.getByText("Scout finished").waitFor();
   await save("activity");
+
+  await tab(page, "Advanced").click();
+  await page.locator("summary", { hasText: "Viral posts, writing and messages" }).click();
+  await page.getByLabel("Messages per day").fill("50");
+  await button(page, "Save messages").click();
+  const refused = page.getByRole("alert").filter({ hasText: "Not saved" });
+  await refused.waitFor();
+  const [line, saveButton] = await Promise.all([refused.boundingBox(), button(page, "Save messages").boundingBox()]);
+  assert.ok(Math.abs(line.y - saveButton.y) < 60, "The reason is not near the button");
+  await save("refused-limit");
 }
 
 async function driveWrite(app) {
@@ -297,6 +347,13 @@ async function driveDesign(app) {
   await page.getByRole("textbox", { name: "Example text" }).fill(LONG_LINK);
   await button(page, "Add").click();
   await page.getByRole("list", { name: "Your examples" }).getByText(LONG_LINK).waitFor();
+  await tab(page, "Your voice").click();
+  await page.getByRole("textbox", { name: "Never write" }).fill(LONG_LINK);
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await button(page, "Save").click();
+  const saved = await page.getByText("Saved as version 1.").boundingBox();
+  assert.ok(saved.y + saved.height <= 700, "The result of Save is below the window");
+  await page.getByRole("list", { name: "Never write: words" }).getByText(LONG_LINK).waitFor();
   const problems = [];
   for (const colorScheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -384,6 +441,11 @@ async function driveKeyboard(app) {
   await press("ArrowRight");
   await page.getByText("No drafts").waitFor();
 
+  await press("ControlOrMeta+5");
+  await heading(page, "Discover").waitFor();
+  await press("Tab");
+  assert.ok(await page.evaluate(() => document.querySelector("main").contains(document.activeElement) && document.activeElement.tagName === "BUTTON"), "The first Tab after a shortcut is not in the new page");
+
   await press("ControlOrMeta+2");
   await heading(page, "Scout").waitFor();
   await page.locator("#scout-card-1").waitFor();
@@ -397,6 +459,7 @@ async function driveKeyboard(app) {
 
 export const FEATURES = {
   onboarding: { drive: driveOnboarding, rust: ["onboarding::", "storage::repo::"] },
+  skip: { drive: driveSkip, rust: [] },
   today: { drive: driveToday, rust: [] },
   write: { drive: driveWrite, rust: ["creator::drafts::", "creator::queue::", "creator::saves::"] },
   inbox: { drive: driveInbox, rust: ["growth::first_hour::", "auto_dm::"] },

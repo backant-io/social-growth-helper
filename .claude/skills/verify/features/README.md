@@ -1,10 +1,11 @@
 # Feature map
 
-Start state of each feature: empty browser profile, no X account, no AI model, preview data for posts, replies and analytics. All drives except `onboarding` first complete the setup with the niche topics `local-first software, rust`.
+Start state of each feature: empty browser profile, no X account, no AI model, preview data for posts, replies and analytics. All drives except `onboarding` and `skip` first complete the setup with the niche topics `local-first software, rust`.
 
 | Id | Feature |
 |---|---|
 | `onboarding` | [First start, rules and setup](onboarding.md) |
+| `skip` | [Skip the setup, finish it later, replay the tour](onboarding.md) |
 | `today` | [Progress and next actions](today.md) |
 | `write` | [Write, queue and keep a post](write.md) |
 | `inbox` | [Answer replies and messages](inbox.md) |

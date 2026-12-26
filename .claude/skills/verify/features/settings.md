@@ -7,6 +7,9 @@ A user sets accounts to avoid, and limits the hashtags of the drafts.
 - `Max 1 hashtag` is saved as a new version of the voice and stays after a restart.
 - Rust accepts each value that the page can send.
 
+- A changed field stays after a change of the tab.
+- A refused limit says so next to its button.
+
 ## Entry points
 - `Settings`, tab `General`.
 - `Voice`, tab `Your voice`.
@@ -21,8 +24,9 @@ Command: `node .gate/gate.mjs verify drive settings`
 | Select `Max 1 hashtag`, save | `Saved as version 1.`, the changes of version 1 show `hashtags: max_1` |
 | Reload, open Voice | The list still shows `Max 1 hashtag` |
 | Settings, tab `Activity` | The list of what the app did |
+| Settings, `Advanced`, 50 messages per day, save | `Not saved:` and the reason next to the button |
 
-Evidence: `max-1-hashtag-selected`, `version-saved`, `max-1-hashtag-after-restart`, `activity`, `contract.txt`, `rust.txt`
+Evidence: `max-1-hashtag-selected`, `version-saved`, `max-1-hashtag-after-restart`, `activity`, `refused-limit`, `contract.txt`, `rust.txt`
 Not driven: AI models, pacing, data export and deletion, updates.
 
 ## Traps
