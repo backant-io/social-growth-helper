@@ -66,8 +66,8 @@ fn in_view(x: f64, y: f64, width: f64, height: f64) -> bool {
 fn system_prompt(handle: &str, post_id: &str, approved: &str, phase: Phase) -> String {
     let step = match phase {
         Phase::Open => "See the post page or the open reply modal. Click Reply if needed, then click the \"Post your reply\" box until it is focused.",
-        Phase::Confirm => "The approved reply should now be visible in the composer. Confirm that exact text is on screen. An open composer is expected.",
-        Phase::Aim => "The approved reply is in the composer. Point at the Reply / Post submit button.",
+        Phase::Confirm => "The approved reply should now be visible in the composer. Confirm that exact text is on screen. An open composer is expected. Click only an empty reply box; the app then enters the text again.",
+        Phase::Aim => "The approved reply is in the composer. Point at the Reply / Post submit button. The app clicks the point of your answer one time, and that click sends the reply.",
         Phase::Posted => "The Reply button was clicked. Confirm the approved reply is now visible as a posted reply under the target post. An open composer is not a failure. Scroll if the reply is below the fold. Do not click.",
     };
     format!(
@@ -111,12 +111,15 @@ pub async fn prepare_reply(
     Ok(button)
 }
 
+async fn text_in_the_reply_field(d: &dyn BrowserDriver) -> Result<Option<String>, NotPosted> {
+    Ok(d.eval_json(&reply_field_js()).await?.as_str().map(fold))
+}
+
 async fn require_the_confirmed_text(d: &dyn BrowserDriver, text: &str) -> Result<(), NotPosted> {
-    let shown = d.eval_json(&reply_field_js()).await?;
-    let Some(shown) = shown.as_str() else {
+    let Some(shown) = text_in_the_reply_field(d).await? else {
         return Err(NotPosted::because("the reply field could not be read; nothing was posted"));
     };
-    if fold(shown) != fold(text) {
+    if shown != fold(text) {
         return Err(NotPosted::because("the text in the reply field is not the text that you confirmed; nothing was posted"));
     }
     Ok(())
@@ -152,7 +155,12 @@ async fn open_composer(
 ) -> Result<(), NotPosted> {
     for _ in 0..MAX_TURNS {
         match ask(provider, d, kill, handle, post_id, text, Phase::Open).await? {
-            ReplyMove::Click { x, y } => d.click_point(x, y).await?,
+            ReplyMove::Click { x, y } => {
+                if text_in_the_reply_field(d).await?.is_some_and(|old| !old.is_empty()) {
+                    return Err(NotPosted::because("the reply field already had a text; nothing was posted"));
+                }
+                d.click_point(x, y).await?;
+            }
             ReplyMove::Scroll { dy } => scroll(d, dy).await?,
             ReplyMove::ComposerReady | ReplyMove::TextOk => return Ok(()),
             ReplyMove::Type => return Ok(()),
@@ -175,6 +183,9 @@ async fn confirm_text(
     for _ in 0..MAX_TURNS {
         match ask(provider, d, kill, handle, post_id, text, Phase::Confirm).await? {
             ReplyMove::Click { x, y } => {
+                if text_in_the_reply_field(d).await?.is_none_or(|shown| !shown.is_empty()) {
+                    return require_the_confirmed_text(d, text).await;
+                }
                 d.click_point(x, y).await?;
                 d.insert_text(text).await?;
             }
@@ -198,9 +209,8 @@ async fn find_submit(
 ) -> Result<PostButton, NotPosted> {
     for _ in 0..MAX_TURNS {
         match ask(provider, d, kill, handle, post_id, text, Phase::Aim).await? {
-            ReplyMove::Click { x, y } => d.click_point(x, y).await?,
             ReplyMove::Scroll { dy } => scroll(d, dy).await?,
-            ReplyMove::Submit { x, y } => {
+            ReplyMove::Click { x, y } | ReplyMove::Submit { x, y } => {
                 if kill.is_engaged() {
                     return Err(NotPosted::because("stopped by the kill switch before submitting"));
                 }
@@ -353,6 +363,26 @@ mod tests {
             let provider = ScriptedProvider::new(vec![r#"{"action":"composer_ready"}"#, r#"{"action":"text_ok"}"#, r#"{"action":"submit","x":17,"y":5}"#]);
             let button = prepare_reply(Some(&provider), &page_with_reply_field(field.clone()), &KillSwitch::default(), "naval", "111", confirmed).await;
             assert_eq!(button.is_ok(), sent, "confirmed {confirmed:?}, field {field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_model_can_click_only_while_the_reply_field_has_no_text() {
+        let (ready, click) = (r#"{"action":"composer_ready"}"#, r#"{"action":"click","x":10,"y":20}"#);
+        for (phase, field, clicks, inserts) in [
+            ("open", json!(null), 1, 1),
+            ("open", json!(""), 1, 1),
+            ("open", json!("an old draft"), 0, 0),
+            ("confirm", json!(null), 0, 1),
+            ("confirm", json!("\n"), 1, 2),
+            ("confirm", json!("hello"), 0, 1),
+            ("confirm", json!("an old draft"), 0, 1),
+        ] {
+            let driver = page_with_reply_field(field.clone());
+            let provider = ScriptedProvider::new(if phase == "open" { vec![click, ready] } else { vec![ready, click] });
+            let button = prepare_reply(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await;
+            let count = |start: &str| driver.calls().iter().filter(|c| c.starts_with(start)).count();
+            assert_eq!((button.is_ok(), count("click"), count("insert")), (false, clicks, inserts), "{phase}, field {field}");
         }
     }
 

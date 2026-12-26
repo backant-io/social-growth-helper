@@ -222,6 +222,54 @@ async fn a_reply_is_not_sent_when_the_agent_sees_the_text_but_the_app_cannot_rea
     assert!(!r.fake.clicks().contains(&"submit".to_string()));
 }
 
+const OPEN_THE_FIELD: [&str; 2] = [r#"{"action":"click","x":13,"y":5}"#, r#"{"action":"composer_ready"}"#];
+const TEXT_OK: &str = r#"{"action":"text_ok"}"#;
+const CLICK_ON_POST: &str = r#"{"action":"click","x":17,"y":5}"#;
+const SUBMIT: &str = r#"{"action":"submit","x":17,"y":5}"#;
+
+impl Rig {
+    async fn publish_with_answers(&self, answers: &[&str]) -> crate::publish::executor::JobResult {
+        let model = crate::completion::ScriptedProvider::new(answers.to_vec());
+        let a = approve_bundle(&self.db.lock().unwrap(), &self.profile, &self.draft, "my considered reply", false).unwrap();
+        execute(&PublishEnv { vision: Some(&model), ..self.env() }, &a).await
+    }
+
+    fn texts_on_x(&self) -> Vec<String> {
+        self.fake.0.lock().unwrap().published.iter().map(|(_, text)| text.clone()).collect()
+    }
+}
+
+#[tokio::test]
+async fn one_confirmation_sends_one_reply_when_the_model_answers_click_on_the_post_button() {
+    for (phase, answers) in [("aim", vec![TEXT_OK, CLICK_ON_POST, SUBMIT]), ("confirm", vec![CLICK_ON_POST, TEXT_OK, SUBMIT])] {
+        for keeps_the_field_open in [false, true] {
+            let r = rig(&["reply"], |s| s.submit_hangs = keeps_the_field_open);
+            let res = r.publish_with_answers(&[&OPEN_THE_FIELD[..], &answers].concat()).await;
+            assert!(res.ok, "{phase}: {:?}", res.message);
+            assert_eq!((r.status().as_str(), r.texts_on_x()), ("published", vec!["my considered reply".to_string()]), "{phase}");
+            assert_eq!(r.fake.clicks(), ["reply", "submit"], "{phase}");
+            let again = approve_bundle(&r.db.lock().unwrap(), &r.profile, &r.draft, "my considered reply", false);
+            assert!(again.is_err(), "{phase}: the app knows that the reply is on X");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_click_of_the_model_never_sends_a_text_that_the_user_did_not_confirm() {
+    let changed_by_x = |s: &mut FakeState| s.mangle_insert = true;
+    let old_draft = |s: &mut FakeState| (s.composer_open, s.composer_text) = (true, "an old draft".into());
+    for (phase, r, answers) in [
+        ("open", rig(&["reply"], old_draft), vec![CLICK_ON_POST, OPEN_THE_FIELD[1], TEXT_OK, SUBMIT]),
+        ("confirm", rig(&["reply"], changed_by_x), [&OPEN_THE_FIELD[..], &[CLICK_ON_POST, TEXT_OK, SUBMIT]].concat()),
+        ("aim", rig(&["reply"], changed_by_x), [&OPEN_THE_FIELD[..], &[TEXT_OK, CLICK_ON_POST, SUBMIT]].concat()),
+    ] {
+        let res = r.publish_with_answers(&answers).await;
+        assert_eq!((res.ok, r.status().as_str(), r.texts_on_x()), (false, "failed", vec![]), "{phase}");
+        assert!(!r.fake.clicks().contains(&"submit".to_string()), "{phase}");
+        assert!(res.message.unwrap().contains("nothing was posted"), "{phase}");
+    }
+}
+
 #[tokio::test]
 async fn a_reply_without_a_browser_model_asks_for_the_model() {
     let r = rig(&["reply"], |_| {});
