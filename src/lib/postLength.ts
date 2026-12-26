@@ -1,21 +1,62 @@
-const LINK_LENGTH = 23;
-const EMOJI_LENGTH = 2;
-const LINK_CHARACTER = String.raw`[a-z0-9!*'();:=+,.$/%#\[\]\-_~@&?|\u{c0}-\u{24f}\u{400}-\u{4ff}]`;
-const LINK_END = String.raw`[a-z0-9=_#/+\-&\u{c0}-\u{24f}\u{400}-\u{4ff}]`;
-const DOMAIN_ENDS =
-  "com|org|net|edu|gov|info|biz|io|ai|app|dev|co|me|xyz|tech|shop|blog|site|online|store|cloud|news|page|link|tv|gg|fm|ly|to|us|uk|ca|au|de|at|ch|fr|es|it|nl|be|eu|se|no|dk|fi|pl|pt|ie|br|mx|in|jp|kr|cn|ru|ua|tr";
-const LINK = new RegExp(String.raw`(?:https?://${LINK_CHARACTER}*${LINK_END}|(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+(?:${DOMAIN_ENDS})(?:/(?:${LINK_CHARACTER}*${LINK_END})?)?)($|[^a-z0-9\-])`, "giu");
-const EMOJI_STYLE = String.raw`(?:\p{Emoji_Modifier}|\u{fe0f}|[\u{e0020}-\u{e007f}]+)`;
-const JOINED_EMOJI = String.raw`\u{200d}\p{Extended_Pictographic}${EMOJI_STYLE}?`;
-const EMOJI_WITH_PARTS = new RegExp(String.raw`\p{Regional_Indicator}\p{Regional_Indicator}|[0-9#*]\u{fe0f}?\u{20e3}|\p{Extended_Pictographic}(?:${EMOJI_STYLE}(?:${JOINED_EMOJI})*|(?:${JOINED_EMOJI})+)`, "gu");
-const LIGHT_CHARACTER = /[\u{0}-\u{10ff}\u{2000}-\u{200d}\u{2010}-\u{201f}\u{2032}-\u{2037}]/u;
+import rules from "./postLength.rules.json";
+
+const read = (rule: string, flags: string) => new RegExp(
+  rules.names.reduce((pattern, [name, meaning]) => pattern.replaceAll(name, () => meaning), rule),
+  flags,
+);
+const LINK = read(rules.link, "giu");
+const PLAIN_DOMAIN = read(rules.plainDomain, "giu");
+const EMOJI = read(rules.emoji, "gu");
+const LIGHT_CHARACTER = read(rules.light, "gu");
+
+interface Link {
+  start: number;
+  end: number;
+}
+
+function findFrom(pattern: RegExp, text: string, start: number) {
+  pattern.lastIndex = start;
+  return pattern.exec(text);
+}
+
+function findPlainDomains(domain: string): Link[] {
+  const found: Link[] = [];
+  let end = 0;
+  for (let match = findFrom(PLAIN_DOMAIN, domain, end); match; match = findFrom(PLAIN_DOMAIN, domain, end)) {
+    end = match.index + match[1].length;
+    found.push({ start: match.index, end });
+  }
+  return found;
+}
+
+function findLinks(text: string): Link[] {
+  if (!text.includes(".")) return [];
+  const links: Link[] = [];
+  let end = 0;
+  for (let match = findFrom(LINK, text, end); match; match = findFrom(LINK, text, end)) {
+    const [, before, protocol = "", domain, path = "", rest = ""] = match;
+    const start = match.index + before.length;
+    const domainStart = start + protocol.length;
+    end = domainStart + domain.length + path.length + rest.length;
+    if (protocol) links.push({ start, end });
+    else if (!/[-_./]/.test(before)) {
+      const plain = findPlainDomains(domain).map((link) => ({ start: domainStart + link.start, end: domainStart + link.end }));
+      links.push(...plain.map((link, index) => (path && index === plain.length - 1 ? { ...link, end } : link)));
+    }
+  }
+  return links;
+}
 
 const countOf = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
 
+function wordsLength(text: string): number {
+  const characters = text.replace(EMOJI, "");
+  return countOf(text, EMOJI) * rules.emojiLength + [...characters].length * 2 - countOf(characters, LIGHT_CHARACTER);
+}
+
 export function postLength(text: string): number {
   const all = text.trim().normalize("NFC");
-  const words = all.replace(LINK, "$1");
-  const characters = [...words.replace(EMOJI_WITH_PARTS, "")];
-  const light = characters.filter((character) => LIGHT_CHARACTER.test(character)).length;
-  return countOf(all, LINK) * LINK_LENGTH + countOf(words, EMOJI_WITH_PARTS) * EMOJI_LENGTH + characters.length * 2 - light;
+  const links = findLinks(all);
+  const words = [...links.map(({ start }, index) => all.slice(links[index - 1]?.end ?? 0, start)), all.slice(links.at(-1)?.end ?? 0)];
+  return links.length * rules.linkLength + words.reduce((length, part) => length + wordsLength(part), 0);
 }
