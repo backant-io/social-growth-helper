@@ -217,11 +217,11 @@ fn units_since(conn: &Connection, profile_id: &str, since: i64, attended: Option
 
 /// Clicked search: 90 s gap, 10/day, inside the shared browser budget.
 pub fn attended_search_allowed(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Result<(), String>> {
-    if last_read(conn, profile_id)?.is_some_and(|t| now - t < SEARCH_GAP_SECS) {
-        return Ok(Err("Try again in a minute.".into()));
+    if let Some(wait) = last_read(conn, profile_id)?.map(|t| t + SEARCH_GAP_SECS - now).filter(|wait| *wait > 0) {
+        return Ok(Err(format!("You can search again in {wait} seconds.")));
     }
     if units_since(conn, profile_id, now - 86_400, Some(true))? / SEARCH_UNITS >= ATTENDED_SEARCHES_PER_DAY {
-        return Ok(Err("Try again later.".into()));
+        return Ok(Err(format!("You used the {ATTENDED_SEARCHES_PER_DAY} searches of the last 24 hours. Try again later.")));
     }
     if !crate::analytics::pacing::can_spend(conn, profile_id, now, SEARCH_UNITS)? {
         return Ok(Err("Try again later.".into()));
@@ -576,7 +576,7 @@ mod tests {
         let now = 1_700_000_000i64;
         assert!(attended_search_allowed(&conn, &profile, now).unwrap().is_ok());
         record_search(&conn, &profile, now, true, "rust").unwrap();
-        assert!(attended_search_allowed(&conn, &profile, now + 30).unwrap().is_err());
+        assert_eq!(attended_search_allowed(&conn, &profile, now + 30).unwrap().unwrap_err(), "You can search again in 60 seconds.");
         assert!(attended_search_allowed(&conn, &profile, now + 100).unwrap().is_ok());
         assert!(background_search_allowed(&conn, &profile, now + 100).unwrap());
 

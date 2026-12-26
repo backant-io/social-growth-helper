@@ -115,6 +115,7 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
   const [query, setQuery] = useState("");
   const [exclude, setExclude] = useState<string[]>([]);
   const [found, setFound] = useState<LibrarySearchResult | null>(null);
+  const [notSearched, setNotSearched] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isBusy = busy !== null;
@@ -132,7 +133,10 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
   };
   const search = () =>
     run("search", async () => {
-      setFound(await growthApi().librarySearch(query, exclude));
+      const result = await growthApi().librarySearch(query, exclude);
+      setNotSearched(result.message);
+      if (result.message) return;
+      setFound(result);
       await saved.reload();
     });
   const save = (post: SearchHit) =>
@@ -178,9 +182,14 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
           {problem}
         </p>
       )}
-      {found && found.hits.length === 0 && (
+      {notSearched && (
+        <p role="status" className="text-sm">
+          {notSearched}
+        </p>
+      )}
+      {found && found.hits.length === 0 && !notSearched && (
         <p role="status" className={`text-sm ${muted}`}>
-          {found.message ?? "No strong post for this search. Try a different word."}
+          No strong post for this search. Try a different word.
         </p>
       )}
       {found && found.hits.length > 0 && (
