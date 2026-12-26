@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ModelPicker, type ModelSelection } from "../components/ModelPicker";
 import { saveRouteSelection } from "../components/modelRoute";
-import { btn, btnGhost, btnPrimary, input, muted } from "../components/ui";
+import { btn, btnGhost, btnPrimary, danger, input, muted } from "../components/ui";
 import { api } from "../lib/api";
 import { parseLlmError } from "../lib/errors";
 import { modelLabel } from "../lib/modelCatalog";
@@ -17,6 +17,11 @@ interface Props {
   onChanged: () => Promise<void>;
   /** Setup wizard: only the provider list and the default model. */
   compact?: boolean;
+}
+
+export async function loadModels(): Promise<Pick<Props, "providers" | "routes">> {
+  const [providers, routes] = await Promise.all([api.llmListProviders(), api.llmListTaskRoutes()]);
+  return { providers, routes };
 }
 
 interface ProviderDef {
@@ -76,10 +81,7 @@ function KeyForm({ label, placeholder, stored, disabled, onSave }: { label: stri
         type="button"
         className={btnPrimary}
         disabled={disabled || key.trim().length < 8}
-        onClick={async () => {
-          await onSave(key);
-          setKey("");
-        }}
+        onClick={() => void onSave(key)}
       >
         Connect
       </button>
@@ -133,19 +135,18 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
   const connected = connectedProviders(providers);
 
   const assignDefaults = async (provider: string) => {
-    setOpen(null);
     const r = await autoAssignDefaults(provider);
+    setOpen(null);
     if (r.assigned > 0) setNote(`Ready. ${r.label ?? "A default model"} is now used for ${r.assigned} task${r.assigned === 1 ? "" : "s"}. Change it below any time.`);
     else setNote("Connected. Models refreshed from the provider.");
   };
 
-  const run = async (tag: string, fn: () => Promise<void>, assignForProvider?: string) => {
+  const run = async (tag: string, fn: () => Promise<void>) => {
     setBusy(tag);
     setError(null);
     setNote(null);
     try {
       await fn();
-      if (assignForProvider) await assignDefaults(assignForProvider);
       await onChanged();
     } catch (e) {
       setError(parseLlmError(e).message);
@@ -153,6 +154,12 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
       setBusy(null);
     }
   };
+
+  const connect = (tag: string, work: () => Promise<ProviderAccountView>) =>
+    run(tag, async () => {
+      const account = await work();
+      if (account.status === "connected") await assignDefaults(account.provider_type);
+    });
 
   const connectedControls = (acct: ProviderAccountView) => (
     <div className="flex flex-wrap items-center gap-2">
@@ -162,19 +169,23 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
       <button type="button" className={btnGhost} disabled={busy !== null} onClick={() => run(acct.id, () => api.llmDisconnectProvider(acct.id))}>
         Disconnect
       </button>
-      {acct.last_error && <span className="text-xs text-red-600 dark:text-red-400">{acct.last_error}</span>}
     </div>
   );
+
+  const toggle = (type: ProviderType) => {
+    setError(null);
+    setOpen(open === type ? null : type);
+  };
 
   const rowFor = (def: ProviderDef) => {
     const acct = find(def.type);
     return (
-      <ProviderRow key={def.type} def={def} acct={acct} open={open === def.type} onToggle={() => setOpen(open === def.type ? null : def.type)}>
+      <ProviderRow key={def.type} def={def} acct={acct} open={open === def.type} onToggle={() => toggle(def.type)}>
         {def.type === "anthropic_api" && (
-          <KeyForm label="Anthropic API key" placeholder="sk-ant-..." stored={!!acct?.has_secret} disabled={offline || busy !== null} onSave={(k) => run("save-anthropic", async () => void (await api.llmSaveApiKeyProvider("anthropic_api", null, k)), "anthropic_api")} />
+          <KeyForm label="Anthropic API key" placeholder="sk-ant-..." stored={!!acct?.has_secret} disabled={offline || busy !== null} onSave={(k) => connect("save-anthropic", () => api.llmSaveApiKeyProvider("anthropic_api", null, k))} />
         )}
         {def.type === "xai_api" && (
-          <KeyForm label="xAI API key" placeholder="xai-..." stored={!!acct?.has_secret} disabled={offline || busy !== null} onSave={(k) => run("save-xai", async () => void (await api.llmSaveApiKeyProvider("xai_api", null, k)), "xai_api")} />
+          <KeyForm label="xAI API key" placeholder="xai-..." stored={!!acct?.has_secret} disabled={offline || busy !== null} onSave={(k) => connect("save-xai", () => api.llmSaveApiKeyProvider("xai_api", null, k))} />
         )}
         {def.type === "claude_cli" && (
           <>
@@ -186,7 +197,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
               <button type="button" className={btn} disabled={busy !== null} onClick={() => run("detect-cli", async () => setCliDetect((await api.llmDetectClaudeCli(cliPath.trim() || null)).detection))}>
                 Detect
               </button>
-              <button type="button" className={btnPrimary} disabled={offline || busy !== null} onClick={() => run("connect-cli", async () => void (await api.llmConnectClaudeCli(null, cliPath.trim() || null)), "claude_cli")}>
+              <button type="button" className={btnPrimary} disabled={offline || busy !== null} onClick={() => void connect("connect-cli", () => api.llmConnectClaudeCli(null, cliPath.trim() || null))}>
                 Connect
               </button>
             </div>
@@ -225,10 +236,10 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
                   disabled={offline || busy !== null}
                   onClick={() =>
                     run("xai-poll", async () => {
-                      const { outcome } = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
+                      const { outcome, account } = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
                       setSignIn(outcome);
                       if (outcome.state !== "pending") setChallenge(null);
-                      if (outcome.state === "authorized") await assignDefaults("xai_oauth");
+                      if (account?.status === "connected") await assignDefaults(account.provider_type);
                     })
                   }
                 >
@@ -242,12 +253,17 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
         {def.type === "grok_web" && (
           <>
             <p className={`text-xs ${muted}`}>Drives x.com/i/grok inside your X window. Fragile; prefer an API key or sign-in.</p>
-            <button type="button" className={btn} disabled={offline || busy !== null} onClick={() => run("grok-web", async () => void (await api.llmConnectGrokWeb(null)), "grok_web")}>
+            <button type="button" className={btn} disabled={offline || busy !== null} onClick={() => void connect("grok-web", () => api.llmConnectGrokWeb(null))}>
               {acct ? "Re-check" : "Enable"}
             </button>
           </>
         )}
         {acct && connectedControls(acct)}
+        {(error ?? acct?.last_error) && (
+          <p role="alert" className={`text-sm ${danger}`}>
+            {error ?? acct?.last_error}
+          </p>
+        )}
       </ProviderRow>
     );
   };
@@ -277,7 +293,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
 
   return (
     <div className="flex flex-col gap-8">
-      {error && (
+      {error && !open && (
         <div role="alert" className="order-first rounded-lg border border-red-200 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900 dark:text-red-200">
           {error}
         </div>

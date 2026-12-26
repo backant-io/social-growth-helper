@@ -1,126 +1,161 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { NotRead } from "../components/ReadFailure";
+import { SaveForm } from "../components/SaveForm";
+import { errorText } from "../lib/errors";
+import { growthApi } from "../lib/growthApi";
+import { unsaved, useSetting } from "../lib/unsaved";
+import { useLoaded } from "../lib/useLoaded";
 import { p3 } from "./api";
-import type { NotificationSettings, PacingConfig, PacingUsage } from "./types";
-import { btn, input, muted, Notice, panel } from "./ui";
+import type { NotificationSettings, PacingConfig } from "./types";
+import { danger, field, muted, panel, panelTitle } from "../components/ui";
 
-const CAP_FIELDS: Array<keyof Omit<PacingConfig, "enabled" | "min_gap_sec">> = ["like", "reply", "repost", "quote", "bookmark", "follow"];
-const NOTIFY_FIELDS: Array<[keyof Omit<NotificationSettings, "enabled">, string]> = [
-  ["scout_done", "Scout finished with new queue items"],
-  ["publish_done", "A publish finished"],
-  ["publish_failed", "A publish stopped"],
-  ["attention", "X needs you (login or challenge)"],
+type Limit = keyof Omit<PacingConfig, "enabled" | "min_gap_sec">;
+
+const LIMITS: Array<[Limit, string]> = [
+  ["reply", "Replies per day"],
+  ["quote", "Quotes per day"],
+  ["like", "Likes per day"],
+  ["repost", "Reposts per day"],
+  ["bookmark", "Bookmarks per day"],
+  ["follow", "Follows per day"],
+];
+const NOTICES: Array<[keyof Omit<NotificationSettings, "enabled">, string]> = [
+  ["scout_done", "Scout finished and found posts"],
+  ["publish_done", "A post or a reply is on X"],
+  ["publish_failed", "A post or a reply did not go out"],
+  ["attention", "X needs you, for example for a login"],
 ];
 
-export function PublishSettings() {
-  const [pacing, setPacing] = useState<PacingConfig | null>(null);
-  const [usage, setUsage] = useState<PacingUsage[]>([]);
-  const [notify, setNotify] = useState<NotificationSettings | null>(null);
-  const [retention, setRetention] = useState(30);
-  const [watch, setWatch] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+const typedLimits = unsaved<PacingConfig>();
+const typedDays = unsaved<number>();
+const loadLimits = () => p3.pacing();
+const loadUsed = () => p3.pacingUsage();
+const loadNotices = async () => {
+  const [desktop, growth] = await Promise.all([p3.notifications(), growthApi().settings()]);
+  return { desktop, growth };
+};
+const loadDays = () => p3.retentionDays();
 
-  useEffect(() => {
-    void p3.pacing().then(setPacing);
-    void p3.pacingUsage().then(setUsage);
-    void p3.notifications().then(setNotify);
-    void p3.retentionDays().then(setRetention);
-    void p3.watchlist().then((w) => setWatch(w.join(", ")));
-  }, []);
-
-  const guard = async (fn: () => Promise<unknown>, ok: string) => {
-    setError(null);
-    try {
-      await fn();
-      setMsg(ok);
-    } catch (e) {
-      setMsg(null);
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  if (!pacing || !notify) return null;
-  const used = (a: string) => usage.find((u) => u.action === a)?.used_24h ?? 0;
-
+function DailyLimits() {
+  const limits = useSetting(loadLimits, typedLimits);
+  const used = useLoaded(loadUsed);
+  const value = limits.value;
+  const usedToday = (action: Limit) => used.value?.find((use) => use.action === action)?.used_24h ?? 0;
   return (
-    <div className="space-y-4">
-      {msg && <Notice tone="ok">{msg}</Notice>}
-      {error && <Notice tone="error">{error}</Notice>}
-
-      <section className={panel} aria-labelledby="pace-h">
-        <div className="flex items-center justify-between">
-          <h2 id="pace-h" className="font-display text-lg font-semibold tracking-tight">Pacing limits</h2>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={pacing.enabled} onChange={(e) => setPacing({ ...pacing, enabled: e.target.checked })} />
-            Enforce daily limits
-          </label>
-        </div>
-        <p className={`mt-1 text-sm ${muted}`}>Optional daily caps. 0 means no cap.</p>
-        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-          {CAP_FIELDS.map((f) => (
-            <label key={f} className="text-sm">
-              <span className="block capitalize">{f} per day <span className={`text-xs ${muted}`}>({used(f)} used)</span></span>
-              <input type="number" min={0} max={10000} value={pacing[f]} onChange={(e) => setPacing({ ...pacing, [f]: Number(e.target.value) })} className={`${input} mt-1 w-full`} />
+    <section className={panel} aria-labelledby="pace-h">
+      <h2 id="pace-h" className={panelTitle}>
+        Daily limits
+      </h2>
+      <p className={`mt-1 text-sm ${muted}`}>The app stops at these numbers when the limits are on. 0 means no limit.</p>
+      <div className="mt-3">
+        {!value && <NotRead what="the daily limits" {...limits} rows={1} />}
+        {value && (
+          <SaveForm label="Save limits" isChanged={limits.isChanged} onSave={() => limits.save((next) => p3.setPacing(next))}>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={value.enabled} onChange={(e) => limits.edit({ ...value, enabled: e.target.checked })} />
+              Use daily limits
             </label>
-          ))}
-          <label className="text-sm">
-            <span className="block">Gap between text posts (sec)</span>
-            <input type="number" min={0} max={3600} value={pacing.min_gap_sec} onChange={(e) => setPacing({ ...pacing, min_gap_sec: Number(e.target.value) })} className={`${input} mt-1 w-full`} />
-          </label>
-        </div>
-        <button type="button" className={`${btn} mt-3`} onClick={() => void guard(async () => setPacing(await p3.setPacing(pacing)), "Pacing saved.")}>
-          Save pacing
-        </button>
-      </section>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {LIMITS.map(([action, label]) => (
+                <label key={action} className="text-sm">
+                  <span className={`mb-1 block ${muted}`}>{usedToday(action) > 0 ? `${label}, ${usedToday(action)} used` : label}</span>
+                  <input type="number" min={0} max={10000} className={field} value={value[action]} onChange={(e) => limits.edit({ ...value, [action]: Number(e.target.value) })} />
+                </label>
+              ))}
+              <label className="text-sm">
+                <span className={`mb-1 block ${muted}`}>Seconds between texts</span>
+                <input type="number" min={0} max={3600} className={field} value={value.min_gap_sec} onChange={(e) => limits.edit({ ...value, min_gap_sec: Number(e.target.value) })} />
+              </label>
+            </div>
+          </SaveForm>
+        )}
+      </div>
+    </section>
+  );
+}
 
-      <section className={panel} aria-labelledby="notify-h">
-        <h2 id="notify-h" className="font-display text-lg font-semibold tracking-tight">Notifications</h2>
-        <label className="mt-2 flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={notify.enabled} onChange={(e) => setNotify({ ...notify, enabled: e.target.checked })} />
-          Show desktop notifications
-        </label>
-        <div className="mt-2 space-y-1 pl-6">
-          {NOTIFY_FIELDS.map(([k, label]) => (
-            <label key={k} className="flex items-center gap-2 text-sm">
-              <input type="checkbox" disabled={!notify.enabled} checked={notify[k]} onChange={(e) => setNotify({ ...notify, [k]: e.target.checked })} />
-              {label}
+function Notifications() {
+  const notices = useLoaded(loadNotices);
+  const [error, setError] = useState<string | null>(null);
+  const value = notices.value;
+  const save = (work: () => Promise<unknown>) => {
+    setError(null);
+    void work()
+      .then(notices.reload)
+      .catch((e) => setError(errorText(e)));
+  };
+  const saveDesktop = (part: Partial<NotificationSettings>) => value && save(() => p3.setNotifications({ ...value.desktop, ...part }));
+  return (
+    <section className={panel} aria-labelledby="notify-h">
+      <h2 id="notify-h" className={panelTitle}>
+        Notifications
+      </h2>
+      <div className="mt-3 space-y-2 text-sm">
+        {!value && <NotRead what="the notifications" {...notices} rows={1} />}
+        {value && (
+          <>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={value.desktop.enabled} onChange={(e) => saveDesktop({ enabled: e.target.checked })} />
+              Show notifications on this computer
             </label>
-          ))}
-        </div>
-        <button type="button" className={`${btn} mt-3`} onClick={() => void guard(async () => setNotify(await p3.setNotifications(notify)), "Notification settings saved.")}>
-          Save notifications
-        </button>
-      </section>
+            <div className="space-y-1 pl-6">
+              {NOTICES.map(([kind, label]) => (
+                <label key={kind} className="flex items-center gap-2">
+                  <input type="checkbox" disabled={!value.desktop.enabled} checked={value.desktop[kind]} onChange={(e) => saveDesktop({ [kind]: e.target.checked })} />
+                  {label}
+                </label>
+              ))}
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  disabled={!value.desktop.enabled}
+                  checked={value.growth.first_hour_notifications}
+                  onChange={(e) => save(() => growthApi().saveSettings({ ...value.growth, first_hour_notifications: e.target.checked }))}
+                />
+                New replies in the first hour after your post
+              </label>
+            </div>
+          </>
+        )}
+        {error && (
+          <p role="alert" className={danger}>
+            Not saved: {error}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
 
-      <section className={panel} aria-labelledby="watch-h">
-        <h2 id="watch-h" className="font-display text-lg font-semibold tracking-tight">Watchlist</h2>
-        <p className={`mt-1 text-sm ${muted}`}>Handles to scan, separated by commas.</p>
-        <textarea value={watch} onChange={(e) => setWatch(e.target.value)} rows={2} aria-label="Watchlist handles" className={`${input} mt-2 w-full`} />
-        <button
-          type="button"
-          className={`${btn} mt-2`}
-          onClick={() =>
-            void guard(async () => {
-              const list = await p3.setWatchlist(watch.split(/[\s,;]+/).map((h) => h.replace(/^@/, "")).filter(Boolean));
-              setWatch(list.join(", "));
-            }, "Watchlist saved.")
-          }
-        >
-          Save watchlist
-        </button>
-      </section>
+function Screenshots() {
+  const days = useSetting(loadDays, typedDays);
+  return (
+    <section className={panel} aria-labelledby="ret-h">
+      <h2 id="ret-h" className={panelTitle}>
+        Screenshots
+      </h2>
+      <p className={`mt-1 text-sm ${muted}`}>The app makes a screenshot when it posts, and deletes it after this time.</p>
+      <div className="mt-3">
+        {days.value === null && <NotRead what="the time for screenshots" {...days} rows={1} />}
+        {days.value !== null && (
+          <SaveForm label="Save time" isChanged={days.isChanged} onSave={() => days.save((next) => p3.setRetentionDays(next))}>
+            <label className="block max-w-40 text-sm">
+              <span className={`mb-1 block ${muted}`}>Days</span>
+              <input type="number" min={1} max={365} className={field} value={days.value} onChange={(e) => days.edit(Number(e.target.value))} />
+            </label>
+          </SaveForm>
+        )}
+      </div>
+    </section>
+  );
+}
 
-      <section className={panel} aria-labelledby="ret-h">
-        <h2 id="ret-h" className="font-display text-lg font-semibold tracking-tight">Screenshot retention</h2>
-        <p className={`mt-1 text-sm ${muted}`}>Publish screenshots are deleted after this many days.</p>
-        <div className="mt-2 flex items-center gap-2">
-          <input type="number" min={1} max={365} value={retention} onChange={(e) => setRetention(Number(e.target.value))} aria-label="Retention days" className={`${input} w-24`} />
-          <span className="text-sm">days</span>
-          <button type="button" className={btn} onClick={() => void guard(async () => setRetention(await p3.setRetentionDays(retention)), "Retention saved. Older files are removed on the next start.")}>
-            Save
-          </button>
-        </div>
-      </section>
-    </div>
+export function PublishSettings() {
+  return (
+    <>
+      <DailyLimits />
+      <Notifications />
+      <Screenshots />
+    </>
   );
 }

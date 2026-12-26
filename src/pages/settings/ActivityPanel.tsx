@@ -1,4 +1,5 @@
-import { EmptyBlock, list, LoadingBlock, muted, Notice } from "../../components/ui";
+import { NotRead } from "../../components/ReadFailure";
+import { EmptyBlock, list, muted } from "../../components/ui";
 import { useLoaded } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import type { ActivityEntry } from "../../phase3/types";
@@ -15,8 +16,7 @@ function dotColor({ ok, kind }: ActivityEntry): string {
 
 export function ActivityPanel() {
   const activity = useLoaded(loadActivity, EVENTS);
-  if (activity.error) return <Notice tone="error">{activity.error}</Notice>;
-  if (!activity.value) return <LoadingBlock label="Loading activity" />;
+  if (activity.error || !activity.value) return <NotRead what="the activity" {...activity} />;
   if (activity.value.length === 0) return <EmptyBlock title="Nothing yet">What the app does on X shows up here.</EmptyBlock>;
   return (
     <ul role="tabpanel" aria-label="Activity" className={list}>

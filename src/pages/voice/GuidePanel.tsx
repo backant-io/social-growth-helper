@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { btn, btnPrimary, danger, Disclosure, field, list, LoadingBlock, muted, Notice } from "../../components/ui";
+import { NotRead, ReadFailure } from "../../components/ReadFailure";
+import { SaveForm } from "../../components/SaveForm";
+import { btn, Disclosure, field, list, muted, Notice } from "../../components/ui";
 import { DiffView } from "../../learning/DiffView";
 import { api } from "../../lib/api";
 import { errorText } from "../../lib/errors";
@@ -7,6 +9,7 @@ import { previousVersion, styleVersionDiff } from "../../lib/styleDiff";
 import type { EmojiPolicy, HashtagPolicy, StyleGuide } from "../../lib/types";
 import { useLoaded } from "../../lib/useLoaded";
 import { TryVoice } from "./TryVoice";
+import { useGuideForm } from "./useGuideForm";
 import { WordList } from "./WordList";
 
 const EMOJI: Array<{ value: EmojiPolicy; label: string }> = [
@@ -47,38 +50,30 @@ function Choice<T extends string>({ label, options, value, onChange }: { label: 
   );
 }
 
-function GuideForm({ guide, onSaved }: { guide: StyleGuide; onSaved: (note: string) => Promise<void> }) {
-  const [form, setForm] = useState(guide);
-  const [isSaving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const change = (patch: Partial<StyleGuide>) => setForm((old) => ({ ...old, ...patch }));
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const { free_text_guide, learned_rules, banned_patterns, max_reply_chars, emoji_policy, hashtag_policy } = form;
-      const saved = await api.styleSaveGuideVersion({ free_text_guide, learned_rules, banned_patterns, max_reply_chars, emoji_policy, hashtag_policy, note: null });
-      await onSaved(`Saved as version ${saved.version}.`);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+function GuideForm({ guide, onSaved }: { guide: StyleGuide; onSaved: () => Promise<void> }) {
+  const { form, bannedWord, learnedWord, isChanged, change, save } = useGuideForm(guide, null);
   return (
-    <form
-      className="space-y-6"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
+    <SaveForm label="Save" isMain isChanged={isChanged} canSave={form.free_text_guide.trim() !== ""} onSave={async () => `Saved as version ${(await save(onSaved)).version}.`}>
       <label className="block text-sm font-medium">
         How you write
         <textarea rows={5} className={`${field} mt-1.5 text-[15px] leading-relaxed font-normal`} value={form.free_text_guide} onChange={(e) => change({ free_text_guide: e.target.value })} placeholder="Short sentences. One concrete detail. A dry joke is fine." />
       </label>
-      <WordList label="Never write" words={form.banned_patterns} placeholder="game changer" onChange={(banned_patterns) => change({ banned_patterns })} />
-      <WordList label="Always do" words={form.learned_rules} placeholder="Start with one number" onChange={(learned_rules) => change({ learned_rules })} />
+      <WordList
+        label="Never write"
+        words={form.banned_patterns}
+        typed={bannedWord}
+        placeholder="game changer"
+        onType={(typed) => change({}, { bannedWord: typed })}
+        onWords={(banned_patterns, typed) => change({ banned_patterns }, { bannedWord: typed })}
+      />
+      <WordList
+        label="Always do"
+        words={form.learned_rules}
+        typed={learnedWord}
+        placeholder="Start with one number"
+        onType={(typed) => change({}, { learnedWord: typed })}
+        onWords={(learned_rules, typed) => change({ learned_rules }, { learnedWord: typed })}
+      />
       <div className="grid gap-4 sm:grid-cols-3">
         <label className="text-sm">
           <span className={`mb-1 block ${muted}`}>Longest reply</span>
@@ -87,15 +82,7 @@ function GuideForm({ guide, onSaved }: { guide: StyleGuide; onSaved: (note: stri
         <Choice label="Emoji" options={EMOJI} value={form.emoji_policy} onChange={(emoji_policy) => change({ emoji_policy })} />
         <Choice label="Hashtags" options={HASHTAGS} value={form.hashtag_policy} onChange={(hashtag_policy) => change({ hashtag_policy })} />
       </div>
-      {error && (
-        <p role="alert" className={`text-sm ${danger}`}>
-          {error}
-        </p>
-      )}
-      <button type="submit" className={btnPrimary} disabled={isSaving || !form.free_text_guide.trim()}>
-        {isSaving ? "Saving…" : "Save"}
-      </button>
-    </form>
+    </SaveForm>
   );
 }
 
@@ -124,43 +111,49 @@ function VersionRow({ version, versions, onUse }: { version: StyleGuide; version
   );
 }
 
-export function GuidePanel({ onConnect }: { onConnect: () => void }) {
-  const guide = useLoaded(loadGuide);
+function Versions({ versions, onChanged }: { versions: StyleGuide[]; onChanged: () => Promise<void> }) {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!guide.value) return guide.error ? <Notice tone="error">{guide.error}</Notice> : <LoadingBlock label="Loading your voice" />;
-  const { active, versions } = guide.value;
-  const saved = async (text: string) => {
-    await guide.reload();
-    setNote(text);
+  const activate = async (version: number) => {
+    setNote(null);
+    setError(null);
+    try {
+      await api.styleActivateGuideVersion(version);
+      await onChanged();
+      setNote(`Version ${version} is in use.`);
+    } catch (e) {
+      setError(errorText(e));
+    }
   };
-  const activate = (version: number) =>
-    void api
-      .styleActivateGuideVersion(version)
-      .then(() => saved(`Version ${version} is in use.`))
-      .catch((e) => setError(errorText(e)));
-
   return (
-    <div role="tabpanel" aria-label="Your voice" className="space-y-8">
+    <Disclosure summary="Versions">
       {error && <Notice tone="error">{error}</Notice>}
-      <GuideForm key={active.id} guide={active} onSaved={saved} />
       {note && (
         <p role="status" className="text-sm">
           {note}
         </p>
       )}
+      <ul className={list}>
+        {versions.map((version) => (
+          <VersionRow key={version.id} version={version} versions={versions} onUse={() => void activate(version.version)} />
+        ))}
+      </ul>
+    </Disclosure>
+  );
+}
+
+export function GuidePanel({ onConnect }: { onConnect: () => void }) {
+  const guide = useLoaded(loadGuide);
+  if (!guide.value) return <NotRead what="your voice" {...guide} />;
+  const { active, versions } = guide.value;
+  return (
+    <div role="tabpanel" aria-label="Your voice" className="space-y-8">
+      {guide.error && <ReadFailure what="your voice" error={guide.error} reload={guide.reload} />}
+      <GuideForm guide={active} onSaved={guide.reload} />
       <Disclosure summary="Try it on a post">
         <TryVoice onConnect={onConnect} />
       </Disclosure>
-      {versions.length > 0 && (
-        <Disclosure summary="Versions">
-          <ul className={list}>
-            {versions.map((version) => (
-              <VersionRow key={version.id} version={version} versions={versions} onUse={() => activate(version.version)} />
-            ))}
-          </ul>
-        </Disclosure>
-      )}
+      {versions.length > 0 && <Versions versions={versions} onChanged={guide.reload} />}
     </div>
   );
 }

@@ -180,11 +180,15 @@ body {
   font-family: var(--font-body);
   font-size: var(--text-base);
   line-height: 1.5;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   font-feature-settings: "ss01", "cv11";
   -webkit-font-smoothing: antialiased;
   color: var(--fg);
   background: var(--bg);
+}
+
+table {
+  overflow-wrap: break-word;
 }
 
 h1,

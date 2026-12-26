@@ -30,6 +30,7 @@ describe("a link that starts Scout", () => {
     vi.spyOn(p3, "scoutStatus").mockRejectedValue(new Error("The database is locked."));
     await open();
     find("dialog", "Start scouting");
-    expect(document.body.textContent).toContain("The database is locked.");
+    expect(document.body.textContent).toContain("The app could not read the posts of Scout.");
+    expect(document.body.textContent).not.toContain("The database is locked.");
   });
 });
