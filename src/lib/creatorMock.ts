@@ -1,5 +1,6 @@
 import { canEdit, spacedThreadSchedules } from "./creator";
 import type { CreatorApi } from "./creatorApi";
+import type { PartState, ThreadProgress } from "./threadProgress";
 import type { BestTimeSuggestion, FindViralSummary, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
 
 let seq = 0;
@@ -53,7 +54,19 @@ const seedBlueprint: FormatBlueprint = {
   media_hint: "",
 };
 
-export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
+export interface MockCreator extends CreatorApi {
+  allDrafts(): OgcDraft[];
+}
+
+function stateOf({ status, published_url, error_message }: OgcDraft, isWaiting: boolean): PartState {
+  if (status === "published") return { kind: "on_x", url: published_url };
+  if (status === "publishing") return { kind: "goes_out" };
+  if (status === "unconfirmed") return { kind: "not_confirmed" };
+  if (isWaiting) return { kind: "waits" };
+  return status === "failed" ? { kind: "failed", reason: error_message } : { kind: "not_sent" };
+}
+
+export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator {
   let formats: FormatRecord[] = [record(seedBlueprint, { observation_count: 3, recent_sightings: 2 })];
   let candidates: FormatCandidate[] = [
     {
@@ -100,6 +113,7 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
   let drafts: OgcDraft[] = [];
   let queue: PostQueueItem[] = [];
   let saves: SavedComposeDraft[] = [];
+  let sending: { ids: string[]; waitsFrom: number } | null = null;
   let thresholds: ViralThresholds = { min_engagement: 150, reach_multiple: 0.25, bookmark_ratio: 0.15, min_bookmarks: 15, assumed_followers: 5000 };
   let settings = { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 };
 
@@ -181,17 +195,20 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
       if (!d.edited_text.trim()) throw new Error("write something before adding it to the queue");
     }
     queue = queue.filter((q) => !draftIds.includes(q.draft_id));
+    saves = saves.filter((s) => !draftIds.includes(s.draft_id));
     const threadId = id("thr");
     const schedules = spacedThreadSchedules(parts.length, delaySec);
     const created = parts.map((d, i) => ({ id: id("q"), draft_id: d.id, scheduled_for: schedules[i], position: queue.length + i + 1, created_at: now(), thread_id: threadId, thread_index: i, draft: d, earlier_parts: [] }));
     queue = [...queue, ...created];
     return created.map(showItem);
   };
+  const progressOf = ({ ids, waitsFrom }: { ids: string[]; waitsFrom: number }): ThreadProgress => ({ parts: ids.map((did, index) => ({ draft_id: did, state: stateOf(find(did), index >= waitsFrom) })) });
   const sendOne = async (draftId: string, expected: string, expectedMedia: string[]): Promise<OgcDraft> => {
     const d = find(draftId);
     if (d.media_paths.join() !== expectedMedia.join()) throw new Error("the media changed since you last looked at them; review the post and publish again");
     if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
     if (!canEdit(d.status)) throw new Error(`this draft is ${d.status}; it cannot be published again`);
+    replaceDraft({ ...d, status: "publishing" });
     const sent = replaceDraft({ ...d, error_message: null, ...(await send(d)) });
     if (sent.status === "published") {
       leaveQueue(draftId);
@@ -201,6 +218,7 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
   };
 
   return {
+    allDrafts: () => drafts.filter((d) => d.status !== "discarded"),
     formats: async (_sort, includeArchived) => formats.filter((f) => includeArchived || f.status === "active"),
     createFormat: async (bp) => {
       const f = record(bp, { origin: "manual", observation_count: 0, observed_win_rate: null, sources: [], example_texts: [], recent_sightings: 0 });
@@ -349,11 +367,13 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
       drafts = [d, ...drafts];
       return d;
     },
-    drafts: async () => drafts.filter((d) => d.status !== "discarded"),
+    drafts: async (ids) => drafts.filter((d) => ids.includes(d.id) && d.status !== "discarded"),
     edit: async (did, text) => {
       const d = find(did);
+      if (!canEdit(d.status)) throw new Error(`a ${d.status} draft cannot be edited`);
       return replaceDraft({ ...d, edited_text: text, status: d.status === "failed" ? "failed" : "draft", edit_distance: Math.abs(text.length - d.initial_text.length) });
     },
+    checkMedia: async () => undefined,
     setMedia: async (did, paths) => replaceDraft({ ...find(did), media_paths: paths }),
     discard: async (did) => {
       const d = find(did);
@@ -365,10 +385,21 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
     publish: sendOne,
     publishThread: async (ids, expected, media) => {
       if (threadOf(ids[0]).map((q) => q.draft_id).join() !== ids.join()) addThread(ids, 0);
+      const thread = { ids, waitsFrom: 0 };
+      sending = thread;
       for (const [i, did] of ids.entries()) {
+        if (thread.waitsFrom !== i) break;
+        thread.waitsFrom++;
         if (find(did).status !== "published" && (await sendOne(did, expected[i], media[i])).status !== "published") break;
       }
+      sending = null;
       return ids.map(find);
+    },
+    threadProgress: async () => (sending ? [progressOf(sending)] : []),
+    stopThread: async (did) => {
+      if (!sending?.ids.includes(did)) throw new Error("This thread does not go out now.");
+      sending.waitsFrom = sending.ids.length;
+      return progressOf(sending);
     },
     queueList: async () =>
       queue
@@ -383,6 +414,7 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
       const d = find(draftId);
       if (!d.edited_text.trim()) throw new Error("write something before adding it to the queue");
       if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be queued`);
+      saves = saves.filter((s) => s.draft_id !== draftId);
       const existing = queue.find((q) => q.draft_id === draftId);
       if (existing) {
         const next = { ...existing, scheduled_for: scheduledFor };
@@ -404,9 +436,6 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
       return item;
     },
     queueAddThread: async (draftIds) => addThread(draftIds, settings.thread_delay_sec),
-    queueRemove: async (qid) => {
-      queue = queue.filter((q) => q.id !== qid);
-    },
     queueReschedule: async (qid, scheduledFor) => {
       const cur = queue.find((q) => q.id === qid);
       if (!cur) throw new Error("queue item not found");
@@ -421,8 +450,9 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
     draftSave: async (draftId, formatId, topic) => {
       const d = find(draftId);
-      if (!d.edited_text.trim()) throw new Error("write something before saving");
+      if (!d.edited_text.trim() && !d.media_paths.length) throw new Error("write something before saving");
       if (!["variant", "draft", "failed"].includes(d.status)) throw new Error(`a ${d.status} draft cannot be saved`);
+      queue = queue.filter((q) => q.draft_id !== draftId);
       const existing = saves.find((s) => s.draft_id === draftId);
       const stamp = now();
       if (existing) {
@@ -466,7 +496,7 @@ export function createMockCreator(send: Send = sendWithoutBrowser): CreatorApi {
       ],
       sample_count: 40,
       span_days: 16,
-      message: "From 40 replies and profile visits in 16 days.",
+      message: "People answer you most around 10 am and 6 pm.",
     }),
   };
 }

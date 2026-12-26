@@ -416,7 +416,7 @@ async fn a_part_that_leaves_the_queue_during_the_thread_does_not_go_out_as_a_sep
     let second = a.ids[1].clone();
     a.page.0.lock().unwrap().after_the_first_part = Some(Box::new(move |conn, pid| {
         let item = queue::list(conn, pid).unwrap().into_iter().find(|i| i.draft_id == second).unwrap();
-        queue::remove(conn, pid, &item.id).unwrap();
+        queue::take_out(conn, pid, &item.draft_id).unwrap();
     }));
     let shown = a.working(a.publish(&PARTS)).await.unwrap();
     assert_eq!(a.on_x(), chain(&PARTS[..1]));

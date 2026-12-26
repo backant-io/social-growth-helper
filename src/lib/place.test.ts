@@ -11,6 +11,10 @@ describe("places a notification can open", () => {
     expect(placeFromEvent("scout")).toEqual(homeOf("scout"));
   });
 
+  it("opens the queue for a post that is ready", () => {
+    expect(placeFromEvent("queue")).toEqual({ section: "write", tab: "queue" });
+  });
+
   it("opens the start page for a name that it does not know", () => {
     expect(placeFromEvent("creator")).toEqual({ section: "today" });
     expect(placeFromEvent("toString")).toEqual({ section: "today" });

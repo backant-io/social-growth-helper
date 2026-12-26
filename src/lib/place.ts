@@ -39,5 +39,6 @@ function isSection(name: string): name is SectionId {
 
 export function placeFromEvent(name: string): Place {
   if (name === "activity") return { section: "settings", tab: "activity" };
+  if (name === "queue") return { section: "write", tab: "queue" };
   return isSection(name) ? homeOf(name) : HOME.today;
 }

@@ -60,6 +60,13 @@ export async function type(field: HTMLElement, text: string): Promise<void> {
   });
 }
 
+export async function focus(field: HTMLElement): Promise<void> {
+  await act(async () => {
+    field.blur();
+    field.focus();
+  });
+}
+
 export async function key(target: EventTarget, init: KeyboardEventInit): Promise<void> {
   await act(async () => {
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));

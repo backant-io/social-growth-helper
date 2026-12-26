@@ -9,6 +9,7 @@ const NOTIFY_FIELDS: Array<[keyof Omit<NotificationSettings, "enabled">, string]
   ["publish_done", "A publish finished"],
   ["publish_failed", "A publish stopped"],
   ["attention", "X needs you (login or challenge)"],
+  ["queue_due", "The time of a post in your queue has come"],
 ];
 
 export function PublishSettings() {

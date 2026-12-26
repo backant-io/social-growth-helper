@@ -54,7 +54,7 @@ const mem = {
   watchlist: ["naval", "paulg"],
   retention: 30,
   pacing: { enabled: false, like: 120, reply: 60, repost: 30, quote: 20, bookmark: 120, follow: 40, min_gap_sec: 90 } as PacingConfig,
-  notifications: { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true } as NotificationSettings,
+  notifications: { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true, queue_due: true } as NotificationSettings,
   queue: [
     {
       evaluation_id: "e1",

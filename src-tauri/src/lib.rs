@@ -101,6 +101,7 @@ pub fn run() {
             publish::commands::spawn_worker(app.handle());
             analytics::worker::spawn(app.handle());
             growth::worker::spawn(app.handle());
+            creator::reminder::spawn(app.handle());
             if let Err(e) = tray::install(app.handle()) {
                 log::warn!("tray unavailable: {e}");
             }
@@ -283,6 +284,7 @@ pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
             creator::commands::creator_create_blank,
             creator::commands::creator_drafts,
             creator::commands::creator_edit,
+            creator::commands::creator_check_media,
             creator::commands::creator_set_media,
             creator::commands::creator_pick_media_files,
             creator::commands::creator_discard,
@@ -297,7 +299,6 @@ pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,
             creator::commands::creator_queue_add_thread,
-            creator::commands::creator_queue_remove,
             creator::commands::creator_queue_reschedule,
             creator::commands::creator_saves_list,
             creator::commands::creator_draft_save,

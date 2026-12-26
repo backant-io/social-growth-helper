@@ -4,6 +4,7 @@
 //! Posting still goes through `approve_top_level` after the user confirms.
 
 use super::drafts::{self, OgcDraft};
+use super::queue;
 use crate::error::{AppError, AppResult};
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -69,9 +70,10 @@ pub fn save(
     if !saveable(&draft.status) {
         return Err(AppError::Validation(format!("a {} draft cannot be saved", draft.status)));
     }
-    if draft.edited_text.trim().is_empty() {
+    if draft.edited_text.trim().is_empty() && draft.media_paths.is_empty() {
         return Err(AppError::Validation("write something before saving".into()));
     }
+    queue::take_out(conn, profile_id, draft_id)?;
     let format_id = format_id.or(draft.viral_format_id.as_deref());
     let topic = topic.trim();
     let now = now_rfc3339();
@@ -239,6 +241,41 @@ mod tests {
         let done = draft(&conn, &pid, "gone");
         mark_published(&conn, &pid, &done.id, None).unwrap();
         assert!(save(&conn, &pid, &done.id, None, "").is_err());
+    }
+
+    #[test]
+    fn a_post_is_in_the_queue_or_in_the_drafts_and_never_in_both() {
+        let (conn, pid, _d) = db();
+        let parts = [draft(&conn, &pid, "one").id, draft(&conn, &pid, "two").id];
+        let places = || {
+            let queued: Vec<_> = queue::list(&conn, &pid).unwrap().into_iter().map(|i| i.draft_id).collect();
+            let saved: std::collections::BTreeSet<_> = list(&conn, &pid).unwrap().into_iter().map(|i| i.draft_id).collect();
+            (queued, saved)
+        };
+        let both = std::collections::BTreeSet::from(parts.clone());
+        let in_drafts = |ids: &[String]| ids.iter().for_each(|id| drop(save(&conn, &pid, id, None, "").unwrap()));
+
+        in_drafts(&parts);
+        assert_eq!(places(), (vec![], both.clone()));
+        queue::enqueue(&conn, &pid, &parts[0], None).unwrap();
+        assert_eq!(places(), (vec![parts[0].clone()], [parts[1].clone()].into()));
+        in_drafts(&parts[..1]);
+        queue::enqueue_thread(&conn, &pid, &parts, 0).unwrap();
+        assert_eq!(places(), (parts.to_vec(), Default::default()));
+        in_drafts(&parts);
+        assert_eq!(places(), (vec![], both));
+    }
+
+    #[test]
+    fn a_post_with_only_an_image_can_be_saved() {
+        let (conn, pid, dir) = db();
+        let image = dir.path().join("a.png");
+        std::fs::write(&image, b"png").unwrap();
+        let d = draft(&conn, &pid, "");
+        assert!(save(&conn, &pid, &d.id, None, "").is_err());
+        drafts::set_media(&conn, &pid, &d.id, &[image]).unwrap();
+        save(&conn, &pid, &d.id, None, "").unwrap();
+        assert_eq!(list(&conn, &pid).unwrap().len(), 1);
     }
 
     #[test]

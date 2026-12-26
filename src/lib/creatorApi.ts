@@ -1,6 +1,7 @@
 import { askBeforeRepeat } from "./askRepeat";
 import { inTauri } from "./api";
 import { createMockCreator } from "./creatorMock";
+import type { ThreadProgress } from "./threadProgress";
 import type {
   AssistKind,
   BatchSummary,
@@ -49,17 +50,19 @@ export interface CreatorApi {
   /** Template-first helpers: fills editable drafts only. Does not publish. */
   assist(formatId: string, kind: AssistKind, topic: string, draftText?: string | null): Promise<Generated>;
   createBlank(formatId: string | null, text: string): Promise<OgcDraft>;
-  drafts(): Promise<OgcDraft[]>;
+  drafts(ids: string[]): Promise<OgcDraft[]>;
   edit(id: string, text: string): Promise<OgcDraft>;
+  checkMedia(paths: string[]): Promise<void>;
   setMedia(id: string, paths: string[]): Promise<OgcDraft>;
   discard(id: string): Promise<void>;
   publish(id: string, expectedText: string, expectedMedia: string[]): Promise<OgcDraft>;
   publishThread(ids: string[], expectedTexts: string[], expectedMedia: string[][]): Promise<OgcDraft[]>;
+  threadProgress(): Promise<ThreadProgress[]>;
+  stopThread(id: string): Promise<ThreadProgress>;
   queueList(): Promise<PostQueueItem[]>;
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
   /** Queue several drafts as one thread with the saved gap. Still needs Post confirm per part. */
   queueAddThread(draftIds: string[]): Promise<PostQueueItem[]>;
-  queueRemove(id: string): Promise<void>;
   queueReschedule(id: string, scheduledFor: string | null): Promise<PostQueueItem>;
   /** Pins a draft for later. Does not publish. */
   savesList(): Promise<SavedComposeDraft[]>;
@@ -103,16 +106,18 @@ const tauriCreator: CreatorApi = {
   variation: (candidateId) => call("creator_variation", { candidateId }),
   assist: (formatId, kind, topic, draftText = null) => call("creator_assist", { formatId, kind, topic, draftText }),
   createBlank: (formatId, text) => call("creator_create_blank", { formatId, text }),
-  drafts: () => call("creator_drafts"),
+  drafts: (ids) => call("creator_drafts", { ids }),
   edit: (id, text) => call("creator_edit", { id, text }),
+  checkMedia: (paths) => call("creator_check_media", { paths }),
   setMedia: (id, paths) => call("creator_set_media", { id, paths }),
   discard: (id) => call("creator_discard", { id }),
   publish: (id, expectedText, expectedMedia) => askBeforeRepeat((repeatOk) => call("creator_publish", { id, expectedText, expectedMedia, repeatOk })),
   publishThread: (ids, expectedTexts, expectedMedia) => askBeforeRepeat((repeatOk) => call("creator_publish_thread", { ids, expectedTexts, expectedMedia, repeatOk })),
+  threadProgress: () => call("creator_thread_progress"),
+  stopThread: (id) => call("creator_stop_thread", { id }),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
   queueAddThread: (draftIds) => call("creator_queue_add_thread", { draftIds }),
-  queueRemove: (id) => call("creator_queue_remove", { id }),
   queueReschedule: (id, scheduledFor) => call("creator_queue_reschedule", { id, scheduledFor }),
   savesList: () => call("creator_saves_list"),
   draftSave: (draftId, formatId, topic) => call("creator_draft_save", { draftId, formatId, topic }),

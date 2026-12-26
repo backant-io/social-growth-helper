@@ -9,10 +9,12 @@ import type { Go } from "../../lib/place";
 import type { CreatorSettings, OgcDraft } from "../../lib/types";
 import { useLoaded } from "../../lib/useLoaded";
 import { isDialogOpen } from "../../phase3/logic";
-import { compose, isPosted, useCompose, type Done } from "./compose";
+import { compose, useCompose, type Done } from "./compose";
 import { ComposerPart } from "./ComposerPart";
 import { askForHooks, askForOutline, askForRewrite } from "./help";
+import { hasContent, isPosted, type Part } from "./parts";
 import { PostDialog } from "./PostDialog";
+import { WaitBetweenParts } from "./WaitBetweenParts";
 
 function attach(key: number, paths: string[]) {
   if (!isDialogOpen()) void compose().attach(key, paths);
@@ -57,11 +59,24 @@ function DoneLine({ done, go }: { done: Done; go: Go }) {
   );
 }
 
+function missingText(parts: Part[]): string | null {
+  const index = parts.findIndex((part) => hasContent(part) && !part.text.trim());
+  if (index < 0) return null;
+  return `${parts.length > 1 ? `Part ${index + 1}` : "The post"} needs text. The app cannot post an image or a video alone.`;
+}
+
 const EVENTS = ["publish:update"];
 const JOB_WORDS = { posting: "Posting…", saving: "Saving…", queueing: "Saving…", attaching: "Attaching…" };
 
-export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; go: Go; onLeft: () => void }) {
-  const { parts, job, error, done, versions } = useCompose();
+interface Props {
+  settings: CreatorSettings;
+  go: Go;
+  onLeft: () => void;
+  onWait: ((seconds: number) => void) | null;
+}
+
+export function Composer({ settings, go, onLeft, onWait }: Props) {
+  const { parts, job, error, done, versions, removed } = useCompose();
   const store = compose();
   const online = useOnlineStatus();
   const [activeKey, setActiveKey] = useState(parts[0].key);
@@ -71,13 +86,17 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
   useMediaDrop();
   const refreshed = useLoaded(store.refresh, EVENTS);
 
-  const active = parts.find((part) => part.key === activeKey) ?? parts[0];
-  const written = parts.filter((part) => part.text.trim() && !isPosted(part));
-  const isTooLong = parts.some((part) => postLength(part.text) > settings.max_chars);
+  const open = parts.filter((part) => !isPosted(part));
+  const first = open[0] ?? parts[0];
+  const active = open.find((part) => part.key === activeKey) ?? first;
+  const written = open.filter(hasContent);
+  const isTooLong = written.some((part) => postLength(part.text) > settings.max_chars);
+  const missing = missingText(parts);
   const isWaiting = parts.some(({ draft }) => draft?.status === "publishing" || draft?.status === "unconfirmed" || draft?.unknown_result);
-  const cannotLeave = job !== null || written.length === 0 || isTooLong || isWaiting;
+  const cannotSave = job !== null || written.length === 0 || isWaiting;
+  const cannotLeave = cannotSave || isTooLong || missing !== null;
   const isWriting = versions.kind === "writing";
-  const hasStarted = parts.length > 1 || active.text !== "" || active.draft !== null;
+  const hasStarted = parts.length > 1 || hasContent(active);
 
   const confirm = async () => {
     if (cannotLeave || !online) return;
@@ -87,6 +106,11 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
   const publish = () => {
     if (confirming) void store.publish(confirming).then(onLeft);
     setConfirming(null);
+  };
+  const closeEmoji = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !isEmojiOpen) return;
+    setEmojiOpen(false);
+    areas.current.get(active.key)?.focus();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
@@ -111,7 +135,7 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
   };
 
   return (
-    <section aria-label="Your post" className="space-y-3">
+    <section aria-label="Your post" className="space-y-3" onKeyDown={closeEmoji}>
       <div className="rounded-2xl border border-zinc-300 bg-[var(--bg)] px-5 pt-2 pb-3 focus-within:border-zinc-900 dark:border-zinc-700 dark:focus-within:border-zinc-300">
         <div className={parts.length > 1 ? "divide-y divide-zinc-200 dark:divide-zinc-800" : ""}>
           {parts.map((part, index) => (
@@ -127,16 +151,19 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
               onFocus={() => setActiveKey(part.key)}
               onText={(text) => store.write(part.key, text)}
               onKeyDown={onKeyDown}
-              onDetach={(path) => void store.detach(part.key, path)}
-              onRemove={() => void store.removePart(part.key)}
+              onDetach={(path) => store.detach(part.key, path)}
+              onRemove={() => store.removePart(part.key)}
+              onSplit={() => store.split(part.key, settings.max_chars)}
+              onSetLimit={() => go({ section: "settings", tab: "advanced" })}
+              onDiscard={() => store.discardResult(part.key)}
               onDecided={store.refresh}
             />
           ))}
         </div>
         {isEmojiOpen && (
           <div role="group" aria-label="Emoji" className="flex flex-wrap gap-0.5 pb-2">
-            {COMPOSE_EMOJI.map((glyph) => (
-              <button key={glyph} type="button" className="rounded-lg p-1.5 text-lg leading-none hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label={`Insert ${glyph}`} onClick={() => insertEmoji(glyph)}>
+            {COMPOSE_EMOJI.map((glyph, index) => (
+              <button key={glyph} type="button" autoFocus={index === 0} className="rounded-lg p-1.5 text-lg leading-none hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label={`Insert ${glyph}`} onClick={() => insertEmoji(glyph)}>
                 {glyph}
               </button>
             ))}
@@ -147,7 +174,7 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
             <button type="button" className={btnGhost} disabled={job !== null} title="Images, a GIF or a video. You can also drop files on the text." onClick={() => void pickComposeMediaFiles().then((paths) => attach(active.key, paths))}>
               Media
             </button>
-            <button type="button" className={btnGhost} aria-expanded={isEmojiOpen} onClick={() => setEmojiOpen((open) => !open)}>
+            <button type="button" className={btnGhost} aria-expanded={isEmojiOpen} onClick={() => setEmojiOpen((isOpen) => !isOpen)}>
               Emoji
             </button>
             <button type="button" className={btnGhost} disabled={job !== null || isWaiting} title="Make a thread" onClick={() => setActiveKey(store.addPart())}>
@@ -155,31 +182,38 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 pr-2">
-            <button type="button" className={btnGhost} disabled={cannotLeave} onClick={() => void store.save().then(onLeft)}>
+            <button type="button" className={btnGhost} disabled={cannotSave} onClick={() => void store.save().then(onLeft)}>
               Save
             </button>
             <button type="button" className={btn} disabled={cannotLeave} onClick={() => void store.queue().then(onLeft)}>
               Queue
             </button>
             <button type="button" className={btnPrimary} disabled={cannotLeave || !online} title={offlineActionHint(online)} onClick={() => void confirm()}>
-              {written.length < parts.filter((part) => part.text.trim()).length ? "Post the rest" : "Post"}
+              {open.length < parts.length ? "Post the rest" : "Post"}
             </button>
           </div>
         </div>
       </div>
 
+      {parts.length > 1 && <WaitBetweenParts seconds={settings.thread_delay_sec} isBusy={job !== null || !onWait} onChange={(seconds) => onWait?.(seconds)} />}
+      {missing && (
+        <p role="status" className="text-sm">
+          {missing}
+        </p>
+      )}
+
       <div className="-ml-3 flex flex-wrap items-center gap-x-1" role="group" aria-label="Writing help">
-        <button type="button" className={btnGhost} disabled={isWriting} onClick={() => askForHooks(parts[0].text)}>
+        <button type="button" className={btnGhost} disabled={isWriting} onClick={() => askForHooks(first)}>
           Hook ideas
         </button>
-        <button type="button" className={btnGhost} disabled={isWriting || !active.text.trim()} onClick={() => askForRewrite(active.text)}>
+        <button type="button" className={btnGhost} disabled={isWriting || !active.text.trim()} onClick={() => askForRewrite(active)}>
           Improve my text
         </button>
-        <button type="button" className={btnGhost} disabled={isWriting} onClick={() => askForOutline(parts[0].text)}>
+        <button type="button" className={btnGhost} disabled={isWriting} onClick={() => askForOutline(first.text)}>
           Plan a thread
         </button>
         {hasStarted && (
-          <button type="button" className={`${btnGhost} ml-auto`} disabled={job !== null} onClick={() => void store.clear()}>
+          <button type="button" className={`${btnGhost} ml-auto`} disabled={job !== null} onClick={store.clear}>
             Clear
           </button>
         )}
@@ -196,6 +230,14 @@ export function Composer({ settings, go, onLeft }: { settings: CreatorSettings; 
         </p>
       )}
       {done && <DoneLine done={done} go={go} />}
+      {removed && (
+        <p role="status" className="flex items-center gap-3 text-sm">
+          {removed.words}
+          <button type="button" className={btn} disabled={job !== null} onClick={store.undo}>
+            Undo
+          </button>
+        </p>
+      )}
       {confirming && <PostDialog drafts={confirming} similarityLimit={settings.similarity_threshold} onBack={() => setConfirming(null)} onPost={publish} />}
     </section>
   );

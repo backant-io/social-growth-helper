@@ -92,16 +92,21 @@ pub fn creator_create_blank(state: State<'_, AppState>, format_id: Option<String
 }
 
 #[tauri::command]
-pub fn creator_drafts(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<Vec<OgcDraft>> {
+pub fn creator_drafts(state: State<'_, AppState>, p3: State<'_, Phase3>, ids: Vec<String>) -> AppResult<Vec<OgcDraft>> {
     let db = state.db.lock().unwrap();
     p3.publish.close_dead_jobs(&db);
-    drafts::list_recent(&db, &state.profile_id, 60)
+    drafts::get_all(&db, &state.profile_id, &ids)
 }
 
 #[tauri::command]
 pub fn creator_edit(state: State<'_, AppState>, id: String, text: String) -> AppResult<OgcDraft> {
     let db = state.db.lock().unwrap();
     super::edit_draft(&db, &state.profile_id, &id, &text)
+}
+
+#[tauri::command]
+pub fn creator_check_media(paths: Vec<PathBuf>) -> AppResult<()> {
+    drafts::validate_media(&paths)
 }
 
 #[tauri::command]
@@ -196,12 +201,6 @@ pub fn creator_queue_add_thread(state: State<'_, AppState>, draft_ids: Vec<Strin
     let db = state.db.lock().unwrap();
     let delay = super::get_settings(&db)?.thread_delay_sec;
     queue::enqueue_thread(&db, &state.profile_id, &draft_ids, delay)
-}
-
-#[tauri::command]
-pub fn creator_queue_remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    let db = state.db.lock().unwrap();
-    queue::remove(&db, &state.profile_id, &id)
 }
 
 #[tauri::command]

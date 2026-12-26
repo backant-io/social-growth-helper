@@ -1854,7 +1854,7 @@ mod tests {
             .unwrap();
             let _candidates =
                 crate::formats::repo::list_candidates(&conn, &state.profile_id, "pending", 20).unwrap();
-            let _drafts = crate::creator::drafts::list_recent(&conn, &state.profile_id, 20).unwrap();
+            let _drafts = crate::creator::saves::list(&conn, &state.profile_id).unwrap();
             let _guide = style_repo::get_active_style_guide(&conn, &state.profile_id).unwrap();
             let _versions = style_repo::list_style_guide_versions(&conn, &state.profile_id).unwrap();
             let _examples = style_repo::list_style_examples(&conn, &state.profile_id, None).unwrap();

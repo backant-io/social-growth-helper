@@ -1,17 +1,21 @@
+import { useState } from "react";
 import { Notice, Page, PageHeader, Tabs } from "../../components/ui";
 import { savedEntries } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
+import { errorText } from "../../lib/errors";
 import type { Go, WriteTab } from "../../lib/place";
 import type { CreatorSettings, OgcDraft } from "../../lib/types";
-import { useLoaded } from "../../lib/useLoaded";
+import { EACH_30_SECONDS, useLoaded } from "../../lib/useLoaded";
 import { compose } from "./compose";
 import { Composer } from "./Composer";
 import { DraftsPanel } from "./DraftsPanel";
 import { QueuePanel } from "./QueuePanel";
 import { StartFrom } from "./StartFrom";
+import { ThreadsOnTheWay } from "./ThreadsOnTheWay";
 import { VersionsList } from "./VersionsList";
 
 const EVENTS = ["publish:update"];
+const QUEUE_EVENTS = [...EVENTS, EACH_30_SECONDS];
 const DEFAULTS: CreatorSettings = { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 };
 
 const loadQueue = () => creatorApi().queueList();
@@ -21,9 +25,10 @@ const loadSettings = () => creatorApi().settings();
 const withCount = (label: string, count: number) => (count > 0 ? `${label} (${count})` : label);
 
 export function WritePage({ tab, go }: { tab: WriteTab; go: Go }) {
-  const queue = useLoaded(loadQueue, EVENTS);
+  const queue = useLoaded(loadQueue, QUEUE_EVENTS);
   const saves = useLoaded(loadSaves, EVENTS);
   const settings = useLoaded(loadSettings);
+  const [settingError, setSettingError] = useState<string | null>(null);
   const threads = new Set(queue.value?.map((item) => item.thread_id ?? item.id));
 
   const reload = async () => {
@@ -37,7 +42,15 @@ export function WritePage({ tab, go }: { tab: WriteTab; go: Go }) {
     await compose().open(drafts);
     change("write");
   };
-  const error = queue.error ?? saves.error ?? settings.error;
+  const setWait = (seconds: number) => {
+    if (!settings.value) return;
+    setSettingError(null);
+    void creatorApi()
+      .saveSettings({ ...settings.value, thread_delay_sec: seconds })
+      .then(settings.reload)
+      .catch((e) => setSettingError(errorText(e)));
+  };
+  const error = queue.error ?? saves.error ?? settings.error ?? settingError;
 
   return (
     <Page>
@@ -53,9 +66,10 @@ export function WritePage({ tab, go }: { tab: WriteTab; go: Go }) {
         ]}
       />
       {error && <Notice tone="error">{error}</Notice>}
+      <ThreadsOnTheWay />
       {tab === "write" && (
         <div className="space-y-8">
-          <Composer settings={settings.value ?? DEFAULTS} go={go} onLeft={() => void reload()} />
+          <Composer settings={settings.value ?? DEFAULTS} go={go} onLeft={() => void reload()} onWait={settings.value ? setWait : null} />
           <VersionsList go={go} />
           <StartFrom go={go} />
         </div>

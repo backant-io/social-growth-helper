@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as creatorApiModule from "../../lib/creatorApi";
+import * as picker from "../../lib/pickComposeMedia";
 import { createMockCreator } from "../../lib/creatorMock";
 import type { WriteTab } from "../../lib/place";
 import type { OgcDraft } from "../../lib/types";
@@ -21,6 +22,10 @@ const go = async (tab: WriteTab) => {
 const confirmPost = async (button = "Post") => {
   await press("button", button);
   await press("button", "Post", find("dialog", /^Post th/));
+};
+const attach = async (...names: string[]) => {
+  vi.spyOn(picker, "pickComposeMediaFiles").mockResolvedValue(names.map((name) => `/tmp/${name}`));
+  await press("button", "Media");
 };
 const queued = async () => (await api.queueList()).map(({ draft }) => draft.edited_text);
 const saved = async () => (await api.savesList()).map(({ draft }) => draft.edited_text);
@@ -71,9 +76,10 @@ describe("a version of the AI that the user took", () => {
 
   it("is deleted when the user did not take it", async () => {
     await press("button", "Hook ideas");
-    expect(await api.drafts()).toHaveLength(3);
+    expect(api.allDrafts()).toHaveLength(3);
     await press("button", "Close");
-    expect(await api.drafts()).toEqual([]);
+    expect(api.allDrafts()).toEqual([]);
+    expect(text()).not.toContain("Undo");
   });
 });
 
@@ -102,7 +108,13 @@ describe("the text of the user", () => {
     await press("button", "Use version 2");
     expect(usesInList()).toEqual(["my own long text", "version 1 with my edit"]);
     await press("button", "Close");
-    expect((await api.drafts()).map(({ edited_text }) => edited_text)).toEqual(["Clearer: my own long text", area().value]);
+    expect(usesInList()).toEqual([]);
+    await press("button", "Undo");
+    expect(usesInList()).toEqual(["my own long text", "version 1 with my edit"]);
+    await press("button", "Close");
+    const version2 = area().value;
+    await press("button", "Save");
+    expect(api.allDrafts().map(({ edited_text }) => edited_text)).toEqual([version2]);
   });
 
   it("stays in the list when the user continues a different draft", async () => {
@@ -148,23 +160,152 @@ describe("Clear", () => {
     expect(await list()).toEqual(["for the first of January"]);
   });
 
-  it("deletes a text that is in no list", async () => {
-    await type(area(), "x");
+  it("gives the text and its image back with Undo, and deletes them only when the user went on", async () => {
+    await type(area(), "a text that took an hour");
+    await attach("chart.png");
     await press("button", "Post");
     await press("button", "Back", find("dialog", /^Post this/));
     await press("button", "Clear");
-    expect(await api.drafts()).toEqual([]);
+    expect(area().value).toBe("");
+    await press("button", "Undo");
+    expect(area().value).toBe("a text that took an hour");
+    expect(text()).toContain("Image · chart.png");
+    expect(text()).not.toContain("Undo");
+    await press("button", "Clear");
+    await type(area(), "a different text");
+    await press("button", "Save");
+    expect(api.allDrafts().map(({ edited_text }) => edited_text)).toEqual(["a different text"]);
+  });
+
+  it("loses no text when the user writes before Undo", async () => {
+    await type(area(), "the old text");
+    await press("button", "Clear");
+    await type(area(), "the new text");
+    await press("button", "Undo");
+    expect([area("Part 1").value, area("Part 2").value]).toEqual(["the old text", "the new text"]);
   });
 });
 
 describe("Delete in Drafts", () => {
-  it("keeps the same post in the queue", async () => {
-    const draft = await api.createBlank(null, "in both lists");
-    await api.queueAdd(draft.id, "2027-01-01T09:00:00Z");
+  it("asks first", async () => {
+    const draft = await api.createBlank(null, "one hour of work");
     await api.draftSave(draft.id, null, "");
     await go("drafts");
     await press("button", "Delete");
-    expect([await saved(), await queued()]).toEqual([[], ["in both lists"]]);
+    await press("button", "Back", find("dialog", "Delete this draft?"));
+    expect(await saved()).toEqual(["one hour of work"]);
+    await press("button", "Delete");
+    await press("button", "Delete", find("dialog", "Delete this draft?"));
+    expect([await saved(), api.allDrafts()]).toEqual([[], []]);
+  });
+
+  it("does not take the same text out of the field, and Save still works there", async () => {
+    await type(area(), "in the field and in Drafts");
+    await press("button", "Save");
+    await go("drafts");
+    await press("button", "Continue");
+    await press("button", "Delete");
+    await press("button", "Delete", find("dialog", "Delete this draft?"));
+    await go("write");
+    expect(area().value).toBe("in the field and in Drafts");
+    await press("button", "Save");
+    expect(await saved()).toEqual(["in the field and in Drafts"]);
+  });
+});
+
+describe("one place for each post", () => {
+  it("is in the queue after Queue, and in Drafts after Save", async () => {
+    await type(area(), "one post");
+    await press("button", "Save");
+    await go("drafts");
+    await press("button", "Continue");
+    await go("write");
+    await press("button", "Queue");
+    expect([await saved(), await queued()]).toEqual([[], ["one post"]]);
+    await go("queue");
+    await press("button", "Edit");
+    await go("write");
+    await press("button", "Save");
+    expect([await saved(), await queued()]).toEqual([["one post"], []]);
+  });
+});
+
+describe("a post of the queue that changes in Write", () => {
+  const thread = async () => {
+    const parts = [];
+    for (const words of ["one", "two", "three"]) parts.push((await api.createBlank(null, words)).id);
+    await api.setMedia(parts[0], ["/tmp/chart.png"]);
+    await api.queueAddThread(parts);
+    await go("queue");
+    await press("button", "Edit");
+    await go("write");
+    await type(area("Part 1"), "one, with an edit");
+    await press("button", "Remove Image · chart.png");
+    await press("button", "Remove part 2");
+  };
+
+  it("stays as it was in the queue after Clear", async () => {
+    await thread();
+    await press("button", "Clear");
+    expect(await queued()).toEqual(["one", "two", "three"]);
+    expect((await api.queueList())[0].draft.media_paths).toEqual(["/tmp/chart.png"]);
+  });
+
+  it.each(["Queue", "Save"])("gets all changes with %s, and the removed part is gone", async (button) => {
+    await thread();
+    await press("button", button);
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    const items = button === "Queue" ? await api.queueList() : await api.savesList();
+    expect(items.map(({ draft }) => draft.edited_text).sort()).toEqual(["one, with an edit", "three"]);
+    expect(items.flatMap(({ draft }) => draft.media_paths)).toEqual([]);
+    expect(api.allDrafts()).toHaveLength(2);
+  });
+
+  it("goes out without the removed part, and the queue is empty then", async () => {
+    await thread();
+    await confirmPost();
+    expect(text()).toContain("Posted 2 parts.");
+    expect(await queued()).toEqual([]);
+  });
+
+  it("gets a removed part back with Undo, next to an edit that came later", async () => {
+    await thread();
+    await type(area("Part 1"), "one, with a second edit");
+    await press("button", "Undo");
+    expect([area("Part 1"), area("Part 2"), area("Part 3")].map(({ value }) => value)).toEqual(["one, with a second edit", "two", "three"]);
+  });
+
+  it("keeps the new text when the old one goes out from the queue, and the queue says it before", async () => {
+    await type(area(), "old text");
+    await press("button", "Queue");
+    await go("queue");
+    await press("button", "Edit");
+    await go("write");
+    await type(area(), "a much better second text");
+    await go("queue");
+    expect(text()).toContain("You changed this text in Write.");
+    await confirmPost();
+    await go("write");
+    expect(area().value).toBe("a much better second text");
+    await press("button", "Save");
+    expect(await saved()).toEqual(["a much better second text"]);
+  });
+});
+
+describe("an old draft", () => {
+  it("keeps its image and its place in Drafts after a restart, also behind many newer ones", async () => {
+    const old = await api.createBlank(null, "an old text");
+    await api.setMedia(old.id, ["/tmp/chart.png"]);
+    await api.draftSave(old.id, null, "");
+    for (let count = 0; count < 70; count++) await api.createBlank(null, `newer ${count}`);
+    await go("drafts");
+    await press("button", "Continue");
+    resetCompose();
+    await go("write");
+    expect(text()).toContain("Image · chart.png");
+    await type(area(), "an old text, now better");
+    await press("button", "Save");
+    expect((await api.savesList()).map(({ draft }) => [draft.id, draft.edited_text, draft.media_paths])).toEqual([[old.id, "an old text, now better", ["/tmp/chart.png"]]]);
   });
 });
 
@@ -191,7 +332,7 @@ describe("a thread with part 1 on X and part 2 not", () => {
     };
   });
 
-  const partsOnX = async () => (await api.drafts()).filter(({ status }) => status === "published").map(({ id }) => id);
+  const partsOnX = async () => api.allDrafts().filter(({ status }) => status === "published").map(({ id }) => id);
 
   it("sends the complete thread from the queue, so that part 2 answers part 1", async () => {
     const publishThread = vi.spyOn(api, "publishThread");
@@ -262,7 +403,7 @@ describe("while a post goes out", () => {
     await confirmPost();
     expect(text()).toContain("Posting…");
     expect(find("button", "Use version 2").matches(":disabled")).toBe(true);
-    const [, second] = (await api.drafts()).filter(({ status }) => status === "variant");
+    const [, second] = api.allDrafts().filter(({ status }) => status === "variant");
     compose().pick(second);
     await expect(compose().open([second])).rejects.toThrow("Wait");
     expect(area().value).toBe(sent);

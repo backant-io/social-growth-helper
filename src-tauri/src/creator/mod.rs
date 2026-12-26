@@ -7,6 +7,7 @@ pub mod commands;
 pub mod compose;
 pub mod drafts;
 pub mod queue;
+pub mod reminder;
 pub mod saves;
 pub mod similarity;
 

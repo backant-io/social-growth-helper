@@ -53,5 +53,5 @@ it("changes nothing while the confirmation is open, and sends the media that the
   expect(dialog.textContent).toContain("With 1 image");
   await press("button", "Post", dialog);
   expect(publish.mock.calls.map(([, words, media]) => [words, media])).toEqual([["We shipped it.", ["/tmp/chart.png"]]]);
-  expect((await api.drafts())[0].media_paths).toEqual(["/tmp/chart.png"]);
+  expect(api.allDrafts()[0].media_paths).toEqual(["/tmp/chart.png"]);
 });

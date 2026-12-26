@@ -9,13 +9,15 @@ import { growthApi } from "../../lib/growthApi";
 import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
 import type { Go } from "../../lib/place";
 import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
-import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
+import { EACH_30_SECONDS, useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
+import { ThreadsOnTheWay } from "../write/ThreadsOnTheWay";
 import { doneLine, nextActions, recentPosts, type NextStep } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
+const QUEUE_EVENTS = [...EVENTS, EACH_30_SECONDS];
 const SETUP_EVENTS = [WINDOW_FOCUS];
 
 const loadSummary = () => todayApi().summary();
@@ -125,7 +127,7 @@ function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { 
 export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: boolean; onSetup: () => void }) {
   const summary = useLoaded(loadSummary, EVENTS);
   const inbox = useLoaded(loadInbox, EVENTS);
-  const queue = useLoaded(loadQueue, EVENTS);
+  const queue = useLoaded(loadQueue, QUEUE_EVENTS);
   const scout = useLoaded(loadScout, EVENTS);
   const session = useLoaded(loadSession, EVENTS);
   const completion = useLoaded(loadCompletion, SETUP_EVENTS);
@@ -200,6 +202,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     <Page>
       <PageHeader title="Today" />
       <Progress summary={summary.value} onEditGoals={() => setEditingGoals(true)} />
+      <ThreadsOnTheWay />
       <section aria-labelledby="next" className="space-y-3">
         <h2 id="next" className="text-lg font-semibold">
           Next

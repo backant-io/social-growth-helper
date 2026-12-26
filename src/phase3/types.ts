@@ -217,6 +217,7 @@ export interface NotificationSettings {
   publish_done: boolean;
   publish_failed: boolean;
   attention: boolean;
+  queue_due: boolean;
 }
 
 export interface CompletionStatus {

@@ -191,7 +191,7 @@ function dayLabel(iso: string | null, now: Date): string {
   return day.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
 }
 
-export function queueDays(items: PostQueueItem[], now: Date = new Date()): QueueDay[] {
+export function queueEntries(items: PostQueueItem[]): QueueEntry[] {
   const entries = new Map<string, QueueEntry>();
   for (const item of items) {
     const id = item.thread_id ?? item.id;
@@ -199,9 +199,13 @@ export function queueDays(items: PostQueueItem[], now: Date = new Date()): Queue
     entry.items.push(item);
     entries.set(id, entry);
   }
+  for (const entry of entries.values()) entry.items.sort((a, b) => (a.thread_index ?? 0) - (b.thread_index ?? 0));
+  return [...entries.values()];
+}
+
+export function queueDays(items: PostQueueItem[], now: Date = new Date()): QueueDay[] {
   const days = new Map<string, QueueEntry[]>();
-  for (const entry of entries.values()) {
-    entry.items.sort((a, b) => (a.thread_index ?? 0) - (b.thread_index ?? 0));
+  for (const entry of queueEntries(items)) {
     const label = dayLabel(entry.items[0].scheduled_for, now);
     days.set(label, [...(days.get(label) ?? []), entry]);
   }

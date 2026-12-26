@@ -1,13 +1,16 @@
 import { useCallback, useState } from "react";
 import { UnknownResultPanel } from "../../components/UnknownResultPanel";
-import { btn, btnGhost, btnPrimary, danger, EmptyBlock, input, link, list, LoadingBlock, muted, subTitle } from "../../components/ui";
+import { btn, btnGhost, btnPrimary, danger, EmptyBlock, link, list, LoadingBlock, muted, subTitle } from "../../components/ui";
 import { bestTimeHourLabel, canEdit, clockTime, entryDrafts, nextBestTime, postConfirmMediaLine, queueDays, scheduleFromLocalInput, scheduleToLocalInput, statusLabel, threadTopic, type QueueEntry } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import { errorText, offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { publishOwnPost } from "../../lib/publishOwnPost";
 import type { BestTimeSuggestion, OgcDraft, PostQueueItem } from "../../lib/types";
 import { useLoaded } from "../../lib/useLoaded";
+import { useCompose } from "./compose";
+import { draftsOf, isNewerThanStored } from "./parts";
 import { PostDialog } from "./PostDialog";
+import { QueueTime } from "./QueueTime";
 
 interface Props {
   items: PostQueueItem[] | null;
@@ -33,10 +36,8 @@ function shortWhen(date: Date): string {
 }
 
 async function moveToDrafts({ id, items }: QueueEntry): Promise<void> {
-  const api = creatorApi();
-  for (const [index, item] of items.entries()) {
-    await api.draftSave(item.draft_id, item.draft.viral_format_id, items.length > 1 ? threadTopic(id, index) : item.draft.topic_seed);
-    await api.queueRemove(item.id);
+  for (const [index, { draft_id, draft }] of items.entries()) {
+    await creatorApi().draftSave(draft_id, draft.viral_format_id, items.length > 1 ? threadTopic(id, index) : draft.topic_seed);
   }
 }
 
@@ -59,6 +60,7 @@ interface EntryProps {
   entry: QueueEntry;
   bestTime: Date | null;
   isBusy: boolean;
+  isNewerInWrite: boolean;
   onPost: () => void;
   onEdit: () => void;
   onUnqueue: () => void;
@@ -66,7 +68,7 @@ interface EntryProps {
   onDecided: () => Promise<void>;
 }
 
-function EntryRow({ entry, bestTime, isBusy, onPost, onEdit, onUnqueue, onTime, onDecided }: EntryProps) {
+function EntryRow({ entry, bestTime, isBusy, isNewerInWrite, onPost, onEdit, onUnqueue, onTime, onDecided }: EntryProps) {
   const online = useOnlineStatus();
   const [first] = entry.items;
   const drafts = entryDrafts(entry);
@@ -85,21 +87,11 @@ function EntryRow({ entry, bestTime, isBusy, onPost, onEdit, onUnqueue, onTime, 
           Post
         </button>
       </div>
+      {isNewerInWrite && <p className="text-sm">You changed this text in Write. Select Queue there to use the new text.</p>}
       {failed && <p className={`text-sm ${danger}`}>{`Didn't post: ${failed.error_message ?? "X did not accept it."}`}</p>}
       {waiting && <SentLine draft={waiting} onDecided={onDecided} />}
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <input
-          key={first.scheduled_for}
-          type="datetime-local"
-          aria-label="Day and time"
-          className={input}
-          defaultValue={scheduleToLocalInput(first.scheduled_for)}
-          disabled={isBusy}
-          onBlur={(e) => {
-            const next = scheduleFromLocalInput(e.target.value);
-            if (next !== first.scheduled_for) onTime(next);
-          }}
-        />
+        <QueueTime key={first.scheduled_for} time={first.scheduled_for} bestTime={bestTime} isBusy={isBusy} onTime={onTime} />
         {!first.scheduled_for && bestTime && (
           <button type="button" className={btn} disabled={isBusy} onClick={() => onTime(scheduleFromLocalInput(scheduleToLocalInput(bestTime.toISOString())))}>
             {`Best time: ${shortWhen(bestTime)}`}
@@ -126,8 +118,9 @@ export function QueuePanel({ items, similarityLimit, onChanged, onEdit, onWrite 
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<OgcDraft[] | null>(null);
   const [result, setResult] = useState<OgcDraft | null>(null);
-  const loadSent = useCallback(async () => result && ((await creatorApi().drafts()).find(({ id }) => id === result.id) ?? result), [result]);
+  const loadSent = useCallback(async () => result && ((await creatorApi().drafts([result.id]))[0] ?? result), [result]);
   const sent = useLoaded(loadSent, PUBLISH_EVENTS);
+  const newerInWrite = new Set(draftsOf(useCompose().parts.filter(isNewerThanStored)).map(({ id }) => id));
   if (!items) return <LoadingBlock label="Loading the queue" />;
 
   const run = async (work: () => Promise<unknown>) => {
@@ -188,6 +181,7 @@ export function QueuePanel({ items, similarityLimit, onChanged, onEdit, onWrite 
                   entry={entry}
                   bestTime={bestTime}
                   isBusy={isBusy}
+                  isNewerInWrite={entry.items.some(({ draft_id }) => newerInWrite.has(draft_id))}
                   onPost={() => setConfirming(entryDrafts(entry))}
                   onEdit={() => void run(() => onEdit(entryDrafts(entry)))}
                   onUnqueue={() => void run(() => moveToDrafts(entry))}

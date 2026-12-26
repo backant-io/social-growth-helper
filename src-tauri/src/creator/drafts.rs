@@ -107,12 +107,9 @@ pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<Og
         .transpose()
 }
 
-pub fn list_recent(conn: &Connection, profile_id: &str, limit: usize) -> AppResult<Vec<OgcDraft>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLS} FROM ogc_drafts WHERE profile_id=?1 AND status != 'discarded' ORDER BY created_at DESC, rowid DESC LIMIT ?2"
-    ))?;
-    let rows = stmt.query_map(params![profile_id, limit as i64], row)?;
-    rows.map(|d| with_unknown_result(conn, profile_id, d?)).collect()
+pub fn get_all(conn: &Connection, profile_id: &str, ids: &[String]) -> AppResult<Vec<OgcDraft>> {
+    let found = ids.iter().map(|id| get(conn, profile_id, id)).collect::<AppResult<Vec<_>>>()?;
+    Ok(found.into_iter().flatten().filter(|d| d.status != "discarded").collect())
 }
 
 fn with_unknown_result(conn: &Connection, profile_id: &str, mut d: OgcDraft) -> AppResult<OgcDraft> {
@@ -372,6 +369,16 @@ mod tests {
         assert!(claim(&conn, &pid, &d.id, "ok", &[], 280).is_err(), "a second approval must not claim it again");
         assert!(update_text(&conn, &pid, &d.id, "edit while publishing", None).is_err());
         assert!(discard(&conn, &pid, &d.id).is_err());
+    }
+
+    #[test]
+    fn an_old_draft_is_found_and_a_discarded_one_is_not() {
+        let (conn, pid, _d) = db();
+        let (old, gone) = (draft(&conn, &pid, "old"), draft(&conn, &pid, "gone"));
+        (0..80).for_each(|i| drop(draft(&conn, &pid, &format!("newer {i}"))));
+        discard(&conn, &pid, &gone.id).unwrap();
+        let found = get_all(&conn, &pid, &[gone.id, old.id.clone(), "unknown".into()]).unwrap();
+        assert_eq!(found.iter().map(|d| &d.id).collect::<Vec<_>>(), [&old.id]);
     }
 
     #[test]

@@ -1,11 +1,14 @@
+import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as creatorApiModule from "../../lib/creatorApi";
+import { createMockCreator } from "../../lib/creatorMock";
 import * as inboxApiModule from "../../lib/inboxApi";
 import { createMockInbox } from "../../lib/inboxApi";
 import type { Place } from "../../lib/place";
 import * as todayApiModule from "../../lib/todayApi";
 import { createMockToday } from "../../lib/todayApi";
 import { p3 } from "../../phase3/api";
-import { clearScreen, find, press, show, type } from "../../test/screen";
+import { clearScreen, find, press, settle, show, type } from "../../test/screen";
 import { TodayPage } from "./TodayPage";
 
 let api: ReturnType<typeof createMockToday>;
@@ -31,6 +34,24 @@ describe("Today", () => {
     for (const row of rows) expect(row.querySelectorAll("button")).toHaveLength(1);
     await press("button", "Answer");
     expect(visited).toEqual([{ section: "inbox", tab: "replies" }]);
+  });
+
+  it("says that a post of the queue is ready when its time comes, while the page stays open", async () => {
+    const creator = createMockCreator();
+    vi.spyOn(creatorApiModule, "creatorApi").mockImplementation(() => creator);
+    const nine = new Date(2027, 1, 3, 9).getTime();
+    vi.useFakeTimers({ now: nine - 60_000 });
+    try {
+      const draft = await creator.createBlank(null, "for nine");
+      await creator.queueAdd(draft.id, new Date(nine).toISOString());
+      await open();
+      expect(document.body.textContent).toContain("Write a post");
+      await act(async () => vi.advanceTimersByTime(90_000));
+      await settle();
+      expect(document.body.textContent).toContain("A post from your queue is ready");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("saves new goals", async () => {
