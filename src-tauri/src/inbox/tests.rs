@@ -2,7 +2,7 @@ use super::*;
 use crate::browser::mock::MockDriver;
 use crate::browser::{BrowserDriver, ChromeLaunchConfig};
 use crate::drafts::repo as drepo;
-use crate::drafts::repo::testutil::{db, post};
+use crate::drafts::repo::testutil::{acknowledge, db, post};
 use crate::growth::first_hour;
 use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -70,6 +70,50 @@ fn replies_under_own_posts_are_in_the_inbox_and_a_mention_of_the_same_post_is_no
     assert_eq!(items[0].your_text.as_deref(), Some("My post about tests"));
     dismiss(&conn, &profile, &items[0].id).unwrap();
     assert_eq!(list(&conn, &profile, NOW).unwrap()[0].status, InboxStatus::Dismissed);
+    restore(&conn, &profile, &items[0].id).unwrap();
+    assert_eq!(list(&conn, &profile, NOW).unwrap()[0].status, InboxStatus::Waiting);
+}
+
+#[test]
+fn a_skipped_mention_comes_back_with_the_text_that_the_user_wrote() {
+    let (conn, profile) = db();
+    store(&conn, &profile, Some("me"), &[mention("101", "sara", "@me which numbers?", Some("me"), 5)], NOW).unwrap();
+    let id = list(&conn, &profile, NOW).unwrap()[0].id.clone();
+    let draft = first_hour::open_draft(&conn, &profile, &id).unwrap();
+    drepo::save_edit(&conn, &draft, "My own long answer.").unwrap();
+    dismiss(&conn, &profile, &id).unwrap();
+    restore(&conn, &profile, &id).unwrap();
+    let item = &list(&conn, &profile, NOW).unwrap()[0];
+    assert_eq!((item.status, item.draft_id.as_deref()), (InboxStatus::Waiting, Some(draft.as_str())));
+    assert_eq!(drepo::get_view(&conn, &draft).unwrap().edited_text, "My own long answer.");
+    assert!(restore(&conn, &profile, "unknown").is_err());
+}
+
+#[test]
+fn a_picture_is_in_the_inbox_with_or_without_words() {
+    let (conn, profile) = db();
+    let picture = json!([{ "kind": "image", "url": "https://pbs.twimg.com/media/chart.jpg", "alt": "A chart" }]);
+    let with = |id: &str, text: &str, more: serde_json::Value| {
+        let mut post = json!({ "id": id, "handle": "sara", "text": text, "time": format_unix(NOW - 60), "replying_to": "me" });
+        post.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value::<ScrapedPost>(post).unwrap()
+    };
+    let page = [
+        with("1", "@me what do you think of this chart?", json!({ "media": picture })),
+        with("2", "", json!({ "image_urls": ["https://pbs.twimg.com/media/only.jpg"] })),
+        with("3", " ", json!({ "has_media": true })),
+        with("4", " ", json!({})),
+    ];
+    assert_eq!(store(&conn, &profile, Some("me"), &page, NOW).unwrap(), 3, "only the post with no content is not a message");
+    let watched = first_hour::register(&conn, &profile, "900", "me", "My post", &format_unix(NOW - 3_600), "creator").unwrap();
+    let raw = serde_json::from_value(json!({ "id": "5", "handle": "marc", "text": "", "time": format_unix(NOW - 30), "media": picture })).unwrap();
+    assert_eq!(first_hour::store_replies(&conn, &profile, &watched, &[raw]).unwrap(), 1);
+
+    let items = list(&conn, &profile, NOW).unwrap();
+    let shown = |post: &str| items.iter().find(|i| i.url.ends_with(&format!("/{post}"))).unwrap().media.iter().map(|m| (m.kind.clone(), m.url.clone())).collect::<Vec<_>>();
+    let image = |name: &str| vec![("image".to_string(), Some(format!("https://pbs.twimg.com/media/{name}.jpg")))];
+    assert_eq!([shown("1"), shown("2"), shown("5")], [image("chart"), image("only"), image("chart")]);
+    assert_eq!(shown("3"), [("video".to_string(), None)], "the page shows that there is something to see");
 }
 
 fn feed(posts: Vec<ScrapedPost>) -> AppResult<FeedRead> {
@@ -86,9 +130,67 @@ async fn a_page_that_opens_again_and_again_reads_x_one_time_a_minute() {
             reads.fetch_add(1, Ordering::SeqCst);
             feed(vec![])
         };
-        assert_eq!(check(&db, &profile, NOW + second, read).await.unwrap(), 0);
+        assert_eq!(check(&db, &profile, NOW + second, Reader::User, read).await.unwrap(), 0);
     }
     assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn the_background_reads_inside_a_small_part_of_the_budget_and_leaves_the_rest() {
+    use crate::analytics::pacing::{can_spend, record_units, UnitKind, DAILY_UNIT_CAP, HOURLY_UNIT_CAP};
+    let (conn, profile) = db();
+    assert!(!is_due(&conn, &profile, NOW).unwrap(), "nothing opens X before the user accepts the rules");
+    acknowledge(&conn);
+    let mut reads = vec![];
+    for minute in 0..24 * 60 {
+        let now = NOW + minute * 60;
+        if is_due(&conn, &profile, now).unwrap() {
+            pace::record_read(&conn, &profile, now).unwrap();
+            reads.push(minute);
+        }
+    }
+    assert_eq!((reads[0], reads[1], reads.len()), (0, 45, 12));
+    let end = NOW + 86_400;
+    assert!(can_spend(&conn, &profile, end, HOURLY_UNIT_CAP).unwrap(), "Analytics can still read");
+
+    record_units(&conn, &profile, end, DAILY_UNIT_CAP, UnitKind::Dom).unwrap();
+    assert!(!is_due(&conn, &profile, end + 3_601).unwrap(), "the budget of the day is used");
+    let db = Mutex::new(conn);
+    let why = check(&db, &profile, end + 3_601, Reader::User, async { feed(vec![]) }).await.unwrap_err().to_string();
+    assert!(why.contains("looks for new replies again later"), "{why}");
+}
+
+#[tokio::test]
+async fn a_background_read_that_fails_does_not_run_again_at_once() {
+    let (conn, profile) = db();
+    acknowledge(&conn);
+    let db = Mutex::new(conn);
+    let failure = async { Err(AppError::Other("X did not show your mentions.".into())) };
+    assert!(check(&db, &profile, NOW, Reader::Background, failure).await.is_err());
+    assert!(!is_due(&db.lock().unwrap(), &profile, NOW + 75).unwrap());
+    let user = async { feed(vec![mention("101", "sara", "@me hello", Some("me"), 5)]) };
+    assert_eq!(check(&db, &profile, NOW + 75, Reader::User, user).await.unwrap(), 1, "the user can look at once");
+}
+
+#[tokio::test]
+async fn a_post_that_goes_out_stops_the_read_and_the_read_starts_again_after_it() {
+    let p3 = Phase3::new(false);
+    let (starts, posted) = (AtomicU32::new(0), AtomicU32::new(0));
+    let look = || async {
+        if starts.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::future::pending::<()>().await;
+        }
+        posted.load(Ordering::SeqCst)
+    };
+    let click = async {
+        while starts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let _turn = p3.wait_for_publish_turn().await;
+        posted.fetch_add(1, Ordering::SeqCst);
+    };
+    let (posts_before_the_result, ()) = tokio::join!(when_x_is_free(&p3, look), click);
+    assert_eq!((posts_before_the_result, starts.load(Ordering::SeqCst)), (1, 2));
 }
 
 #[tokio::test]
@@ -97,11 +199,11 @@ async fn a_check_that_failed_does_not_look_like_an_empty_inbox() {
     let db = Mutex::new(conn);
     let logged_out = || async { Err(AppError::Validation(BrowserState::LoggedOut.message().into())) };
     for second in 0..3 {
-        let why = check(&db, &profile, NOW + second, logged_out()).await.unwrap_err().to_string();
+        let why = check(&db, &profile, NOW + second, Reader::User, logged_out()).await.unwrap_err().to_string();
         assert_eq!(why, BrowserState::LoggedOut.message(), "each check that did not read X says so");
     }
     let after_login = async { feed(vec![mention("101", "sara", "@me hello", Some("me"), 5)]) };
-    assert_eq!(check(&db, &profile, NOW + 10, after_login).await.unwrap(), 1);
+    assert_eq!(check(&db, &profile, NOW + 10, Reader::User, after_login).await.unwrap(), 1);
 }
 
 #[tokio::test]
@@ -112,7 +214,7 @@ async fn a_second_check_waits_for_the_first_one_and_does_not_hide_its_failure() 
         tokio::task::yield_now().await;
         Err(AppError::Other("X did not show your mentions.".into()))
     };
-    let (first, second) = tokio::join!(check(&db, &profile, NOW, slow_failure), check(&db, &profile, NOW, async { feed(vec![mention("101", "sara", "@me hello", Some("me"), 5)]) }));
+    let (first, second) = tokio::join!(check(&db, &profile, NOW, Reader::User, slow_failure), check(&db, &profile, NOW, Reader::User, async { feed(vec![mention("101", "sara", "@me hello", Some("me"), 5)]) }));
     assert_eq!((first.is_err(), second.unwrap()), (true, 1));
 }
 

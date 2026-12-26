@@ -1,12 +1,15 @@
-use super::{check, dismiss, list, read_mentions, InboxItem};
+use super::pace::Reader;
+use super::{check, dismiss, list, read_mentions, restore, when_x_is_free, InboxItem};
 use crate::error::{AppError, AppResult};
 use crate::growth::library_read::LibraryRelauncher;
-use crate::growth::worker::should_yield;
 use crate::phase3::Phase3;
 use crate::state::AppState;
 use crate::util::now_epoch_secs;
 use std::time::Duration;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const SCOUT_READS: &str = "Scout uses X now. The app looks for new replies when it is done.";
+const PAGE_WAIT: Duration = Duration::from_millis(700);
 
 #[tauri::command]
 pub fn inbox_list(state: State<'_, AppState>) -> AppResult<Vec<InboxItem>> {
@@ -16,19 +19,41 @@ pub fn inbox_list(state: State<'_, AppState>) -> AppResult<Vec<InboxItem>> {
 #[tauri::command]
 pub async fn inbox_check(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<usize> {
     crate::onboarding::require_acknowledged(&state.db.lock().unwrap())?;
-    if should_yield(&p3) {
-        return Err(AppError::Validation("Scout or a post uses X now. Check the Inbox again when it is done.".into()));
+    if p3.scout.lock().unwrap().is_some() {
+        return Err(AppError::Validation(SCOUT_READS.into()));
     }
-    check(&state.db, &state.profile_id, now_epoch_secs(), async {
-        let _job = state.jobs.register("Reading your mentions");
+    when_x_is_free(&p3, || look(&app, Reader::User)).await
+}
+
+pub async fn read_in_background(app: &AppHandle) -> AppResult<usize> {
+    let (state, p3) = (app.state::<AppState>(), app.state::<Phase3>());
+    let Some(turn) = p3.try_search_turn() else { return Ok(0) };
+    if !super::is_due(&state.db.lock().unwrap(), &state.profile_id, now_epoch_secs())? || !crate::commands::x_login_is_usable(&state).await {
+        return Ok(0);
+    }
+    turn.until_a_click_waits(look(app, Reader::Background)).await.unwrap_or(Ok(0))
+}
+
+async fn look(app: &AppHandle, reader: Reader) -> AppResult<usize> {
+    let (state, p3) = (app.state::<AppState>(), app.state::<Phase3>());
+    let read = async {
         crate::commands::ensure_publish_browser_ready(&state).await?;
-        let relaunch = LibraryRelauncher { handle: app };
-        read_mentions(&state.publish_browser, &p3.kill, Some(&relaunch), Duration::from_millis(700)).await
-    })
-    .await
+        let relaunch = LibraryRelauncher { handle: app.clone() };
+        read_mentions(&state.publish_browser, &p3.kill, Some(&relaunch), PAGE_WAIT).await
+    };
+    let new = check(&state.db, &state.profile_id, now_epoch_secs(), reader, read).await?;
+    if new > 0 {
+        app.emit("inbox:updated", new).map_err(|e| AppError::Other(e.to_string()))?;
+    }
+    Ok(new)
 }
 
 #[tauri::command]
 pub fn inbox_dismiss(state: State<'_, AppState>, id: String) -> AppResult<()> {
     dismiss(&state.db.lock().unwrap(), &state.profile_id, &id)
+}
+
+#[tauri::command]
+pub fn inbox_restore(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    restore(&state.db.lock().unwrap(), &state.profile_id, &id)
 }

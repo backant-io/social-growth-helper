@@ -59,7 +59,7 @@ The sidebar has eight pages (`src/components/sections.ts`). `src/lib/place.ts` n
 | **Today** | See the progress and the next actions, at most five, one button each. When all is done, it says so. | |
 | **Scout** | Reply to posts that Scout found. | |
 | **Write** | Write a post or a thread. The text field is empty and has the focus. Below it: writing help, versions, templates and picked posts. | Write, Queue, Drafts |
-| **Inbox** | Answer people. Each reply has a draft and one click. | Replies, Messages |
+| **Inbox** | Answer people. Each reply has a draft and one click. The app looks for new replies by itself and does not read private messages. | Replies, Messages |
 | **Discover** | Find a post to start from. Each post has `Write from this`. | Viral posts, Library, Profiles, Research |
 | **Analytics** | See the numbers and what worked. | Numbers, What worked |
 | **Voice** | Teach the app how the user writes. | Your voice, Replies, Examples, Suggestions |

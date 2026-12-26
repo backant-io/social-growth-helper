@@ -1,7 +1,8 @@
+import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as inboxApiModule from "../../lib/inboxApi";
 import { createMockInbox } from "../../lib/inboxApi";
-import { clearScreen, find, press, show } from "../../test/screen";
+import { clearScreen, find, press, settle, show, type } from "../../test/screen";
 import { InboxPage } from "./InboxPage";
 
 let api: ReturnType<typeof createMockInbox>;
@@ -41,6 +42,56 @@ describe("replies to the user", () => {
     await open();
     expect(api.check).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[aria-label="Waiting"]')?.textContent).toContain("Sara Kim");
+  });
+
+  it("gives a skipped person back with the text that the user wrote", async () => {
+    const cardOfMarc = () => [...document.querySelectorAll('[aria-label="Waiting"] > li')].find((card) => card.textContent?.includes("Marc Lind"));
+    await open();
+    await type(find("textbox", "Your reply", cardOfMarc()), "My own long answer to Marc.");
+    await press("button", "Skip this post", cardOfMarc());
+    expect(document.body.textContent).toContain("Skipped Marc Lind.");
+    expect(cardOfMarc()).toBeUndefined();
+    await press("button", "Undo");
+    expect((find("textbox", "Your reply", cardOfMarc()) as HTMLTextAreaElement).value).toBe("My own long answer to Marc.");
+    expect(document.body.textContent).not.toContain("Skipped Marc Lind.");
+  });
+
+  it("shows the picture of a message, also when the message has no words", async () => {
+    const [first] = await api.list();
+    const picture = { kind: "image" as const, url: "https://pbs.twimg.com/media/chart.jpg", poster_url: null, alt: "A chart", duration: null };
+    api = { ...api, list: async () => [{ ...first, text: "", media: [picture] }] };
+    await open();
+    expect(document.querySelector<HTMLImageElement>('[aria-label="Waiting"] img[alt="A chart"]')?.src).toBe(picture.url);
+  });
+
+  it("says that it looks while it reads X, and never that nobody waits before it knows", async () => {
+    let answer: (count: number) => void = () => undefined;
+    api = { ...api, list: async () => [], check: () => new Promise((resolve) => (answer = resolve)) };
+    await open();
+    expect(document.body.textContent).toContain("Looking for new replies");
+    expect(document.body.textContent).not.toContain("Nobody waits for you");
+    await act(async () => answer(0));
+    await settle();
+    expect(document.body.textContent).toContain("Nobody waits for you");
+  });
+
+  it("says why it could not look, with one button that looks again", async () => {
+    api = { ...api, list: async () => [], check: vi.fn().mockRejectedValueOnce(new Error("Scout uses X now.")).mockResolvedValue(0) };
+    await open();
+    expect(document.querySelector("[role=alert]")?.textContent).toBe("Scout uses X now.Try again");
+    expect(document.body.textContent).not.toContain("Nobody waits for you");
+    await press("button", "Try again");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    expect(document.body.textContent).toContain("Nobody waits for you");
+  });
+
+  it("looks again by itself when the user comes back to the window", async () => {
+    api = { ...api, check: vi.fn().mockRejectedValueOnce(new Error("Scout uses X now.")).mockResolvedValue(0) };
+    await open();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(api.check).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("[role=alert]")).toBeNull();
   });
 
   it("says so when nobody waits", async () => {

@@ -4,7 +4,10 @@ A user answers people who wrote to them.
 
 ## Behaviors
 - Each reply shows the own post, a draft and `Reply`. After it, the card moves to `Answered` and the count in the sidebar goes down.
-- Messages are off at the start. A message goes out only after `Send this message?`.
+- The app reads mentions and replies by itself, inside a small part of the read budget. It says when it looks and why it could not look.
+- `Skip this post` has `Undo`, and the text of the user stays.
+- Messages are off at the start and private: the app does not read them. The AI drafts from what the user says that the person asked. Without an AI, the user writes the text.
+- A message goes out only after `Send this message?`.
 
 ## Drive
 Command: `node .gate/gate.mjs verify drive inbox`
@@ -12,8 +15,9 @@ Command: `node .gate/gate.mjs verify drive inbox`
 | User action | Result that proves it |
 |---|---|
 | Open Inbox | The field of the first reply has a draft |
+| `Skip this post`, then `Undo` | The person is back with the text of the user |
 | Select `Reply` | The person is under `Answered (2)`, the sidebar shows 1 |
-| Messages: turn on, draft, `Send` | The dialog shows the exact text |
+| Messages: turn on, write, `Send` | The dialog shows the exact text |
 
-Evidence: `replies-with-drafts`, `answered`, `message-confirmation`, `rust.txt`
-Not driven: reading X, sending a message.
+Evidence: `replies-with-drafts`, `skipped-with-undo`, `answered`, `message-confirmation`, `rust.txt`
+Not driven: reading X, sending a message, a draft of the AI (`src/pages/inbox/*.test.tsx` and the end-to-end parts `mentions` and `direct_message` cover them).

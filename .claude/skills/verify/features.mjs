@@ -200,6 +200,13 @@ async function driveInbox(app) {
   await page.waitForFunction(() => document.querySelector("main textarea")?.value !== "");
   assert.notEqual(await reply.inputValue(), "", "The reply has no draft");
   await save("replies-with-drafts");
+  await reply.fill("My own long answer.");
+  await button(waiting.locator("article").first(), "Skip this post").click();
+  await page.getByRole("status").filter({ hasText: "Skipped Sara Kim." }).waitFor();
+  await save("skipped-with-undo");
+  await button(page, "Undo").click();
+  await waiting.getByText("Sara Kim").waitFor();
+  await page.waitForFunction(() => document.querySelector("main textarea")?.value === "My own long answer.");
   await button(waiting.locator("article").first(), "Reply").click();
   await waiting.getByText("Sara Kim").waitFor({ state: "hidden" });
   await page.getByRole("navigation", { name: "Main" }).getByLabel("1 waiting").waitFor();
@@ -208,9 +215,12 @@ async function driveInbox(app) {
 
   await tab(page, "Messages").click();
   await button(page, "Turn on messages").click();
+  await page.getByText("Messages are private").waitFor();
+  await button(page, "Open messages on X").waitFor();
   await page.getByLabel("To", { exact: true }).fill("@dana_demo");
+  assert.ok(await button(page, "Write a message").isDisabled(), "A message without a question can be written");
   await page.getByLabel("What did they ask?").fill("They asked for the checklist");
-  await button(page, "Draft a message").click();
+  await button(page, "Write a message").click();
   await page.getByRole("textbox", { name: "Message to @dana_demo" }).fill("Here is the checklist.");
   await button(page, "Send").click();
   const dialog = page.getByRole("dialog", { name: "Send this message?" });
@@ -258,6 +268,8 @@ async function driveDiscover(app) {
   await button(page, "Run research").click();
   await page.getByText("Number-led lesson").waitFor();
   await save("research");
+  await page.getByRole("region", { name: "Formats that work now" }).getByRole("button", { name: "Write from this" }).first().click();
+  await startsIn("Number-led lesson");
 }
 
 async function driveAnalytics(app) {
@@ -268,8 +280,6 @@ async function driveAnalytics(app) {
   const month = await summary.textContent();
   await save("30-days");
   await button(page, "7 days").click();
-  await page.getByRole("region", { name: "Formats that work now" }).getByRole("button", { name: "Write from this" }).first().click();
-  await startsIn("Number-led lesson");
   await page.waitForFunction((before) => !document.body.innerText.includes(before), month);
   await page.getByRole("button", { name: "7 days", pressed: true }).waitFor();
   await save("7-days");
@@ -399,7 +409,7 @@ async function driveKeyboard(app) {
 
 export const FEATURES = {
   onboarding: { drive: driveOnboarding, rust: ["onboarding::", "storage::repo::"] },
-  today: { drive: driveToday, rust: [] },
+  today: { drive: driveToday, rust: ["today::", "growth::follow_up::"] },
   write: { drive: driveWrite, rust: ["creator::drafts::", "creator::queue::", "creator::saves::"] },
   inbox: { drive: driveInbox, rust: ["inbox::", "growth::first_hour::", "auto_dm::"] },
   discover: { drive: driveDiscover, rust: ["formats::", "growth::", "research::"] },

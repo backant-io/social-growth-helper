@@ -159,7 +159,7 @@ pub fn due(conn: &Connection, profile_id: &str, now: i64, attended: bool) -> App
 pub fn store_replies(conn: &Connection, profile_id: &str, w: &WatchedPost, raw: &[RawPost]) -> AppResult<usize> {
     let mut fresh = 0;
     for p in raw {
-        if p.promoted || p.id == w.platform_post_id || p.handle.eq_ignore_ascii_case(&w.handle) || p.text.trim().is_empty() {
+        if p.promoted || p.id == w.platform_post_id || p.handle.eq_ignore_ascii_case(&w.handle) || (p.text.trim().is_empty() && p.media.is_empty()) {
             continue;
         }
         if !p.id.chars().all(|c| c.is_ascii_digit()) || clean_handle(&p.handle).is_none() {

@@ -24,9 +24,9 @@ describe("Auto DM mock ownership", () => {
 
   it("refuses suggest while off and never marks approval on generate", async () => {
     const api = autoDmApi();
-    await expect(api.suggest({ recipient_handle: "alice", trigger_kind: "prior_ask", trigger_note: "" })).rejects.toThrow(/Auto DM is off/);
+    await expect(api.suggest({ recipient_handle: "alice", trigger_kind: "prior_ask", trigger_note: "", text: null })).rejects.toThrow(/Auto DM is off/);
     await api.saveSettings({ ...DEFAULT_AUTO_DM_SETTINGS, enabled: true });
-    const d = await api.suggest({ recipient_handle: "@bob", trigger_kind: "prior_ask", trigger_note: "they DMed first" });
+    const d = await api.suggest({ recipient_handle: "@bob", trigger_kind: "prior_ask", trigger_note: "They asked for the list", text: null });
     expect(d.status).toBe("draft");
     expect(d.user_approved_at).toBeNull();
     expect(d.recipient_handle).toBe("bob");
@@ -35,7 +35,7 @@ describe("Auto DM mock ownership", () => {
   it("cannot send without an explicit confirm call", async () => {
     const api = autoDmApi();
     await api.saveSettings({ enabled: true, daily_cap: 5 });
-    const d = await api.suggest({ recipient_handle: "cara", trigger_kind: "keyword_reply", trigger_note: "YES" });
+    const d = await api.suggest({ recipient_handle: "cara", trigger_kind: "keyword_reply", trigger_note: "YES", text: null });
     const q = await api.queue();
     expect(q.drafts).toHaveLength(1);
     expect(q.drafts[0].user_approved_at).toBeNull();

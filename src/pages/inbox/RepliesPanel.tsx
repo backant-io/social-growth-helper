@@ -5,11 +5,12 @@ import { XPostCard } from "../../components/XPostCard";
 import { errorText } from "../../lib/errors";
 import { inboxApi, inboxAsQueueItem, type InboxItem } from "../../lib/inboxApi";
 import type { Go } from "../../lib/place";
-import { useLoaded } from "../../lib/useLoaded";
+import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
 
 const EVENTS = ["publish:update", "growth:first_hour", "inbox:updated"];
+const CHECK_EVENTS = ["scout:finished", WINDOW_FOCUS];
 const loadItems = () => inboxApi().list();
 const loadCompletion = () => p3.completionStatus();
 
@@ -21,7 +22,7 @@ function WaitingCard({ item, canDraft, onChanged, onDismiss }: { item: InboxItem
           On your post: <span>{item.your_text}</span>
         </p>
       )}
-      <XPostCard handle={item.handle} name={item.author_name ?? undefined} avatarUrl={item.avatar_url} postedAt={item.posted_at} text={item.text} url={item.url}>
+      <XPostCard handle={item.handle} name={item.author_name ?? undefined} avatarUrl={item.avatar_url} postedAt={item.posted_at} text={item.text} media={item.media} url={item.url}>
         <ReplyBox item={inboxAsQueueItem(item)} canDraft={canDraft} openDraft={() => inboxApi().openDraft(item)} onDismiss={onDismiss} onChanged={onChanged} />
       </XPostCard>
     </li>
@@ -35,25 +36,35 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
     await reloadItems();
     onChanged();
   }, [reloadItems, onChanged]);
+  const [isLooking, setLooking] = useState(true);
   const checkForNew = useCallback(async () => {
-    const count = await inboxApi().check();
-    if (count > 0) await reload();
-    return count;
+    setLooking(true);
+    try {
+      const count = await inboxApi().check();
+      if (count > 0) await reload();
+      return count;
+    } finally {
+      setLooking(false);
+    }
   }, [reload]);
-  const checked = useLoaded(checkForNew);
+  const checked = useLoaded(checkForNew, CHECK_EVENTS);
   const completion = useLoaded(loadCompletion);
+  const [skipped, setSkipped] = useState<InboxItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canDraft = completion.value?.drafting ?? false;
 
   if (!items.value) return items.error ? <p className={`text-sm ${danger}`}>{items.error}</p> : <LoadingBlock label="Loading replies" />;
   const waiting = items.value.filter((item) => item.status === "waiting");
   const answered = items.value.filter((item) => item.status === "replied");
-  const dismiss = (item: InboxItem) =>
-    void inboxApi()
-      .dismiss(item.id)
-      .then(reload)
+  const change = (work: Promise<void>, nowSkipped: InboxItem | null) =>
+    void work
+      .then(() => {
+        setError(null);
+        setSkipped(nowSkipped);
+        return reload();
+      })
       .catch((e) => setError(errorText(e)));
-  const problem = error ?? items.error ?? checked.error;
+  const problem = error ?? items.error;
 
   return (
     <div role="tabpanel" aria-label="Replies" className="space-y-6">
@@ -63,7 +74,24 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
           {problem}
         </p>
       )}
-      {waiting.length === 0 ? (
+      {checked.error && !isLooking && (
+        <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+          <span>{checked.error}</span>
+          <button type="button" className={btn} onClick={() => void checked.reload()}>
+            Try again
+          </button>
+        </p>
+      )}
+      {skipped && (
+        <p role="status" className="flex flex-wrap items-center gap-3 text-sm">
+          <span>Skipped {skipped.author_name ?? `@${skipped.handle}`}.</span>
+          <button type="button" className={btn} onClick={() => change(inboxApi().restore(skipped.id), null)}>
+            Undo
+          </button>
+        </p>
+      )}
+      {waiting.length === 0 && isLooking && <EmptyBlock title="Looking for new replies">The app reads your mentions on X.</EmptyBlock>}
+      {waiting.length === 0 && !isLooking && !checked.error && (
         <EmptyBlock
           title="Nobody waits for you"
           action={
@@ -74,10 +102,11 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
         >
           Mentions and replies to your posts show up here.
         </EmptyBlock>
-      ) : (
+      )}
+      {waiting.length > 0 && (
         <ul aria-label="Waiting" className={list}>
           {waiting.map((item) => (
-            <WaitingCard key={item.id} item={item} canDraft={canDraft} onChanged={() => void reload()} onDismiss={() => dismiss(item)} />
+            <WaitingCard key={item.id} item={item} canDraft={canDraft} onChanged={() => void reload()} onDismiss={() => change(inboxApi().dismiss(item.id), item)} />
           ))}
         </ul>
       )}

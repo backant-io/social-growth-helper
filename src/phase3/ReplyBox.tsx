@@ -237,7 +237,10 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
             {!sent && (
               <button
                 type="button"
-                onClick={() => onDismiss("other")}
+                onClick={() => {
+                  save();
+                  onDismiss("other");
+                }}
                 aria-label="Skip this post"
                 title="Skip this post"
                 className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"

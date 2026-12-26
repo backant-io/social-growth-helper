@@ -1,16 +1,19 @@
 pub mod commands;
+pub mod pace;
 
 use crate::browser::health::BrowserState;
 use crate::browser::service::BrowserService;
 use crate::control::KillSwitch;
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
-use crate::scout::model::{parse_metrics_label, FeedRead, ScrapedPost};
+use crate::phase3::Phase3;
+use crate::scout::model::{parse_metrics_label, FeedRead, MediaItem, ScrapedPost};
 use crate::scout::session::BrowserRelauncher;
 use crate::selectors::extract_feed_js;
-use crate::storage::repo::{get_setting, set_setting};
 use crate::util::{format_unix, now_rfc3339};
-use rusqlite::{params, Connection};
+use pace::{Reader, Turn};
+use rusqlite::types::Type;
+use rusqlite::{params, Connection, Error::FromSqlConversionFailure};
 use serde::Serialize;
 use std::future::Future;
 use std::sync::Mutex;
@@ -18,13 +21,13 @@ use std::time::Duration;
 
 pub const FEED_SOURCE: &str = "mentions";
 pub const MENTIONS_URL: &str = "https://x.com/notifications/mentions";
-const CHECKED_KEY: &str = "inbox_checked_at";
-const CHECK_GAP_SECS: i64 = 60;
+const OUT_OF_BUDGET: &str = "The app opened X often in the last hour. It looks for new replies again later.";
 const MAX_AGE_SECS: i64 = 7 * 86_400;
 const SHOWN_DAYS: i64 = 30;
 const SHOWN: usize = 200;
 const SCROLLS: usize = 2;
 const LOOKS: usize = 12;
+const TURN_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +45,7 @@ pub struct InboxItem {
     pub author_name: Option<String>,
     pub avatar_url: Option<String>,
     pub text: String,
+    pub media: Vec<MediaItem>,
     pub posted_at: Option<String>,
     pub url: String,
     pub your_text: Option<String>,
@@ -59,7 +63,8 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
          )
          SELECT o.id, o.platform_post_id, o.author_handle, o.author_display_name, o.author_avatar_url, o.text, o.posted_at,
                 NULLIF(trim(items.your_text), ''), items.dismissed,
-                (SELECT d.id FROM reply_drafts d WHERE d.observed_post_id = o.id AND d.status <> 'discarded' ORDER BY d.created_at DESC LIMIT 1)
+                (SELECT d.id FROM reply_drafts d WHERE d.observed_post_id = o.id AND d.status <> 'discarded' ORDER BY d.created_at DESC LIMIT 1),
+                o.media_json
          FROM items JOIN observed_posts o ON o.id = items.id
          WHERE items.seen >= ?2
          GROUP BY o.id
@@ -68,6 +73,7 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
     let rows = st.query_map(params![profile_id, format_unix(now - SHOWN_DAYS * 86_400), SHOWN as i64], |r| {
         let (post_id, handle): (String, String) = (r.get(1)?, r.get(2)?);
         let dismissed: bool = r.get(8)?;
+        let media: String = r.get(10)?;
         let replied = crate::scout::repo::already_engaged(conn, profile_id, &post_id);
         Ok(InboxItem {
             id: r.get(0)?,
@@ -76,6 +82,7 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
             author_name: r.get::<_, Option<String>>(3)?.filter(|n| !n.trim().is_empty()),
             avatar_url: r.get(4)?,
             text: r.get(5)?,
+            media: serde_json::from_str(&media).map_err(|e| FromSqlConversionFailure(10, Type::Text, e.into()))?,
             posted_at: r.get(6)?,
             your_text: r.get(7)?,
             status: match (replied, dismissed) {
@@ -90,8 +97,16 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
 }
 
 pub fn dismiss(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
-    let n = conn.execute("UPDATE inbox_items SET dismissed = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?
-        + conn.execute("UPDATE first_hour_replies SET skipped = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?;
+    set_dismissed(conn, profile_id, id, true)
+}
+
+pub fn restore(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
+    set_dismissed(conn, profile_id, id, false)
+}
+
+fn set_dismissed(conn: &Connection, profile_id: &str, id: &str, dismissed: bool) -> AppResult<()> {
+    let n = conn.execute("UPDATE inbox_items SET dismissed = ?3 WHERE profile_id = ?1 AND observed_post_id = ?2", params![profile_id, id, dismissed])?
+        + conn.execute("UPDATE first_hour_replies SET skipped = ?3 WHERE profile_id = ?1 AND observed_post_id = ?2", params![profile_id, id, dismissed])?;
     if n == 0 {
         return Err(AppError::Validation("That message is not in the Inbox.".into()));
     }
@@ -113,6 +128,14 @@ fn our_reply_to(conn: &Connection, profile_id: &str, handle: &str, before: i64) 
     Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
 }
 
+fn shown_media(post: &ScrapedPost) -> Vec<MediaItem> {
+    let media = post.resolved_media();
+    if media.is_empty() && post.has_media {
+        return vec![MediaItem { kind: "video".into(), ..Default::default() }];
+    }
+    media
+}
+
 pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[ScrapedPost], now: i64) -> AppResult<usize> {
     if let Some(me) = me {
         crate::analytics::ingest::update_profile_handle_if_empty(conn, profile_id, me);
@@ -122,7 +145,9 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
     for p in posts {
         let (Some(id), Some(handle)) = (p.id.as_deref(), p.handle.as_deref()) else { continue };
         let written_at = p.time.as_deref().and_then(parse_ts).unwrap_or(now);
-        if p.promoted || p.is_repost || p.text.trim().is_empty() || handle.eq_ignore_ascii_case(&me) || !crate::drafts::links::is_status_id(id) || now - written_at > MAX_AGE_SECS {
+        let media = shown_media(p);
+        let is_blank = p.text.trim().is_empty() && media.is_empty();
+        if p.promoted || p.is_repost || is_blank || handle.eq_ignore_ascii_case(&me) || !crate::drafts::links::is_status_id(id) || now - written_at > MAX_AGE_SECS {
             continue;
         }
         let to_us = p.replying_to.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&me));
@@ -131,7 +156,7 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
             _ if to_us => our_reply_to(conn, profile_id, handle, written_at)?,
             _ => None,
         };
-        let post = ScrapedPost { parent: your_text.clone().or_else(|| p.parent.clone()), ..p.clone() };
+        let post = ScrapedPost { parent: your_text.clone().or_else(|| p.parent.clone()), media, ..p.clone() };
         let metrics = parse_metrics_label(p.metrics_label.as_deref().unwrap_or(""));
         let observed = crate::scout::repo::upsert_observed(conn, profile_id, &post, &metrics, 0.0, FEED_SOURCE, None)?;
         let new = conn.execute(
@@ -146,18 +171,39 @@ pub fn store(conn: &Connection, profile_id: &str, me: Option<&str>, posts: &[Scr
     Ok(waiting)
 }
 
-pub async fn check(db: &Mutex<Connection>, profile_id: &str, now: i64, read: impl Future<Output = AppResult<FeedRead>>) -> AppResult<usize> {
+pub async fn check(db: &Mutex<Connection>, profile_id: &str, now: i64, reader: Reader, read: impl Future<Output = AppResult<FeedRead>>) -> AppResult<usize> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
-    let last = get_setting(&db.lock().unwrap(), CHECKED_KEY)?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if (now - last).abs() < CHECK_GAP_SECS {
-        return Ok(0);
+    let turn = pace::turn(&db.lock().unwrap(), profile_id, now, reader)?;
+    match turn {
+        Turn::Read => {}
+        Turn::StillFresh => return Ok(0),
+        Turn::OutOfBudget => return Err(AppError::Validation(OUT_OF_BUDGET.into())),
     }
-    let feed = read.await?;
+    let feed = read.await;
     let conn = db.lock().unwrap();
+    pace::record_read(&conn, profile_id, now)?;
+    let feed = feed?;
     let new = store(&conn, profile_id, feed.me.as_deref(), &feed.posts, now)?;
-    set_setting(&conn, CHECKED_KEY, &now.to_string())?;
+    pace::record_done(&conn, now)?;
     Ok(new)
+}
+
+pub fn is_due(conn: &Connection, profile_id: &str, now: i64) -> AppResult<bool> {
+    let may_read = crate::onboarding::require_acknowledged(conn).is_ok();
+    Ok(may_read && pace::turn(conn, profile_id, now, Reader::Background)? == Turn::Read)
+}
+
+pub async fn when_x_is_free<T, R: Future<Output = T>>(p3: &Phase3, look: impl Fn() -> R) -> T {
+    loop {
+        p3.publish.wait_idle().await;
+        if let Some(turn) = p3.try_search_turn() {
+            if let Some(found) = turn.until_a_click_waits(look()).await {
+                return found;
+            }
+        }
+        tokio::time::sleep(TURN_WAIT).await;
+    }
 }
 
 pub async fn read_mentions(browser: &BrowserService, kill: &KillSwitch, relaunch: Option<&dyn BrowserRelauncher>, wait: Duration) -> AppResult<FeedRead> {

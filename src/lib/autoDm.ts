@@ -31,7 +31,7 @@ export interface SuggestInput {
   recipient_handle: string;
   trigger_kind: AutoDmTriggerKind;
   trigger_note: string;
-  text?: string | null;
+  text: string | null;
 }
 
 export interface AutoDmQueueView {
@@ -39,6 +39,7 @@ export interface AutoDmQueueView {
   consent_line: string;
   confirmed_today: number;
   drafts: AutoDmDraft[];
+  sent: AutoDmDraft[];
 }
 
 export interface AutoDmApi {
@@ -49,6 +50,11 @@ export interface AutoDmApi {
   edit(id: string, text: string): Promise<AutoDmDraft>;
   discard(id: string): Promise<void>;
   send(id: string, expectedText: string): Promise<AutoDmDraft>;
+  openMessagesOnX(): Promise<void>;
+}
+
+export function isPossiblyOnX({ status, user_approved_at }: Pick<AutoDmDraft, "status" | "user_approved_at">): boolean {
+  return status === "failed" && user_approved_at !== null;
 }
 
 /** Calm one-liner under a DM draft. */

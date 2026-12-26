@@ -2,6 +2,7 @@
 //! Nothing talks to X until the user confirms Send, which must pass
 //! [`crate::publish::gate::approve_dm`]. Off by default; daily cap; consent copy.
 
+pub mod answer;
 pub mod commands;
 pub mod drafts;
 pub mod send;

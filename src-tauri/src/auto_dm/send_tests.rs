@@ -148,8 +148,9 @@ impl Desk {
         let (conn, profile) = db();
         acknowledge(&conn);
         save_settings(&conn, &AutoDmSettings { enabled: true, daily_cap: 1 }).unwrap();
-        let input = SuggestInput { recipient_handle: "Alice".into(), trigger_kind: "prior_ask".into(), trigger_note: String::new(), text: Some(text.into()) };
-        let draft = drafts::suggest(&conn, &profile, &input).unwrap().id;
+        let input = SuggestInput { recipient_handle: "Alice".into(), trigger_kind: "prior_ask".into(), trigger_note: "asked for the list".into(), text: None };
+        let asked = drafts::who_asked(&conn, &input).unwrap();
+        let draft = drafts::insert(&conn, &profile, &asked, text).unwrap().id;
         Self { db: Mutex::new(conn), profile, draft, text, x: FakeChat(Arc::new(Mutex::new(world))), kill: Arc::new(KillSwitch::new(false)) }
     }
 
