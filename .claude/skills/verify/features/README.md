@@ -10,7 +10,7 @@ Start state of each feature: empty browser profile, no X account, no AI model, p
 | `inbox` | [Answer replies and messages](inbox.md) |
 | `discover` | [Start a post from a good post](discover.md) |
 | `analytics` | [Read the numbers and export them](analytics.md) |
-| `settings` | [Preferences, voice and activity](settings.md) |
+| `settings` | [Preferences, voice, activity and data](settings.md) |
 | `design` | [Light, dark, two sizes and the Tab key](design.md) |
 | `keyboard` | [Use the app without a mouse](keyboard.md) |
 

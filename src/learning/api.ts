@@ -24,7 +24,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 }
 
-const MOCK_EXPORT_PATH = "~/Downloads/social-growth-helper-export-preview.zip";
+const MOCK_EXPORT_PATH = "/Users/you/Downloads/social-growth-helper-export-preview.zip";
 
 /** Outside the desktop app (vite dev, screenshots) a localStorage-backed preview stands in for the backend. */
 export const learningApi = {
@@ -64,21 +64,23 @@ export const learningApi = {
   async setMinSample(value: number): Promise<number> {
     return inTauri() ? call("learning_set_min_sample", { value }) : learningMock.setMinSample(value);
   },
-  async defaultExportPath(): Promise<string> {
-    return inTauri() ? call("data_default_export_path") : MOCK_EXPORT_PATH;
+  async pickExportFile(): Promise<string | null> {
+    return inTauri() ? call("data_pick_export_file") : MOCK_EXPORT_PATH;
   },
-  async exportData(path: string | null): Promise<ExportSummary> {
+  async pickImportFile(): Promise<string | null> {
+    return inTauri() ? call("data_pick_import_file") : MOCK_EXPORT_PATH;
+  },
+  async exportData(path: string): Promise<ExportSummary> {
     if (inTauri()) return call("data_export", { path });
-    return { path: path || MOCK_EXPORT_PATH, bytes: 184_320, tables: { reply_drafts: 18, observed_posts: 64, style_guides: 3 }, excluded: [] };
+    return { path, bytes: 184_320, tables: { reply_drafts: 18, observed_posts: 64, style_guides: 3 }, excluded: [] };
   },
   async inspectExport(path: string): Promise<Manifest> {
     if (inTauri()) return call("data_inspect_export", { path });
-    if (!path.trim().endsWith(".zip")) throw new Error("this file is not a zip archive");
-    return { format: "social-growth-helper-export", format_version: 1, app_version: "0.1.0", schema_version: 6, created_at: "2026-11-20T10:00:00Z", tables: { reply_drafts: 18, observed_posts: 64 }, excluded: [] };
+    return { format: "social-growth-helper-export", format_version: 2, app_version: "0.1.0", schema_version: 6, created_at: "2026-11-20T10:00:00Z", tables: { reply_drafts: 18, observed_posts: 64 }, excluded: [] };
   },
   async importData(path: string): Promise<ImportSummary> {
     if (inTauri()) return call("data_import", { path });
-    return { tables: { reply_drafts: 18, observed_posts: 64 }, rows: 82, accounts_needing_keys: 1, exported_at: "2026-11-20T10:00:00Z", source_app_version: "0.1.0", safety_backup: null, warnings: ["1 provider account(s) need their API key entered again on this machine"] };
+    return { tables: { reply_drafts: 18, observed_posts: 64 }, rows: 82, accounts_needing_keys: 1, exported_at: "2026-11-20T10:00:00Z", source_app_version: "0.1.0", safety_backup: "/Users/you/Library/Application Support/social-growth-helper/backups/app-preview.db", warnings: ["1 provider account(s) need their API key entered again on this machine"] };
   },
   async wipe(confirmation: string, ignoreKeychainErrors: boolean): Promise<WipeReport> {
     if (inTauri()) return call("data_wipe", { confirmation, ignoreKeychainErrors });

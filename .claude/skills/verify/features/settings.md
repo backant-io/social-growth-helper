@@ -1,16 +1,18 @@
-# Preferences, voice and activity
+# Preferences, voice, activity and data
 
-A user sets accounts to avoid, and limits the hashtags of the drafts.
+A user sets accounts to avoid, limits the hashtags of the drafts, and moves the data to another computer.
 
 ## Behaviors
 - Preferences stay after a restart. The app removes the `@` of an account.
 - `Max 1 hashtag` is saved as a new version of the voice and stays after a restart.
 - Rust accepts each value that the page can send.
+- An import asks in the page first, and then shows the backup and each warning.
 
 ## Entry points
 - `Settings`, tab `General`.
 - `Voice`, tab `Your voice`.
 - `Settings`, tab `Activity`.
+- `Settings`, tab `Advanced`, `Your data`.
 
 ## Drive
 Command: `node .gate/gate.mjs verify drive settings`
@@ -21,9 +23,13 @@ Command: `node .gate/gate.mjs verify drive settings`
 | Select `Max 1 hashtag`, save | `Saved as version 1.`, the changes of version 1 show `hashtags: max_1` |
 | Reload, open Voice | The list still shows `Max 1 hashtag` |
 | Settings, tab `Activity` | The list of what the app did |
+| Settings, tab `Advanced`, `Export` | `Saved`, with the file |
+| `Choose a file`, then `Keep my data` | Nothing is imported |
+| `Choose a file`, then `Replace my data` | The number of records, the backup and the warnings |
 
-Evidence: `max-1-hashtag-selected`, `version-saved`, `max-1-hashtag-after-restart`, `activity`, `contract.txt`, `rust.txt`
-Not driven: AI models, pacing, data export and deletion, updates.
+Evidence: `max-1-hashtag-selected`, `version-saved`, `max-1-hashtag-after-restart`, `activity`, `import-question`, `data-imported`, `contract.txt`, `rust.txt`
+Not driven: AI models, pacing, the file window of the system, data deletion, updates.
 
 ## Traps
 - The preview saved `max_1` while Rust refused it. Only `contract.txt` and `rust.txt` prove the Rust side.
+- `window.confirm` gives `false` at once in the web view of the app and works in Chrome. Ask in the page with `Modal`.

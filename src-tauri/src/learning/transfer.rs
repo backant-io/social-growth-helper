@@ -5,6 +5,7 @@
 //! rules acknowledgement is not carried over, so a new machine asks for it again.
 
 use super::patch::{active_rubric, active_style};
+use super::transfer_rules::{put_kept_settings_into_import, remove_settings_of_one_computer, warnings, EXCLUDED, FIRST_FORMAT_WITH_SETTINGS};
 use super::versions::examples;
 use crate::drafts::attempts;
 use crate::error::{AppError, AppResult};
@@ -20,20 +21,12 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: &str = "social-growth-helper-export";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = FIRST_FORMAT_WITH_SETTINGS;
 const MAX_DB_BYTES: u64 = 1 << 30;
 const MAX_SMALL_BYTES: u64 = 4 << 20;
 
-/// Tables that describe this machine rather than your data.
 const ATTEMPTS_TABLE: &str = "publish_attempts";
-const MACHINE_TABLES: [&str; 2] = ["app_settings", "app_acknowledgements"];
-
-pub const EXCLUDED: [&str; 4] = [
-    "API keys and tokens (they stay in local app data; accounts come back as 'needs key')",
-    "Browser profile, cookies and X login session",
-    "Rules-of-engagement acknowledgement and tour state",
-    "Machine settings such as the browser path",
-];
+const ACKNOWLEDGEMENTS_TABLE: &str = "app_acknowledgements";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -158,12 +151,8 @@ fn sanitize(snap: &Connection) -> AppResult<()> {
     if has_table(snap, "profiles")? {
         snap.execute("UPDATE profiles SET browser_profile_dir=''", [])?;
     }
-    for t in MACHINE_TABLES {
-        if has_table(snap, t)? {
-            snap.execute(&format!("DELETE FROM {}", q(t)), [])?;
-        }
-    }
-    Ok(())
+    snap.execute("DELETE FROM app_acknowledgements", [])?;
+    remove_settings_of_one_computer(snap)
 }
 
 pub fn default_export_path() -> PathBuf {
@@ -183,9 +172,6 @@ fn style_json(conn: &Connection, profile_id: &str) -> AppResult<serde_json::Valu
 }
 
 pub fn export_to(conn: &Connection, profile_id: &str, work_dir: &Path, dest: &Path) -> AppResult<ExportSummary> {
-    if dest.exists() {
-        return Err(AppError::Validation(format!("{} already exists; choose another file name", dest.display())));
-    }
     std::fs::create_dir_all(work_dir)?;
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
@@ -292,6 +278,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
             return Err(AppError::Validation("the archive's database does not match its manifest".into()));
         }
         storage::migrate(&mut snap, MIGRATIONS, None)?;
+        snap.execute_batch("DROP TRIGGER IF EXISTS learning_rubrics_immutable")?;
         sanitize(&snap)?;
         for t in user_table_names(&snap, "main")? {
             if columns(&snap, "main", &t)?.iter().any(|c| c == "profile_id") {
@@ -318,8 +305,9 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
     conn.execute("ATTACH DATABASE ?1 AS imp", [snap_path.to_string_lossy().as_ref()])?;
     conn.execute_batch("PRAGMA foreign_keys=OFF")?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let result = (|| -> AppResult<BTreeMap<String, i64>> {
-        let skip = |t: &str| t == "profiles" || MACHINE_TABLES.contains(&t);
+    let result = (|| -> AppResult<(BTreeMap<String, i64>, Vec<String>)> {
+        let skip = |t: &str| t == "profiles" || t == ACKNOWLEDGEMENTS_TABLE;
+        put_kept_settings_into_import(conn, manifest.format_version)?;
         for t in user_table_names(conn, "main")?.into_iter().filter(|t| !skip(t) && t != ATTEMPTS_TABLE) {
             conn.execute(&format!("DELETE FROM main.{}", q(&t)), [])?;
         }
@@ -353,7 +341,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
         if violations > 0 {
             return Err(AppError::Validation("the archive has inconsistent data (broken references); nothing was imported".into()));
         }
-        Ok(copied)
+        Ok((copied, warnings(conn, manifest.format_version, accounts_needing_keys)?))
     })();
     let outcome = match result {
         Ok(copied) => conn.execute_batch("COMMIT").map(|_| copied).map_err(AppError::from),
@@ -364,17 +352,13 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
     };
     let _ = conn.execute_batch("DETACH DATABASE imp");
     let _ = conn.execute_batch("PRAGMA foreign_keys=ON");
-    let tables = outcome?;
+    let (tables, mut warnings) = outcome?;
 
-    let mut warnings = vec![];
     for r in old_refs {
         if let Err(e) = secrets.remove(&r) {
             warnings.push(format!("could not remove a previous API key from local storage: {e}"));
             break;
         }
-    }
-    if accounts_needing_keys > 0 {
-        warnings.push(format!("{accounts_needing_keys} provider account(s) need their API key entered again on this machine"));
     }
     Ok(ImportSummary {
         rows: tables.values().sum(),
@@ -442,7 +426,7 @@ mod tests {
         assert_eq!(m.tables["app_acknowledgements"], 0);
         assert_eq!(m.tables["reply_drafts"], 1);
         assert_eq!(m.schema_version, storage::latest_version());
-        assert!(export_to(&c, &pid, &d.path().join("work"), &dest).is_err(), "never overwrites");
+        export_to(&c, &pid, &d.path().join("work"), &dest).expect("the file window already asked before it gave the name of this file");
     }
 
     #[test]
