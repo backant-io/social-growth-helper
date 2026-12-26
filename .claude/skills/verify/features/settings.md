@@ -9,6 +9,7 @@ A user sets accounts to avoid, and limits the hashtags of the drafts.
 
 - A changed field stays after a change of the tab.
 - A refused limit says so next to its button.
+- A save changes only the fields that the user changed.
 
 ## Entry points
 - `Settings`, tab `General`.
@@ -25,8 +26,9 @@ Command: `node .gate/gate.mjs verify drive settings`
 | Reload, open Voice | The list still shows `Max 1 hashtag` |
 | Settings, tab `Activity` | The list of what the app did |
 | Settings, `Advanced`, 50 messages per day, save | `Not saved:` and the reason next to the button |
+| Save 12 follows per day, change a notification, change the tab | 12 follows and the typed 50 messages are still there |
 
-Evidence: `max-1-hashtag-selected`, `version-saved`, `max-1-hashtag-after-restart`, `activity`, `refused-limit`, `contract.txt`, `rust.txt`
+Evidence: `max-1-hashtag-selected`, `version-saved`, `max-1-hashtag-after-restart`, `activity`, `refused-limit`, `limits-after-a-notification`, `contract.txt`, `rust.txt`
 Not driven: AI models, pacing, data export and deletion, updates.
 
 ## Traps

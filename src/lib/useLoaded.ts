@@ -6,6 +6,7 @@ export interface Loaded<T> {
   value: T | null;
   error: string | null;
   reload: () => Promise<void>;
+  put: (value: T) => void;
 }
 
 const NO_EVENTS: readonly string[] = [];
@@ -36,11 +37,16 @@ export function useLoaded<T>(load: () => Promise<T>, events: readonly string[] =
     }
   }, [load]);
 
+  const put = useCallback((value: T) => {
+    turn.current++;
+    setState({ value, error: null });
+  }, []);
+
   useEffect(() => {
     void reload();
     const listeners = events.map((name) => subscribe(name, () => void reload()));
     return () => listeners.forEach((listener) => void listener.then((stop) => stop()));
   }, [reload, events]);
 
-  return { ...state, reload };
+  return { ...state, reload, put };
 }

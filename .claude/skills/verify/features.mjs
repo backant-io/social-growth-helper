@@ -174,6 +174,18 @@ async function driveSettings(app) {
   const [line, saveButton] = await Promise.all([refused.boundingBox(), button(page, "Save messages").boundingBox()]);
   assert.ok(Math.abs(line.y - saveButton.y) < 60, "The reason is not near the button");
   await save("refused-limit");
+
+  const profiles = page.getByRole("region", { name: "Profiles" });
+  await profiles.getByLabel("Follows per day").fill("12");
+  await button(page, "Save growth limits").click();
+  await profiles.getByRole("status").filter({ hasText: "Saved." }).waitFor();
+  await page.getByLabel("New replies in the first hour after your post").check();
+  await tab(page, "General").click();
+  await tab(page, "Advanced").click();
+  await page.locator("summary", { hasText: "Viral posts, writing and messages" }).click();
+  assert.equal(await profiles.getByLabel("Follows per day").inputValue(), "12", "A notification changed the limits for profiles");
+  assert.equal(await page.getByLabel("Messages per day").inputValue(), "50", "A typed limit is lost after a change of the tab");
+  await save("limits-after-a-notification");
 }
 
 async function driveWrite(app) {

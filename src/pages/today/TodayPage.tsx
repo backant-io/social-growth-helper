@@ -5,6 +5,7 @@ import { learningApi } from "../../learning/api";
 import { api } from "../../lib/api";
 import { creatorApi } from "../../lib/creatorApi";
 import { queueIsDue } from "../../lib/creator";
+import { checkModel } from "../../lib/checkModel";
 import { errorText } from "../../lib/errors";
 import { growthApi } from "../../lib/growthApi";
 import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
@@ -13,7 +14,7 @@ import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
 import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
-import { doneLine, nextActions, recentPosts, type NextStep } from "./nextActions";
+import { doneLine, nextActions, recentPosts, type NextAction } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
@@ -136,6 +137,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const followUp = useLoaded(loadOffer, EVENTS);
   const [isEditingGoals, setEditingGoals] = useState(false);
   const [openOffer, setOpenOffer] = useState<Offer | null>(null);
+  const [busyActions, setBusyActions] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const reads = [summary, inbox, queue, scout, session, completion, browser, worked, suggestions, followUp];
@@ -170,7 +172,17 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     suggestions: suggestions.value ?? 0,
   });
 
-  const run = (step: NextStep) => {
+  const wait = async (id: string, work: () => Promise<unknown>) => {
+    setBusyActions((busy) => [...busy, id]);
+    try {
+      await work();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusyActions((busy) => busy.filter((other) => other !== id));
+    }
+  };
+  const run = ({ id, step }: NextAction) => {
     setError(null);
     switch (step.kind) {
       case "go":
@@ -183,16 +195,10 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
         setOpenOffer(offer);
         return;
       case "sign-in":
-        void api
-          .launchX()
-          .then(browser.reload)
-          .catch((e) => setError(errorText(e)));
+        void wait(id, () => api.launchX().then(browser.reload));
         return;
       case "check-model":
-        void api
-          .llmHealthCheckProvider(step.accountId)
-          .then(completion.reload)
-          .catch((e) => setError(errorText(e)));
+        void wait(id, () => checkModel(step.accountId).then(completion.reload));
     }
   };
   const closeOffer = () => {
@@ -224,8 +230,8 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
                   <p className="text-[15px] font-medium">{action.title}</p>
                   {action.detail && <p className={`mt-0.5 line-clamp-2 text-sm ${muted}`}>{action.detail}</p>}
                 </div>
-                <button type="button" className={index === 0 ? btnPrimary : btn} onClick={() => run(action.step)}>
-                  {action.button}
+                <button type="button" className={index === 0 ? btnPrimary : btn} disabled={busyActions.includes(action.id)} onClick={() => run(action)}>
+                  {busyActions.includes(action.id) ? "One moment…" : action.button}
                 </button>
               </li>
             ))}

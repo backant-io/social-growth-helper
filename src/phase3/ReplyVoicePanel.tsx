@@ -3,48 +3,41 @@ import { NotRead, ReadFailure } from "../components/ReadFailure";
 import { SaveForm } from "../components/SaveForm";
 import { ActionNotice, btn, btnGhost, field, muted, Notice } from "../components/ui";
 import { errorText } from "../lib/errors";
-import { unsaved, useUnsaved } from "../lib/unsaved";
-import { useLoaded } from "../lib/useLoaded";
+import { unsaved, useSetting, type Edits, type Setting } from "../lib/unsaved";
 import { p3 } from "./api";
+import type { ReplyVoice } from "./types";
 
 const PLACEHOLDER = "Write like me: blunt, plain words, one specific idea. Never flatter. No hashtags.";
 const MAX = 4000;
 
-const typedPrompt = unsaved<string>();
+const typedVoice = unsaved<Edits<ReplyVoice>>();
 const loadVoice = () => p3.replyVoiceGet();
 
-function PromptForm({ stored, onSaved }: { stored: string; onSaved: () => Promise<void> }) {
-  const typed = useUnsaved(typedPrompt);
-  const prompt = typed ?? stored;
-  const save = async () => {
-    const saved = await p3.replyVoiceSetPrompt(prompt);
-    await onSaved();
-    typedPrompt.settle(typed);
-    return saved.prompt ? "Saved. New replies use this prompt." : "Back to the built-in prompt.";
-  };
+function PromptForm({ prompt, voice: { stored, edit, save, isChanged } }: { prompt: string; voice: Setting<ReplyVoice> }) {
   return (
     <SaveForm
       label="Save"
       isMain
-      isChanged={typed !== null && typed.trim() !== stored}
-      onSave={save}
+      isChanged={isChanged}
+      onSave={() => save((next) => p3.replyVoiceSetPrompt(next.prompt))}
+      resultText={(saved) => (saved.prompt ? "Saved. New replies use this prompt." : "Back to the built-in prompt.")}
       actions={
         prompt && (
-          <button type="button" className={btnGhost} onClick={() => typedPrompt.write("")}>
+          <button type="button" className={btnGhost} onClick={() => edit({ prompt: "" })}>
             Clear
           </button>
         )
       }
     >
-      <textarea aria-label="Reply system prompt" rows={6} maxLength={MAX} value={prompt} onChange={(e) => typedPrompt.write(e.target.value)} placeholder={PLACEHOLDER} className={`${field} resize-y leading-relaxed`} />
-      <p className={`text-xs ${muted}`}>{stored ? "Your prompt is in use." : "The built-in prompt is in use."}</p>
+      <textarea aria-label="Reply system prompt" rows={6} maxLength={MAX} value={prompt} onChange={(e) => edit({ prompt: e.target.value })} placeholder={PLACEHOLDER} className={`${field} resize-y leading-relaxed`} />
+      <p className={`text-xs ${muted}`}>{stored?.prompt ? "Your prompt is in use." : "The built-in prompt is in use."}</p>
     </SaveForm>
   );
 }
 
 /** The reply system prompt and the successful comment formats that Scout reply drafts are built from. */
 export function ReplyVoicePanel({ onGoToSettings }: { onGoToSettings: () => void }) {
-  const voice = useLoaded(loadVoice);
+  const voice = useSetting(loadVoice, typedVoice);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -84,7 +77,7 @@ export function ReplyVoicePanel({ onGoToSettings }: { onGoToSettings: () => void
           </h3>
           <p className={`mt-0.5 text-xs ${muted}`}>How the AI should sound when it drafts your Scout replies. Leave empty to use the built-in prompt.</p>
         </div>
-        <PromptForm stored={prompt} onSaved={voice.reload} />
+        <PromptForm prompt={prompt} voice={voice} />
       </section>
 
       <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800" aria-labelledby="reply-formats-title">

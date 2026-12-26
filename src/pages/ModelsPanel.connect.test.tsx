@@ -1,9 +1,10 @@
 import { act, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
-import type { ProviderAccountView } from "../lib/types";
-import { clearScreen, find, press, show, type } from "../test/screen";
-import { ModelsPanel } from "./ModelsPanel";
+import type { ProviderAccountView, TaskType } from "../lib/types";
+import { useLoaded } from "../lib/useLoaded";
+import { clearElementsOnly, clearScreen, find, press, show, type } from "../test/screen";
+import { loadModels, ModelsPanel } from "./ModelsPanel";
 
 const REJECTED = "Anthropic API key was rejected (HTTP 401/403)";
 const text = () => document.body.textContent ?? "";
@@ -64,4 +65,65 @@ it("says that a connected account is ready", async () => {
   await press("button", "Connect", row("Anthropic"));
   expect(alerts()).toEqual([]);
   expect(text()).toContain("Ready.");
+});
+
+describe("a different action that fails", () => {
+  function Connected() {
+    const models = useLoaded(loadModels);
+    return models.value && <ModelsPanel {...models.value} offline={false} onChanged={models.reload} />;
+  }
+
+  async function showConnected() {
+    await api.llmSaveApiKeyProvider("anthropic_api", null, "sk-ant-good-key");
+    await show(<Connected />);
+  }
+
+  async function route(task: TaskType) {
+    const found = (await api.llmListTaskRoutes()).find(({ task_type }) => task_type === task);
+    if (!found) throw new Error(`There is no route for ${task}.`);
+    return found;
+  }
+
+  it("shows its reason near its button and not in the open row of a provider", async () => {
+    await showConnected();
+    await openRow("Grok through an API key");
+    vi.spyOn(api, "llmSaveTaskRoute").mockRejectedValue(new Error("The default model was not saved."));
+    await press("button", "Use recommended");
+    expect(alerts()).toEqual(["The default model was not saved."]);
+    expect(document.querySelector("[role=alert]")?.closest("section")?.textContent).toContain("Default model");
+    vi.restoreAllMocks();
+    await press("button", "Use recommended");
+    expect(alerts()).toEqual([]);
+    expect(document.querySelector("[role=status]")?.closest("section")?.textContent).toContain("Recommended models applied.");
+  });
+
+  it("shows the reason at the top when the row of the provider is closed", async () => {
+    await showConnected();
+    await openRow("Claude through an API key");
+    let refuse = (_: Error) => undefined as void;
+    vi.spyOn(api, "llmHealthCheckProvider").mockImplementation(() => new Promise((_, reject) => (refuse = reject)));
+    await press("button", "Check connection");
+    await openRow("Claude through an API key");
+    await act(async () => refuse(new Error("The check did not end.")));
+    expect(alerts()).toEqual(["The check did not end."]);
+  });
+
+  it("keeps the limits of a task that the user typed, and says next to the button what was saved", async () => {
+    await showConnected();
+    const limit = (task: string) => find("textbox", "Max calls / hr", [...document.querySelectorAll("details details li")].find((item) => item.textContent?.startsWith(task)));
+    const save = (task: string) => limit(task).closest("form");
+    await type(limit("Replies"), "20");
+    await type(limit("Posts"), "5");
+    await clearElementsOnly();
+    await showConnected();
+    expect(limit("Replies")).toHaveProperty("value", "20");
+    await api.llmSaveTaskRoute({ ...(await route("reply_drafting")), temperature: 0.4 });
+    await press("button", "Save", save("Replies") ?? undefined);
+    expect(await route("reply_drafting")).toMatchObject({ max_calls_per_hour: 20, temperature: 0.4 });
+    expect(save("Replies")?.textContent).toContain("Saved.");
+    expect(limit("Posts")).toHaveProperty("value", "5");
+    vi.spyOn(api, "llmSaveTaskRoute").mockRejectedValue(new Error("The limit is too high."));
+    await press("button", "Save", save("Posts") ?? undefined);
+    expect(save("Posts")?.textContent).toContain("Not saved: The limit is too high.");
+  });
 });

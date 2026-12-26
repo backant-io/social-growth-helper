@@ -43,6 +43,20 @@ describe("Sign in to X", () => {
     expect(document.querySelector("[role=alert]")).toBeNull();
   });
 
+  it("says why when the login page does not open in a window that is open", async () => {
+    browser = { ...CHROME, running: true };
+    const launch = vi.spyOn(api, "launchX").mockRejectedValue(new Error("The login page of X did not open."));
+    await showStep("browser");
+    await press("button", "Open the X window");
+    await waitForNextRead();
+    expect(document.querySelector("[role=alert]")?.textContent).toBe("The login page of X did not open.");
+    expect(text()).not.toContain("Sign in there.");
+    launch.mockResolvedValue();
+    await press("button", "Open the X window");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    expect(text()).toContain("Sign in there.");
+  });
+
   it("follows the window: closed by the user, and signed in", async () => {
     browser = { ...CHROME, running: true };
     await showStep("browser");

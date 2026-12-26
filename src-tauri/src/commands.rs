@@ -306,8 +306,7 @@ pub async fn x_login_is_usable(state: &AppState) -> bool {
 pub async fn open_x_for_login(app: &AppHandle, state: &AppState) -> AppResult<()> {
     let launched = ensure_x_browser_open_at(app, state, X_LOGIN_URL).await?;
     if !launched {
-        state.browser.navigate(X_LOGIN_URL).await?;
-        state.browser.bring_to_front().await?;
+        x_login::open_login_page(&state.browser).await?;
     }
     Ok(())
 }

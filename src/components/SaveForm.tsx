@@ -4,9 +4,10 @@ import { btn, btnPrimary, danger, muted } from "./ui";
 
 type Result = { kind: "none" } | { kind: "saving" } | { kind: "saved"; text: string } | { kind: "failed"; reason: string };
 
-interface Props {
+interface Props<R> {
   label: string;
-  onSave: () => Promise<string>;
+  onSave: () => Promise<R>;
+  resultText?: (result: R) => string;
   isChanged: boolean;
   children: ReactNode;
   isMain?: boolean;
@@ -14,14 +15,14 @@ interface Props {
   actions?: ReactNode;
 }
 
-export function SaveForm({ label, onSave, isChanged, children, isMain = false, canSave = true, actions }: Props) {
+export function SaveForm<R>({ label, onSave, resultText = () => "Saved.", isChanged, children, isMain = false, canSave = true, actions }: Props<R>) {
   const [result, setResult] = useState<Result>({ kind: "none" });
   const isSaving = result.kind === "saving";
   const isReady = isChanged && canSave && !isSaving;
   const save = async () => {
     setResult({ kind: "saving" });
     try {
-      setResult({ kind: "saved", text: await onSave() });
+      setResult({ kind: "saved", text: resultText(await onSave()) });
     } catch (e) {
       setResult({ kind: "failed", reason: errorText(e) });
     }

@@ -7,7 +7,7 @@ import { X_WINDOW_OPEN } from "../lib/browserNotices";
 import { errorText } from "../lib/errors";
 import type { Place } from "../lib/place";
 import type { BrowserInfo } from "../lib/types";
-import { useBrowser } from "../lib/useBrowser";
+import { useSetupBrowser } from "../lib/useBrowser";
 import { useLoaded, WINDOW_FOCUS } from "../lib/useLoaded";
 import { p3 } from "../phase3/api";
 import { firstSession } from "../phase3/logic";
@@ -43,7 +43,7 @@ function CheckRow({ isDone, title, detail, children }: { isDone: boolean; title:
 }
 
 export function ReadyStep({ onBack, onFinish }: { onBack: () => void; onFinish: (next: Place) => Promise<void> }) {
-  const browser = useBrowser();
+  const browser = useSetupBrowser();
   const plan = useLoaded(loadPlan, EVENTS);
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

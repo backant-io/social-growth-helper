@@ -7,9 +7,10 @@ import { api } from "../../lib/api";
 import { errorText } from "../../lib/errors";
 import { previousVersion, styleVersionDiff } from "../../lib/styleDiff";
 import type { EmojiPolicy, HashtagPolicy, StyleGuide } from "../../lib/types";
+import type { Setting } from "../../lib/unsaved";
 import { useLoaded } from "../../lib/useLoaded";
 import { TryVoice } from "./TryVoice";
-import { useGuideForm } from "./useGuideForm";
+import { saveGuide, useGuideForm, type GuideForm } from "./useGuideForm";
 import { WordList } from "./WordList";
 
 const EMOJI: Array<{ value: EmojiPolicy; label: string }> = [
@@ -23,10 +24,7 @@ const HASHTAGS: Array<{ value: HashtagPolicy; label: string }> = [
   { value: "allowed", label: "Allowed" },
 ];
 
-const loadGuide = async () => {
-  const [active, versions] = await Promise.all([api.styleGetActiveGuide(), api.styleListGuideVersions()]);
-  return { active, versions };
-};
+const loadVersions = () => api.styleListGuideVersions();
 
 function Choice<T extends string>({ label, options, value, onChange }: { label: string; options: Array<{ value: T; label: string }>; value: T; onChange: (value: T) => void }) {
   return (
@@ -50,37 +48,41 @@ function Choice<T extends string>({ label, options, value, onChange }: { label: 
   );
 }
 
-function GuideForm({ guide, onSaved }: { guide: StyleGuide; onSaved: () => Promise<void> }) {
-  const { form, bannedWord, learnedWord, isChanged, change, save } = useGuideForm(guide, null);
+function GuideFields({ guide: { stored, isChanged, edit, save }, form, onSaved }: { guide: Setting<GuideForm>; form: GuideForm; onSaved: () => Promise<void> }) {
+  const saveAll = async () => {
+    const saved = await save((next) => saveGuide(next, null));
+    await onSaved();
+    return saved;
+  };
   return (
-    <SaveForm label="Save" isMain isChanged={isChanged} canSave={form.free_text_guide.trim() !== ""} onSave={async () => `Saved as version ${(await save(onSaved)).version}.`}>
+    <SaveForm label="Save" isMain isChanged={isChanged} canSave={form.free_text_guide.trim() !== ""} onSave={saveAll} resultText={({ version }) => `Saved as version ${version}.`}>
       <label className="block text-sm font-medium">
         How you write
-        <textarea rows={5} className={`${field} mt-1.5 text-[15px] leading-relaxed font-normal`} value={form.free_text_guide} onChange={(e) => change({ free_text_guide: e.target.value })} placeholder="Short sentences. One concrete detail. A dry joke is fine." />
+        <textarea rows={5} className={`${field} mt-1.5 text-[15px] leading-relaxed font-normal`} value={form.free_text_guide} onChange={(e) => edit({ free_text_guide: e.target.value })} placeholder="Short sentences. One concrete detail. A dry joke is fine." />
       </label>
       <WordList
         label="Never write"
         words={form.banned_patterns}
-        typed={bannedWord}
+        typed={form.bannedWord}
         placeholder="game changer"
-        onType={(typed) => change({}, { bannedWord: typed })}
-        onWords={(banned_patterns, typed) => change({ banned_patterns }, { bannedWord: typed })}
+        onType={(bannedWord) => edit({ bannedWord })}
+        onWords={(banned_patterns, bannedWord) => edit({ banned_patterns, bannedWord })}
       />
       <WordList
         label="Always do"
         words={form.learned_rules}
-        typed={learnedWord}
+        typed={form.learnedWord}
         placeholder="Start with one number"
-        onType={(typed) => change({}, { learnedWord: typed })}
-        onWords={(learned_rules, typed) => change({ learned_rules }, { learnedWord: typed })}
+        onType={(learnedWord) => edit({ learnedWord })}
+        onWords={(learned_rules, learnedWord) => edit({ learned_rules, learnedWord })}
       />
       <div className="grid gap-4 sm:grid-cols-3">
         <label className="text-sm">
           <span className={`mb-1 block ${muted}`}>Longest reply</span>
-          <input type="number" min={40} max={2000} className={field} value={form.max_reply_chars} onChange={(e) => change({ max_reply_chars: e.target.valueAsNumber || guide.max_reply_chars })} />
+          <input type="number" min={40} max={2000} className={field} value={form.max_reply_chars} onChange={(e) => edit({ max_reply_chars: e.target.valueAsNumber || stored?.max_reply_chars })} />
         </label>
-        <Choice label="Emoji" options={EMOJI} value={form.emoji_policy} onChange={(emoji_policy) => change({ emoji_policy })} />
-        <Choice label="Hashtags" options={HASHTAGS} value={form.hashtag_policy} onChange={(hashtag_policy) => change({ hashtag_policy })} />
+        <Choice label="Emoji" options={EMOJI} value={form.emoji_policy} onChange={(emoji_policy) => edit({ emoji_policy })} />
+        <Choice label="Hashtags" options={HASHTAGS} value={form.hashtag_policy} onChange={(hashtag_policy) => edit({ hashtag_policy })} />
       </div>
     </SaveForm>
   );
@@ -143,17 +145,21 @@ function Versions({ versions, onChanged }: { versions: StyleGuide[]; onChanged: 
 }
 
 export function GuidePanel({ onConnect }: { onConnect: () => void }) {
-  const guide = useLoaded(loadGuide);
-  if (!guide.value) return <NotRead what="your voice" {...guide} />;
-  const { active, versions } = guide.value;
+  const guide = useGuideForm();
+  const versions = useLoaded(loadVersions);
+  const reload = async () => {
+    await Promise.all([guide.reload(), versions.reload()]);
+  };
+  const error = guide.error ?? versions.error;
+  if (!guide.value) return <NotRead what="your voice" error={guide.error} reload={reload} />;
   return (
     <div role="tabpanel" aria-label="Your voice" className="space-y-8">
-      {guide.error && <ReadFailure what="your voice" error={guide.error} reload={guide.reload} />}
-      <GuideForm guide={active} onSaved={guide.reload} />
+      {error && <ReadFailure what="your voice" error={error} reload={reload} />}
+      <GuideFields guide={guide} form={guide.value} onSaved={versions.reload} />
       <Disclosure summary="Try it on a post">
         <TryVoice onConnect={onConnect} />
       </Disclosure>
-      {versions.length > 0 && <Versions versions={versions} onChanged={guide.reload} />}
+      {versions.value && versions.value.length > 0 && <Versions versions={versions.value} onChanged={reload} />}
     </div>
   );
 }

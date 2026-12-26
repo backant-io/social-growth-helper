@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listen } from "../lib/api";
+import { checkModel } from "../lib/checkModel";
 import { errorText } from "../lib/errors";
 import { InlineModelGuard } from "../components/InlineModelGuard";
 import { NotRead, ReadFailure } from "../components/ReadFailure";
@@ -251,7 +252,7 @@ export function ScoutPage({ startOpen, go, onFinishSetup }: Props) {
       if (step.kind === "open_x") await api.launchX();
       if (step.kind === "lower_limit") await p3.setThreshold(step.limit);
       if (step.kind === "check_model") {
-        await api.llmHealthCheckProvider(step.accountId);
+        await checkModel(step.accountId);
         setDraftRound((round) => round + 1);
       }
       await reload();

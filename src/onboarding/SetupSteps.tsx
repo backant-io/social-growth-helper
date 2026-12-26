@@ -3,12 +3,11 @@ import { NotRead } from "../components/ReadFailure";
 import { btnGhost, btnPrimary, danger, field, muted } from "../components/ui";
 import { api } from "../lib/api";
 import { errorText, useOnlineStatus } from "../lib/errors";
-import type { StyleGuide } from "../lib/types";
-import { useBrowser } from "../lib/useBrowser";
+import { useSetupBrowser } from "../lib/useBrowser";
 import { useLoaded } from "../lib/useLoaded";
 import { loadModels, ModelsPanel } from "../pages/ModelsPanel";
 import { DifferentBrowser } from "../pages/settings/BrowserPanel";
-import { useGuideForm } from "../pages/voice/useGuideForm";
+import { saveGuide, useGuideForm } from "../pages/voice/useGuideForm";
 import { StepFooter, StepTitle } from "./StepFrame";
 import { browserHint, providerHint, SETUP_STEP_COPY, type SetupHint, type SetupKind } from "./tourSteps";
 
@@ -61,10 +60,11 @@ function Problem({ text }: { text: string }) {
 }
 
 function BrowserStep({ rulesAcknowledged, onBack, onNext }: StepProps & { rulesAcknowledged: boolean }) {
-  const browser = useBrowser();
+  const browser = useSetupBrowser();
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const info = browser.value;
+  const problem = info?.x_logged_in ? null : error;
   const open = async () => {
     setBusy(true);
     setError(null);
@@ -88,10 +88,10 @@ function BrowserStep({ rulesAcknowledged, onBack, onNext }: StepProps & { rulesA
     </>
   );
   return (
-    <Frame kind="browser" hint={browser.error ? undefined : browserHint(info, rulesAcknowledged)} onBack={onBack} buttons={buttons}>
+    <Frame kind="browser" hint={browser.error || problem ? undefined : browserHint(info, rulesAcknowledged)} onBack={onBack} buttons={buttons}>
       {browser.error && <NotRead what="the state of the X window" {...browser} />}
-      {error && !info?.running && <Problem text={error} />}
-      {info && <DifferentBrowser info={info} onSaved={browser.reload} />}
+      {problem && <Problem text={problem} />}
+      {info && <DifferentBrowser info={info} browser={browser} />}
     </Frame>
   );
 }
@@ -107,15 +107,16 @@ function ProvidersStep({ onBack, onNext }: StepProps) {
   );
 }
 
-function StyleForm({ stored, onBack, onNext }: StepProps & { stored: StyleGuide }) {
-  const { form, isChanged, change, save } = useGuideForm(stored, "From the setup");
+function StyleStep({ onBack, onNext }: StepProps) {
+  const guide = useGuideForm();
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { value: form, isChanged } = guide;
   const saveAndContinue = async () => {
     setBusy(true);
     setError(null);
     try {
-      if (isChanged) await save(async () => undefined);
+      if (isChanged) await guide.save((next) => saveGuide(next, "From the setup"));
       onNext();
     } catch (e) {
       setError(errorText(e));
@@ -126,27 +127,21 @@ function StyleForm({ stored, onBack, onNext }: StepProps & { stored: StyleGuide 
   const buttons = (
     <>
       {!isChanged && <SkipButton onNext={onNext} />}
-      <button type="button" className={btnPrimary} disabled={isBusy || !form.free_text_guide.trim()} onClick={() => void saveAndContinue()}>
-        Save and continue
-      </button>
+      {form && (
+        <button type="button" className={btnPrimary} disabled={isBusy || !form.free_text_guide.trim()} onClick={() => void saveAndContinue()}>
+          Save and continue
+        </button>
+      )}
     </>
   );
   return (
     <Frame kind="style" onBack={onBack} buttons={buttons}>
-      <textarea aria-label="How you write" rows={6} className={`${field} py-2`} value={form.free_text_guide} onChange={(e) => change({ free_text_guide: e.target.value })} />
+      {form ? (
+        <textarea aria-label="How you write" rows={6} className={`${field} py-2`} value={form.free_text_guide} onChange={(e) => guide.edit({ free_text_guide: e.target.value })} />
+      ) : (
+        <NotRead what="your voice" {...guide} />
+      )}
       {error && <Problem text={error} />}
-    </Frame>
-  );
-}
-
-const loadGuide = () => api.styleGetActiveGuide();
-
-function StyleStep({ onBack, onNext }: StepProps) {
-  const guide = useLoaded(loadGuide);
-  if (guide.value) return <StyleForm stored={guide.value} onBack={onBack} onNext={onNext} />;
-  return (
-    <Frame kind="style" onBack={onBack} buttons={<SkipButton onNext={onNext} />}>
-      <NotRead what="your voice" {...guide} />
     </Frame>
   );
 }

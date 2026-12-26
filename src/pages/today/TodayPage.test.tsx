@@ -1,3 +1,4 @@
+import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api as realApi } from "../../lib/api";
 import * as inboxApiModule from "../../lib/inboxApi";
@@ -8,7 +9,7 @@ import { createMockToday } from "../../lib/todayApi";
 import type { ProviderAccountView } from "../../lib/types";
 import { p3 } from "../../phase3/api";
 import type { ModelProblem } from "../../phase3/types";
-import { clearScreen, find, press, show, type } from "../../test/screen";
+import { clearScreen, find, press, settle, show, type } from "../../test/screen";
 import { TodayPage } from "./TodayPage";
 
 const ACCOUNT: ProviderAccountView = { id: "a", provider_type: "claude_cli", label: "", billing_lane: "subscription", status: "connected", last_verified_at: null, last_error: null, has_secret: false, config: { custom_models: [], endpoint_override: null, cli_binary_path: null }, models: [], personal_use_notice: null };
@@ -65,6 +66,20 @@ describe("Today", () => {
     await press("button", "Try again");
     expect(check).toHaveBeenCalledWith("a");
     expect(document.body.textContent).not.toContain("Claude Code does not answer.");
+  });
+
+  it("shows that it checks the AI, and why the AI still does not work", async () => {
+    const drafting_problem: ModelProblem = { message: "Claude Code does not answer.", fix: "try_again", account_id: "a" };
+    vi.spyOn(p3, "completionStatus").mockResolvedValue({ scoring: true, drafting: true, browser_navigation: true, drafting_problem, scoring_problem: null });
+    let answer = (_: ProviderAccountView) => undefined as void;
+    vi.spyOn(realApi, "llmHealthCheckProvider").mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await open();
+    await press("button", "Try again");
+    expect(find("button", "One moment…").matches(":disabled")).toBe(true);
+    await act(async () => answer({ ...ACCOUNT, status: "needs_login", last_error: "Run `claude login` in your terminal." }));
+    await settle();
+    expect(document.querySelector("[role=alert]")?.textContent).toBe("Run `claude login` in your terminal.");
+    find("button", "Try again");
   });
 
   it("saves new goals", async () => {

@@ -8,21 +8,18 @@ import { creatorApi } from "../../lib/creatorApi";
 import { DEFAULT_GROWTH_SETTINGS, type GrowthSettings } from "../../lib/growth";
 import { growthApi } from "../../lib/growthApi";
 import type { CreatorSettings, ViralThresholds } from "../../lib/types";
-import { unsaved, useSetting } from "../../lib/unsaved";
+import { unsaved, useSetting, type Edits } from "../../lib/unsaved";
 
-const typedThresholds = unsaved<ViralThresholds>();
-const typedWriting = unsaved<CreatorSettings>();
-const typedGrowth = unsaved<GrowthSettings>();
-const typedMessages = unsaved<AutoDmSettings>();
+const typedThresholds = unsaved<Edits<ViralThresholds>>();
+const typedWriting = unsaved<Edits<CreatorSettings>>();
+const typedGrowth = unsaved<Edits<GrowthSettings>>();
+const typedMessages = unsaved<Edits<AutoDmSettings>>();
 const loadThresholds = () => creatorApi().thresholds();
 const loadWriting = () => creatorApi().settings();
 const loadGrowth = () => growthApi().settings();
 const loadMessages = () => autoDmApi().settings();
 
-async function saveGrowth(next: GrowthSettings): Promise<void> {
-  const { first_hour_notifications } = await growthApi().settings();
-  await growthApi().saveSettings({ ...next, first_hour_notifications });
-}
+const { first_hour_notifications: _notification, ...DEFAULT_LIMITS } = DEFAULT_GROWTH_SETTINGS;
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -64,8 +61,7 @@ function DefaultsButton({ onClick }: { onClick: () => void }) {
 
 function ViralSettings() {
   const setting = useSetting(loadThresholds, typedThresholds);
-  const value = setting.value;
-  const edit = (part: Partial<ViralThresholds>) => value && setting.edit({ ...value, ...part });
+  const { value, edit } = setting;
   return (
     <Block title="What counts as viral">
       {!value && <NotRead what="the limits for viral posts" {...setting} rows={1} />}
@@ -86,8 +82,7 @@ function ViralSettings() {
 
 function TextSettings() {
   const setting = useSetting(loadWriting, typedWriting);
-  const value = setting.value;
-  const edit = (part: Partial<CreatorSettings>) => value && setting.edit({ ...value, ...part });
+  const { value, edit } = setting;
   return (
     <Block title="Writing">
       {!value && <NotRead what="the writing settings" {...setting} rows={1} />}
@@ -119,13 +114,12 @@ function TextSettings() {
 
 function ProfileSettings() {
   const setting = useSetting(loadGrowth, typedGrowth);
-  const value = setting.value;
-  const edit = (part: Partial<GrowthSettings>) => value && setting.edit({ ...value, ...part });
+  const { value, edit } = setting;
   return (
     <Block title="Profiles">
       {!value && <NotRead what="the settings for profiles" {...setting} rows={1} />}
       {value && (
-        <SaveForm label="Save growth limits" isChanged={setting.isChanged} onSave={() => setting.save(saveGrowth)} actions={<DefaultsButton onClick={() => edit(DEFAULT_GROWTH_SETTINGS)} />}>
+        <SaveForm label="Save growth limits" isChanged={setting.isChanged} onSave={() => setting.save((next) => growthApi().saveSettings(next))} actions={<DefaultsButton onClick={() => edit(DEFAULT_LIMITS)} />}>
           <Check label="Show Follow on suggested profiles" detail="One click follows one account. Never automatic." checked={value.follow_enabled} onChange={(follow_enabled) => edit({ follow_enabled })} />
           <Check
             label="Check suggested profiles in the background"
@@ -146,8 +140,7 @@ function ProfileSettings() {
 
 function MessageSettings() {
   const setting = useSetting(loadMessages, typedMessages);
-  const value = setting.value;
-  const edit = (part: Partial<AutoDmSettings>) => value && setting.edit({ ...value, ...part });
+  const { value, edit } = setting;
   return (
     <Block title="Messages">
       <p className={`text-sm ${muted}`}>{AUTO_DM_CONSENT_LINE}</p>

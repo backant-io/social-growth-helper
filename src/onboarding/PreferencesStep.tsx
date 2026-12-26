@@ -5,43 +5,51 @@ import { btnGhost, btnPrimary, danger, field, muted, panel, panelTitle } from ".
 import { api } from "../lib/api";
 import { errorText } from "../lib/errors";
 import { joinList, parseList, stripHandle } from "../lib/lists";
-import { unsaved, useSetting } from "../lib/unsaved";
+import type { Preferences } from "../lib/types";
+import { unsaved, useSetting, type Edits } from "../lib/unsaved";
 
-interface Typed {
-  topics: string;
-  prefer: string;
-  avoid: string;
-  languages: string;
-}
+type ListName = keyof Preferences;
 
-const FIELDS: Array<{ id: keyof Typed; label: string; example: string }> = [
-  { id: "topics", label: "Niche topics", example: "indie hacking, rust, local-first software" },
-  { id: "prefer", label: "Accounts to prefer", example: "@handle, @another" },
-  { id: "avoid", label: "Accounts to avoid", example: "@handle" },
+const FIELDS: Array<{ id: ListName; label: string; example: string }> = [
+  { id: "niche_topics", label: "Niche topics", example: "indie hacking, rust, local-first software" },
+  { id: "prefer_accounts", label: "Accounts to prefer", example: "@handle, @another" },
+  { id: "avoid_accounts", label: "Accounts to avoid", example: "@handle" },
   { id: "languages", label: "Languages", example: "en, de" },
 ];
 
-const typedPreferences = unsaved<Typed>();
+const typedPreferences = unsaved<Edits<Preferences>>();
 
-async function loadPreferences(): Promise<Typed> {
-  const { niche_topics, prefer_accounts, avoid_accounts, languages } = await api.getPreferences();
-  return { topics: joinList(niche_topics), prefer: joinList(prefer_accounts), avoid: joinList(avoid_accounts), languages: joinList(languages.length ? languages : ["en"]) };
+const withLanguage = (stored: Preferences): Preferences => ({ ...stored, languages: stored.languages.length ? stored.languages : ["en"] });
+const loadPreferences = async () => withLanguage(await api.getPreferences());
+
+async function savePreferences(next: Preferences): Promise<Preferences> {
+  return withLanguage(await api.savePreferences({ ...next, prefer_accounts: next.prefer_accounts.map(stripHandle), avoid_accounts: next.avoid_accounts.map(stripHandle) }));
 }
 
-const savePreferences = ({ topics, prefer, avoid, languages }: Typed) =>
-  api.savePreferences({
-    niche_topics: parseList(topics),
-    prefer_accounts: parseList(prefer).map(stripHandle),
-    avoid_accounts: parseList(avoid).map(stripHandle),
-    languages: parseList(languages),
-  });
-
-function Fields({ value, onChange, hasFocus }: { value: Typed; onChange: (next: Typed) => void; hasFocus: boolean }) {
-  return FIELDS.map(({ id, label, example }, index) => (
-    <label key={id} className="block text-sm font-medium">
+function ListField({ label, example, items, onChange, hasFocus }: { label: string; example: string; items: string[]; onChange: (next: string[]) => void; hasFocus: boolean }) {
+  const [typed, setTyped] = useState("");
+  const list = joinList(items);
+  return (
+    <label className="block text-sm font-medium">
       {label}
-      <input aria-label={label} autoFocus={hasFocus && index === 0} className={`${field} mt-1 py-2`} value={value[id]} onChange={(e) => onChange({ ...value, [id]: e.target.value })} placeholder={example} />
+      <input
+        aria-label={label}
+        autoFocus={hasFocus}
+        className={`${field} mt-1 py-2`}
+        value={joinList(parseList(typed)) === list ? typed : list}
+        onChange={(e) => {
+          setTyped(e.target.value);
+          onChange(parseList(e.target.value));
+        }}
+        placeholder={example}
+      />
     </label>
+  );
+}
+
+function Fields({ value, onChange, hasFocus }: { value: Preferences; onChange: (part: Partial<Preferences>) => void; hasFocus: boolean }) {
+  return FIELDS.map(({ id, label, example }, index) => (
+    <ListField key={id} label={label} example={example} hasFocus={hasFocus && index === 0} items={value[id]} onChange={(next) => onChange({ [id]: next })} />
   ));
 }
 

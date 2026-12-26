@@ -35,8 +35,8 @@ Build every screen from these. Do not hand-roll replacements.
 | `Disclosure` | One closed section for rare controls. |
 | `Notice`, `ActionNotice` | Left-bar message for a problem or a result. Only when needed. `ActionNotice` has one button on the right. The messages above the page (offline, X window, answers, setup) use them too. |
 | `ReadFailure`, `NotRead` (`src/components/ReadFailure.tsx`) | A read failed: one plain sentence and `Try again`. `NotRead` shows the loading lines or the failure while there is no value. Never show the raw error. |
-| `SaveForm` (`src/components/SaveForm.tsx`) | Fields with one Save button. `Not saved yet.`, the result and the reason of a refusal are next to the button. |
-| `unsaved`, `useSetting` (`src/lib/unsaved.ts`) | Text that the user typed and did not save. It stays after a change of the tab or the page. Save clears it only when the user did not change it again. |
+| `SaveForm` (`src/components/SaveForm.tsx`) | Fields with one Save button. `Not saved yet.`, the result and the reason of a refusal are next to the button. Other actions also show their result near their button. |
+| `unsaved`, `useSetting` (`src/lib/unsaved.ts`) | Text that the user typed and did not save. It stays after a change of the tab or the page. Only the changed fields are kept, and of a list only the words that the user added or removed. Save reads the stored values, applies these changes and writes the result, so that a change from a different page stays. Save clears a change only when the user did not change the field again. |
 | `EmptyBlock` / `LoadingBlock` | Empty and loading states. |
 | `panel`, `list` | A section with a top rule, not a box. A list with rules between its rows: text on the left, one `btn` on the right. |
 | `Modal` | A native `dialog`: the focus stays inside, Escape closes it, the focus goes back. Put `data-autofocus` on the first control. The key press that opened it cannot select its button: a held Enter does nothing. |

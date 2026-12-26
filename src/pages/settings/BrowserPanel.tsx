@@ -7,8 +7,9 @@ import { browserNotices } from "../../lib/browserNotices";
 import { errorText } from "../../lib/errors";
 import { scoutRunsInBackground } from "../../lib/scoutVisible";
 import type { BrowserInfo } from "../../lib/types";
+import { unsaved, useUnsaved } from "../../lib/unsaved";
 import { useBrowser } from "../../lib/useBrowser";
-import { useLoaded } from "../../lib/useLoaded";
+import { useLoaded, type Loaded } from "../../lib/useLoaded";
 
 export function ScoutVisibleToggle({ checked, onChange, disabled }: { checked: boolean; onChange: (visible: boolean) => void; disabled?: boolean }) {
   return (
@@ -26,14 +27,17 @@ export function ScoutVisibleToggle({ checked, onChange, disabled }: { checked: b
   );
 }
 
-export function DifferentBrowser({ info, onSaved }: { info: BrowserInfo; onSaved: () => Promise<void> }) {
-  const [typed, setTyped] = useState<string | null>(null);
+const typedPath = unsaved<string>();
+
+export function DifferentBrowser({ info, browser }: { info: BrowserInfo; browser: Loaded<BrowserInfo> }) {
+  const typed = useUnsaved(typedPath);
   const path = typed ?? info.override_path ?? "";
   const save = async () => {
-    await api.setBrowserPath(path.trim() || null);
-    await onSaved();
-    setTyped(null);
-    return "Saved.";
+    const override_path = path.trim() || null;
+    await api.setBrowserPath(override_path);
+    browser.put({ ...info, override_path });
+    typedPath.settle(typed);
+    await browser.reload();
   };
   return (
     <Disclosure summary="Use a different browser">
@@ -49,7 +53,7 @@ export function DifferentBrowser({ info, onSaved }: { info: BrowserInfo; onSaved
             Profile: <code>{info.profile_dir}</code>
           </p>
         )}
-        <input aria-label="Browser path override" className={field} placeholder="Leave empty to use Google Chrome" value={path} onChange={(e) => setTyped(e.target.value)} />
+        <input aria-label="Browser path override" className={field} placeholder="Leave empty to use Google Chrome" value={path} onChange={(e) => typedPath.write(e.target.value)} />
       </SaveForm>
     </Disclosure>
   );
@@ -107,7 +111,7 @@ export function BrowserPanel({ rulesAcknowledged }: { rulesAcknowledged: boolean
                 {error}
               </p>
             )}
-            <DifferentBrowser info={info} onSaved={browser.reload} />
+            <DifferentBrowser info={info} browser={browser} />
           </>
         )}
       </div>

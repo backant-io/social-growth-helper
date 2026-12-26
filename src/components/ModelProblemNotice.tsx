@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../lib/api";
+import { checkModel } from "../lib/checkModel";
 import { errorText } from "../lib/errors";
 import type { Go } from "../lib/place";
 import { modelHelp } from "../phase3/scoutHelp";
@@ -14,7 +14,7 @@ export function ModelProblemNotice({ problem, go, onChecked }: { problem: ModelP
     setBusy(true);
     setError(null);
     try {
-      await api.llmHealthCheckProvider(problem.account_id);
+      await checkModel(problem.account_id);
       await onChecked();
     } catch (e) {
       setError(errorText(e));

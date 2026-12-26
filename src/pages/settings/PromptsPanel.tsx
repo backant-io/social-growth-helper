@@ -5,43 +5,32 @@ import { btnGhost, danger, field, muted, panel, panelTitle } from "../../compone
 import { api } from "../../lib/api";
 import { errorText } from "../../lib/errors";
 import { TASK_METAS, type PromptTemplate, type TaskType } from "../../lib/types";
-import { unsaved, useUnsaved } from "../../lib/unsaved";
-import { useLoaded } from "../../lib/useLoaded";
+import { unsaved, useSetting, type Edits } from "../../lib/unsaved";
 
-type PromptText = Pick<PromptTemplate, "system_prompt" | "user_template">;
+async function loadPrompt(task: TaskType): Promise<PromptTemplate> {
+  const prompt = (await api.llmListPrompts()).find(({ task_type }) => task_type === task);
+  if (!prompt) throw new Error(`There is no prompt for ${task}.`);
+  return prompt;
+}
 
-const typedPrompts = unsaved<Partial<Record<TaskType, PromptText>>>();
-const loadPrompts = () => api.llmListPrompts();
+const PROMPTS = TASK_METAS.map(({ id, label }) => ({ id, label, load: () => loadPrompt(id), typed: unsaved<Edits<PromptTemplate>>() }));
 
-function PromptForm({ prompt, onChanged }: { prompt: PromptTemplate; onChanged: () => Promise<void> }) {
-  const typed = useUnsaved(typedPrompts);
+function PromptForm({ task: { id, load, typed } }: { task: (typeof PROMPTS)[number] }) {
+  const prompt = useSetting(load, typed);
   const [error, setError] = useState<string | null>(null);
-  const task = prompt.task_type;
-  const { system_prompt, user_template } = typed?.[task] ?? prompt;
-  const change = (part: Partial<PromptText>) => typedPrompts.write({ ...typed, [task]: { system_prompt, user_template, ...part } });
-  const useStored = async () => {
-    await onChanged();
-    typedPrompts.write({ ...typedPrompts.read(), [task]: undefined });
-  };
-  const save = async () => {
-    await api.llmSavePromptOverride(task, system_prompt, user_template);
-    await useStored();
-    return "Saved.";
-  };
+  if (!prompt.value) return <NotRead what="the AI prompts" {...prompt} rows={1} />;
+  const { system_prompt, user_template, is_override } = prompt.value;
   const reset = () => {
     setError(null);
-    void api
-      .llmResetPrompt(task)
-      .then(useStored)
-      .catch((e) => setError(errorText(e)));
+    prompt.replace(() => api.llmResetPrompt(id)).catch((e: unknown) => setError(errorText(e)));
   };
   return (
     <SaveForm
       label="Save prompt"
-      onSave={save}
-      isChanged={typed?.[task] !== undefined}
+      onSave={() => prompt.save((next) => api.llmSavePromptOverride(id, next.system_prompt, next.user_template))}
+      isChanged={prompt.isChanged}
       actions={
-        prompt.is_override && (
+        is_override && (
           <button type="button" className={btnGhost} onClick={reset}>
             Use the built-in prompt
           </button>
@@ -50,11 +39,11 @@ function PromptForm({ prompt, onChanged }: { prompt: PromptTemplate; onChanged: 
     >
       <label className="block text-sm">
         <span className={`mb-1 block ${muted}`}>System prompt</span>
-        <textarea rows={4} className={`${field} font-mono text-xs`} value={system_prompt} onChange={(e) => change({ system_prompt: e.target.value })} />
+        <textarea rows={4} className={`${field} font-mono text-xs`} value={system_prompt} onChange={(e) => prompt.edit({ system_prompt: e.target.value })} />
       </label>
       <label className="block text-sm">
         <span className={`mb-1 block ${muted}`}>User template</span>
-        <textarea rows={6} className={`${field} font-mono text-xs`} value={user_template} onChange={(e) => change({ user_template: e.target.value })} />
+        <textarea rows={6} className={`${field} font-mono text-xs`} value={user_template} onChange={(e) => prompt.edit({ user_template: e.target.value })} />
       </label>
       {error && (
         <p role="alert" className={`text-sm ${danger}`}>
@@ -66,9 +55,8 @@ function PromptForm({ prompt, onChanged }: { prompt: PromptTemplate; onChanged: 
 }
 
 export function PromptsPanel() {
-  const prompts = useLoaded(loadPrompts);
-  const [task, setTask] = useState<TaskType>("reply_drafting");
-  const prompt = prompts.value?.find((other) => other.task_type === task);
+  const [taskId, setTaskId] = useState<string>("reply_drafting");
+  const task = PROMPTS.find(({ id }) => id === taskId);
   return (
     <section className={panel} aria-labelledby="prompt-h">
       <h2 id="prompt-h" className={panelTitle}>
@@ -76,27 +64,17 @@ export function PromptsPanel() {
       </h2>
       <p className={`mt-1 text-sm ${muted}`}>What the app tells the AI for each task. The app always adds the safety rules, the output format and the post.</p>
       <div className="mt-3 space-y-4">
-        {!prompts.value && <NotRead what="the AI prompts" {...prompts} rows={1} />}
-        {prompts.value && (
-          <label className="block text-sm">
-            <span className={`mb-1 block ${muted}`}>Task</span>
-            <select
-              className={field}
-              value={task}
-              onChange={(e) => {
-                const next = TASK_METAS.find(({ id }) => id === e.target.value);
-                if (next) setTask(next.id);
-              }}
-            >
-              {TASK_METAS.map(({ id, label }) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {prompt && <PromptForm key={task} prompt={prompt} onChanged={prompts.reload} />}
+        <label className="block text-sm">
+          <span className={`mb-1 block ${muted}`}>Task</span>
+          <select className={field} value={taskId} onChange={(e) => setTaskId(e.target.value)}>
+            {PROMPTS.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {task && <PromptForm key={taskId} task={task} />}
       </div>
     </section>
   );

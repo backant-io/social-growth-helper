@@ -13,6 +13,7 @@ const KINDS: Array<{ value: ExampleKind; label: string }> = [
 ];
 
 const typedExample = unsaved<string>();
+const chosenKind = unsaved<ExampleKind>();
 const loadExamples = () => api.styleListExamples(null);
 
 function newExample(kind: ExampleKind, text: string, from?: ImportCandidate): StyleExampleInput {
@@ -97,7 +98,7 @@ function ExampleRow({ example, isBusy, onPin, onDelete }: { example: StyleExampl
 
 export function ExamplesPanel() {
   const examples = useLoaded(loadExamples);
-  const [kind, setKind] = useState<ExampleKind>("reply");
+  const kind = useUnsaved(chosenKind) ?? "reply";
   const text = useUnsaved(typedExample) ?? "";
   const [isBusy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -143,7 +144,7 @@ export function ExamplesPanel() {
       >
         <textarea aria-label="Example text" rows={3} className={`${field} text-[15px]`} placeholder="Paste replies or posts that sound like you. Put an empty line between them." value={text} onChange={(e) => typedExample.write(e.target.value)} />
         <div className="flex items-center justify-between gap-3">
-          <Segmented label="Kind of example" options={KINDS} value={kind} onChange={setKind} />
+          <Segmented label="Kind of example" options={KINDS} value={kind} onChange={chosenKind.write} />
           <button type="submit" className={btnPrimary} disabled={isBusy || !text.trim()}>
             Add
           </button>
