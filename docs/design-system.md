@@ -69,7 +69,10 @@ The sidebar has eight pages (`src/components/sections.ts`). `src/lib/place.ts` n
 - Each draft has one owner: the field, the list of versions, the queue or Drafts. A page discards only a draft that is in no list (`discardLoose`). Clear empties the field and nothing else.
 - A thread with a part on X stays in the queue until its last part is on X. Its `QueueItem` has the parts before it (`earlier_parts`), and the app always sends the complete thread.
 - Post always opens `PostDialog` with the exact text and media, and sends only these. A thread has one dialog for all parts. While a dialog is open, a dropped file does nothing.
-- A failure is one sentence and one button. Text that the user wrote stays.
+- A failure is one sentence and one button, at the post or field to which it belongs. Text that the user wrote stays.
+- Scout, Inbox and the reply under an own post use one `ReplyBox`. Its state is outside the page (`src/phase3/replies.ts`): the text that the user typed always wins over a draft, is stored while he types, and stays after a change of the page. A new draft keeps the text before it for `Undo`. Skip asks before it deletes own text, and is off while the reply goes out.
+- `Like the post too` is a switch next to Reply. Only this switch adds a like, and `publish_draft` gets it with the confirmed text.
+- A list of posts keeps its order while the page is open (`useSteadyOrder`): new posts go below. `ignoreClicksAfterAMove` ignores a click on a card that came under the pointer less than half a second ago, so that a double click acts on one post.
 
 ## Keyboard
 
