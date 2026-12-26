@@ -98,6 +98,14 @@ it("the list shows each unknown and failed post, and sends a quote as a quote on
   expect(published).toEqual([["publish_draft", { draftId: "d1", confirmedText: "my words", confirmedMode: "quote", repeatOk: false }]]);
 });
 
+it("an own post goes out from the list with the media that the dialog showed", async () => {
+  const published: unknown[] = [];
+  const el = await openList([waiting({ draft_id: "d2", kind: "post", handle: null, post_url: null, media_paths: ["/tmp/week.png"] })], published);
+  await press(el, "Try again");
+  await press(el, "Post");
+  expect(published).toEqual([["creator_publish", { id: "d2", expectedText: "my words", expectedMedia: ["/tmp/week.png"], repeatOk: false }]]);
+});
+
 it("the strip is not there when nothing waits", async () => {
   expect((await openList([], [])).textContent).toBe("");
 });

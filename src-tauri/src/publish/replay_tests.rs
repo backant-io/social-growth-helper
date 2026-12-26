@@ -319,7 +319,7 @@ pub(super) fn own_post(conn: &Connection, pid: &str, text: &str) -> String {
 }
 
 pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, page: &Compose) -> Result<JobResult, String> {
-    let a = approve_top_level(&db.lock().unwrap(), pid, id, "my own post", 280, false).map_err(|e| e.to_string())?;
+    let a = approve_top_level(&db.lock().unwrap(), pid, id, "my own post", &[], 280, false).map_err(|e| e.to_string())?;
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let ms = Duration::from_millis(5);
@@ -366,7 +366,7 @@ fn an_own_post_is_not_stuck_in_checking_after_a_crash() {
         let pid = crate::storage::repo::ensure_default_profile(&conn, "/tmp/p").unwrap();
         acknowledge(&conn);
         let id = own_post(&conn, &pid, "my own post");
-        approve_top_level(&conn, &pid, &id, "my own post", 280, false).unwrap();
+        approve_top_level(&conn, &pid, &id, "my own post", &[], 280, false).unwrap();
         (pid, id)
     };
     let (conn, _) = crate::storage::open(&path, &backups).unwrap();
@@ -422,7 +422,7 @@ async fn an_own_post_is_not_stuck_when_chrome_does_not_start() {
     let app = app_without_chrome(dir.path());
     let st = app.state::<crate::state::AppState>();
     let id = own_post(&st.db.lock().unwrap(), &st.profile_id, "my own post");
-    let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), None).await.map(|_| ()).map_err(|e| e.to_string());
+    let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), vec![], None).await.map(|_| ()).map_err(|e| e.to_string());
     assert!(first.is_err());
     let conn = st.db.lock().unwrap();
     super::outcome::recover_interrupted(&conn).unwrap();

@@ -81,7 +81,7 @@ pub async fn analytics(d: Desk) {
     d.log_in().await;
     let text = "Numbers that I can follow beat numbers that I like.";
     let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
-    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text })).await;
+    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await;
     assert_eq!(shown["status"], "published", "{shown}");
     let post = d.x.sent_one_time(text).await;
 

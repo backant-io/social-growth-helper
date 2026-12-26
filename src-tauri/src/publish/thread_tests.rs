@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 use tauri::test::MockRuntime;
 use tauri::Manager;
 
+#[path = "thread_progress_tests.rs"]
+mod progress;
+
 const PARTS: [&str; 3] = ["Three things I learned.", "First: answer people.", "Second: write it down."];
 const REPLY: f64 = 3.0;
 const POST: f64 = 2.0;
@@ -49,9 +52,11 @@ struct Site {
     hides_links: bool,
     says: Option<Value>,
     after_the_first_part: Option<InBetween>,
+    while_it_types: Option<(&'static str, Click)>,
 }
 
 type InBetween = Box<dyn FnOnce(&Connection, &str) + Send>;
+type Click = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
 struct Page(Arc<Mutex<Site>>);
@@ -135,7 +140,14 @@ impl BrowserDriver for Page {
         Ok(())
     }
     async fn insert_text(&self, text: &str) -> Result<(), BrowserError> {
-        self.0.lock().unwrap().typed = text.to_string();
+        let act = {
+            let mut site = self.0.lock().unwrap();
+            site.typed = text.to_string();
+            site.while_it_types.take_if(|(part, _)| *part == text)
+        };
+        if let Some((_, act)) = act {
+            act();
+        }
         Ok(())
     }
     async fn set_bounds(&self, _: WindowBounds) -> Result<(), BrowserError> {
@@ -217,7 +229,22 @@ impl App {
     }
 
     async fn publish(&self, texts: &[&str]) -> Result<Vec<OgcDraft>, AppError> {
-        creator_publish_thread(self.app.state(), self.app.state(), self.ids.clone(), texts.iter().map(|t| t.to_string()).collect(), None).await
+        self.publish_with(texts, vec![vec![]; texts.len()]).await
+    }
+
+    async fn publish_with(&self, texts: &[&str], media: Vec<Vec<String>>) -> Result<Vec<OgcDraft>, AppError> {
+        creator_publish_thread(self.app.handle().clone(), self.app.state(), self.app.state(), self.ids.clone(), texts.iter().map(|t| t.to_string()).collect(), media, None).await
+    }
+
+    fn picture(&self, name: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, b"png").unwrap();
+        path
+    }
+
+    fn attach(&self, part: usize, pictures: &[PathBuf]) {
+        let st = self.app.state::<AppState>();
+        ogc::set_media(&st.db.lock().unwrap(), &st.profile_id, &self.ids[part], pictures).unwrap();
     }
 
     fn on_x(&self) -> Vec<(String, Option<String>)> {
@@ -236,6 +263,10 @@ impl App {
         let db = st.db.lock().unwrap();
         queue::list(&db, &st.profile_id).unwrap().into_iter().map(|i| i.draft.edited_text).collect()
     }
+}
+
+fn shown_media(pictures: &[PathBuf]) -> Vec<String> {
+    pictures.iter().map(|p| p.display().to_string()).collect()
 }
 
 fn statuses(parts: &[OgcDraft]) -> Vec<&str> {
@@ -286,7 +317,7 @@ async fn a_part_that_is_posted_alone_from_the_queue_still_answers_the_part_befor
     queue::enqueue_thread(&st.db.lock().unwrap(), &st.profile_id, &a.ids, 0).unwrap();
     a.working(async {
         for (id, text) in a.ids.iter().zip(PARTS) {
-            let shown = creator_publish(a.app.state(), a.app.state(), id.clone(), text.into(), None).await.unwrap();
+            let shown = creator_publish(a.app.state(), a.app.state(), id.clone(), text.into(), vec![], None).await.unwrap();
             assert_eq!(shown.status, "published");
         }
     })
@@ -335,11 +366,10 @@ async fn nothing_goes_out_when_a_later_part_is_not_good() {
 async fn pacing_counts_a_thread_as_one_post_and_media_goes_with_its_part() {
     let a = app(&PARTS);
     let st = a.app.state::<AppState>();
-    let image = a.dir.path().join("week.png");
-    std::fs::write(&image, b"png").unwrap();
-    ogc::set_media(&st.db.lock().unwrap(), &st.profile_id, &a.ids[1], &[image]).unwrap();
+    let image = a.picture("week.png");
+    a.attach(1, std::slice::from_ref(&image));
     super::pacing::set(&st.db.lock().unwrap(), &super::pacing::PacingConfig { enabled: true, min_gap_sec: 600, ..Default::default() }).unwrap();
-    let shown = a.working(a.publish(&PARTS)).await.unwrap();
+    let shown = a.working(a.publish_with(&PARTS, vec![vec![], shown_media(&[image]), vec![]])).await.unwrap();
     assert_eq!(statuses(&shown), ["published"; 3]);
     assert_eq!(a.page.0.lock().unwrap().posts.iter().map(|p| p.files).collect::<Vec<_>>(), [0, 1, 0]);
 }
@@ -357,7 +387,7 @@ async fn a_part_that_is_already_a_separate_post_cannot_be_in_a_thread() {
     let a = app(&PARTS);
     let why = a
         .working(async {
-            creator_publish(a.app.state(), a.app.state(), a.ids[1].clone(), PARTS[1].into(), None).await.unwrap();
+            creator_publish(a.app.state(), a.app.state(), a.ids[1].clone(), PARTS[1].into(), vec![], None).await.unwrap();
             a.publish(&PARTS).await.map(|shown| format!("{shown:?}")).unwrap_or_else(|e| e.to_string())
         })
         .await;
@@ -425,4 +455,52 @@ async fn the_kill_switch_ends_the_time_between_the_parts() {
     assert_eq!(statuses(&shown), ["published", "failed", "draft"]);
     assert!(shown[1].error_message.as_deref().unwrap_or_default().contains("paused"), "{shown:?}");
     assert_eq!(a.on_x(), chain(&PARTS[..1]));
+}
+
+#[tokio::test]
+async fn a_post_goes_out_only_with_the_media_that_the_user_saw() {
+    let a = app(&PARTS[..1]);
+    let [one, two] = ["one.png", "two.png"].map(|name| a.picture(name));
+    let publish = |seen: &[PathBuf]| creator_publish(a.app.state(), a.app.state(), a.ids[0].clone(), PARTS[0].into(), shown_media(seen), None);
+    a.working(async {
+        for (what, seen, stored) in [
+            ("added", vec![], vec![one.clone()]),
+            ("removed", vec![one.clone()], vec![]),
+            ("changed", vec![one.clone()], vec![two.clone()]),
+            ("one more", vec![one.clone()], vec![one.clone(), two.clone()]),
+        ] {
+            a.attach(0, &stored);
+            let why = publish(&seen).await.map(|d| d.status).unwrap_err().to_string();
+            assert!(why.contains("the media changed"), "{what}: {why}");
+            assert!(a.on_x().is_empty(), "{what}");
+        }
+        a.attach(0, &[one.clone(), two.clone()]);
+        assert_eq!(publish(&[one.clone(), two.clone()]).await.unwrap().status, "published");
+    })
+    .await;
+    assert_eq!(a.page.0.lock().unwrap().posts[0].files, 2);
+}
+
+#[tokio::test]
+async fn a_thread_goes_out_only_with_the_media_that_the_user_saw() {
+    let a = app(&PARTS);
+    let picture = a.picture("one.png");
+    a.attach(1, std::slice::from_ref(&picture));
+    let third = a.ids[2].clone();
+    let added = picture.clone();
+    a.page.0.lock().unwrap().after_the_first_part = Some(Box::new(move |conn, pid| {
+        ogc::set_media(conn, pid, &third, &[added]).unwrap();
+    }));
+    let shown = a
+        .working(async {
+            let why = a.publish(&PARTS).await.map(|_| ()).unwrap_err().to_string();
+            assert!(why.contains("Part 2: the media changed"), "{why}");
+            assert!(a.on_x().is_empty() && a.queued().is_empty());
+            assert!(a.publish_with(&PARTS, vec![vec![]]).await.is_err(), "each part needs its media");
+            a.publish_with(&PARTS, vec![vec![], shown_media(&[picture]), vec![]]).await.unwrap()
+        })
+        .await;
+    assert_eq!(statuses(&shown), ["published", "published", "failed"]);
+    assert!(shown[2].error_message.as_deref().unwrap_or_default().contains("the media changed"), "{shown:?}");
+    assert_eq!(a.on_x(), chain(&PARTS[..2]));
 }

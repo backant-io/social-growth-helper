@@ -209,13 +209,13 @@ mod tests {
         let _ = save(&conn, &pid, &d.id, None, "").unwrap();
 
         assert!(matches!(
-            gate::approve_top_level(&conn, &pid, &d.id, "saved words", 280, false),
+            gate::approve_top_level(&conn, &pid, &d.id, "saved words", &[], 280, false),
             Err(crate::error::AppError::RulesNotAcknowledged)
         ));
         assert_eq!(drafts::get(&conn, &pid, &d.id).unwrap().unwrap().status, "draft");
 
         acknowledge(&conn);
-        let approval = gate::approve_top_level(&conn, &pid, &d.id, "saved words", 280, false).unwrap();
+        let approval = gate::approve_top_level(&conn, &pid, &d.id, "saved words", &[], 280, false).unwrap();
         assert_eq!(approval.source(), "ogc_publish");
         assert_eq!(drafts::get(&conn, &pid, &d.id).unwrap().unwrap().status, "publishing");
         mark_published(&conn, &pid, &d.id, Some("https://x.com/a/status/1")).unwrap();
