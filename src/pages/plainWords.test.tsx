@@ -48,9 +48,9 @@ describe("the messages above the page", () => {
     expect(text()).toBe("You are offline. You can write, but not post.");
     const offlineStyle = document.querySelector("[role=status]")?.className;
     await clearScreen();
-    vi.spyOn(api, "browserStatus").mockResolvedValue({ state: "logged_out", message: "Sign in to X in the X window.", job: null, can_restart_job: false });
+    vi.spyOn(api, "browserStatus").mockResolvedValue({ state: "logged_out", message: "You are logged out of X. Sign in to X in the X window.", job: null, can_restart_job: false });
     await show(<BrowserStateBanner />);
-    expect(text()).toContain("Logged out of X. Sign in to X in the X window.");
+    expect(text()).toContain("X needs you. You are logged out of X. Sign in to X in the X window.");
     expect(document.querySelector("[role=status]")?.className).toBe(offlineStyle);
   });
 });

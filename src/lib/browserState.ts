@@ -19,7 +19,7 @@ export interface Banner {
 }
 
 const TITLES: Record<Exclude<BrowserState, "closed" | "ready">, string> = {
-  logged_out: "Logged out of X",
+  logged_out: "X needs you",
   challenge: "X needs a human check",
   suspended: "X account suspended",
   locked: "X account locked",
