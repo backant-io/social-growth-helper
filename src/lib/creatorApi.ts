@@ -19,9 +19,7 @@ import type {
   Processed,
   SavedComposeDraft,
   FindViralSummary,
-  ScanSummary,
   ViralThresholds,
-  WatchEntry,
 } from "./types";
 
 export interface CreatorApi {
@@ -36,10 +34,6 @@ export interface CreatorApi {
   addPost(post: ManualPost): Promise<Detection>;
   thresholds(): Promise<ViralThresholds>;
   setThresholds(t: ViralThresholds): Promise<ViralThresholds>;
-  watchlist(): Promise<WatchEntry[]>;
-  watchAdd(handle: string, followers: number | null): Promise<WatchEntry>;
-  watchRemove(id: string): Promise<void>;
-  watchScan(id: string): Promise<ScanSummary>;
   findViral(): Promise<FindViralSummary>;
   settings(): Promise<CreatorSettings>;
   saveSettings(s: CreatorSettings): Promise<CreatorSettings>;
@@ -91,10 +85,6 @@ const tauriCreator: CreatorApi = {
   addPost: (post) => call("formats_add_post", { post }),
   thresholds: () => call("formats_get_thresholds"),
   setThresholds: (thresholds) => call("formats_set_thresholds", { thresholds }),
-  watchlist: () => call("formats_watchlist"),
-  watchAdd: (handle, followers) => call("formats_watch_add", { handle, followers }),
-  watchRemove: (id) => call("formats_watch_remove", { id }),
-  watchScan: (id) => call("formats_watch_scan", { id }),
   findViral: () => call("formats_find_viral"),
   settings: () => call("creator_get_settings"),
   saveSettings: (settings) => call("creator_save_settings", { settings }),

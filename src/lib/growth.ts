@@ -1,5 +1,5 @@
 import type { DraftView } from "../phase3/types";
-import type { WatchEntry } from "./types";
+import type { ScanSummary, WatchEntry } from "./types";
 
 export interface GrowthSettings {
   follow_enabled: boolean;
@@ -197,7 +197,9 @@ export interface GrowthApi {
   openReplyDraft(observedId: string): Promise<DraftView>;
   profiles(): Promise<ProfilesView>;
   addNiche(topic: string): Promise<string[]>;
+  watchlist(): Promise<WatchEntry[]>;
   watchProfile(handle: string): Promise<WatchEntry>;
+  watchScan(id: string): Promise<ScanSummary>;
   unwatchProfile(id: string): Promise<void>;
   dismissProfile(handle: string): Promise<void>;
   follow(handle: string, undo: boolean): Promise<FollowResult>;

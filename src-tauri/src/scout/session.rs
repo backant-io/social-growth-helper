@@ -1701,7 +1701,7 @@ mod tests {
         let mock = search_mock(|u| json!({ "state": "ok", "me": "me", "url": u, "posts": [], "empty": true }));
         let b = browser(&mock).await;
         let f = fixture();
-        crate::storage::repo::set_setting(&f.db.lock().unwrap(), "scout_watchlist", r#"["naval"]"#).unwrap();
+        crate::formats::repo::add_watch(&f.db.lock().unwrap(), &f.profile, "naval", None).unwrap();
         let p = SessionParams { feed_source: "watchlist".into(), max_duration_sec: 600, ..params(500, Some(5)) };
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         let e = env(&f, &b, Arc::new(UnconfiguredProvider));
@@ -1955,7 +1955,9 @@ mod tests {
         let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
         let b = browser(&mock).await;
         let f = fixture();
-        crate::storage::repo::set_setting(&f.db.lock().unwrap(), "scout_watchlist", r#"["naval","paulg"]"#).unwrap();
+        for handle in ["naval", "paulg"] {
+            crate::formats::repo::add_watch(&f.db.lock().unwrap(), &f.profile, handle, None).unwrap();
+        }
         let p = SessionParams { feed_source: "watchlist".into(), ..params(100, None) };
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;

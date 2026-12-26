@@ -148,6 +148,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "inbox_and_messages",
         sql: include_str!("migrations/0027_inbox_and_messages.sql"),
     },
+    Migration {
+        version: 28,
+        name: "one_watchlist",
+        sql: include_str!("migrations/0028_one_watchlist.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

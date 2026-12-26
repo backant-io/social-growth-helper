@@ -8,9 +8,10 @@ use super::pipeline::{self, BatchSummary, Detection, PostInput, PostSource, Proc
 use super::repo::{self, Candidate, FormatRecord, FormatSort, WatchEntry};
 use super::scan;
 use crate::error::{AppError, AppResult};
-use crate::growth::{library, now_unix, worker};
+use crate::growth::{library, now_unix, profiles, worker};
 use crate::phase3::Phase3;
 use crate::state::AppState;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
@@ -149,23 +150,6 @@ pub fn formats_watchlist(state: State<'_, AppState>) -> AppResult<Vec<WatchEntry
     repo::list_watch(&db, &state.profile_id)
 }
 
-#[tauri::command]
-pub fn formats_watch_add(state: State<'_, AppState>, handle: String, followers: Option<u64>) -> AppResult<WatchEntry> {
-    let db = state.db.lock().unwrap();
-    let cap = crate::growth::get_settings(&db).watchlist_cap as i64;
-    let count: i64 = db.query_row("SELECT count(*) FROM creator_watchlist WHERE profile_id = ?1", [&state.profile_id], |r| r.get(0))?;
-    if count >= cap {
-        return Err(crate::error::AppError::Validation(format!("You're watching {cap} profiles. Remove one first.")));
-    }
-    repo::add_watch(&db, &state.profile_id, &handle, followers)
-}
-
-#[tauri::command]
-pub fn formats_watch_remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    let db = state.db.lock().unwrap();
-    repo::remove_watch(&db, &state.profile_id, &id)
-}
-
 #[derive(Debug, Serialize)]
 pub struct ScanSummary {
     pub handle: String,
@@ -174,52 +158,15 @@ pub struct ScanSummary {
     pub new_candidates: usize,
 }
 
-/// Reads a watched creator's recent posts in the X window (read-only) and flags the ones that over-perform.
-/// One creator per click: it is a user-started scan, never a background loop.
 #[tauri::command]
 pub async fn formats_watch_scan(state: State<'_, AppState>, id: String) -> AppResult<ScanSummary> {
-    let (entry, thresholds) = {
+    let entry = {
         let db = state.db.lock().unwrap();
         crate::onboarding::require_acknowledged(&db)?;
-        let entry = repo::list_watch(&db, &state.profile_id)?
-            .into_iter()
-            .find(|w| w.id == id)
-            .ok_or_else(|| AppError::Validation("creator not found on the watchlist".into()))?;
-        (entry, repo::get_thresholds(&db)?)
+        repo::list_watch(&db, &state.profile_id)?.into_iter().find(|w| w.id == id).ok_or_else(|| AppError::Validation("creator not found on the watchlist".into()))?
     };
-    crate::commands::ensure_publish_browser_ready(&state).await?;
     let _job = state.jobs.register("Scanning a watched creator");
-    let scan_res = scan::scan_profile_with_followers(&state.publish_browser, &entry.handle).await?;
-    let followers = scan_res.followers.or(entry.followers);
-
-    let db = state.db.lock().unwrap();
-    if let Some(f) = scan_res.followers {
-        db.execute("UPDATE creator_watchlist SET followers = ?2 WHERE id = ?1", rusqlite::params![entry.id, f as i64])?;
-    }
-    let mut summary = ScanSummary { handle: entry.handle.clone(), posts_read: scan_res.posts.len(), flagged: 0, new_candidates: 0 };
-    for p in scan_res.posts {
-        let input = PostInput {
-            platform_post_id: p.id,
-            author_handle: p.handle,
-            author_followers: followers,
-            text: p.text,
-            metrics: p.metrics,
-            posted_at: p.posted_at,
-            author_name: p.author_name,
-            avatar_url: p.avatar_url,
-            media: p.media,
-        };
-        if let Ok(d) = pipeline::consider_post(&db, &state.profile_id, &input, PostSource::Watchlist, &thresholds, false) {
-            if d.verdict.flagged {
-                summary.flagged += 1;
-            }
-            if d.candidate.is_some() {
-                summary.new_candidates += 1;
-            }
-        }
-    }
-    repo::touch_watch_scanned(&db, &state.profile_id, &entry.id)?;
-    Ok(summary)
+    scan_watch(&state, &entry).await
 }
 
 #[tauri::command]
@@ -296,12 +243,18 @@ pub async fn formats_find_viral(app: AppHandle, state: State<'_, AppState>, p3: 
 async fn scan_watch(state: &AppState, entry: &WatchEntry) -> AppResult<ScanSummary> {
     crate::commands::ensure_publish_browser_ready(state).await?;
     let scan_res = scan::scan_profile_with_followers(&state.publish_browser, &entry.handle).await?;
+    store_scan(&state.db.lock().unwrap(), &state.profile_id, entry, scan_res)
+}
+
+fn store_scan(db: &Connection, profile_id: &str, entry: &WatchEntry, scan_res: scan::ProfileScan) -> AppResult<ScanSummary> {
     let followers = scan_res.followers.or(entry.followers);
-    let db = state.db.lock().unwrap();
     if let Some(f) = scan_res.followers {
         db.execute("UPDATE creator_watchlist SET followers = ?2 WHERE id = ?1", rusqlite::params![entry.id, f as i64])?;
     }
-    let thresholds = repo::get_thresholds(&db)?;
+    if !scan_res.posts.is_empty() {
+        profiles::remember_posts(db, profile_id, &entry.handle, followers, &scan_res.posts)?;
+    }
+    let thresholds = repo::get_thresholds(db)?;
     let mut summary = ScanSummary { handle: entry.handle.clone(), posts_read: scan_res.posts.len(), flagged: 0, new_candidates: 0 };
     for p in scan_res.posts {
         let input = PostInput {
@@ -315,7 +268,7 @@ async fn scan_watch(state: &AppState, entry: &WatchEntry) -> AppResult<ScanSumma
             avatar_url: p.avatar_url,
             media: p.media,
         };
-        if let Ok(d) = pipeline::consider_post(&db, &state.profile_id, &input, PostSource::Watchlist, &thresholds, false) {
+        if let Ok(d) = pipeline::consider_post(db, profile_id, &input, PostSource::Watchlist, &thresholds, false) {
             if d.verdict.flagged {
                 summary.flagged += 1;
             }
@@ -324,13 +277,31 @@ async fn scan_watch(state: &AppState, entry: &WatchEntry) -> AppResult<ScanSumma
             }
         }
     }
-    repo::touch_watch_scanned(&db, &state.profile_id, &entry.id)?;
+    repo::touch_watch_scanned(db, profile_id, &entry.id)?;
     Ok(summary)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::scan::{ProfileScan, ScannedPost};
+
+    #[test]
+    fn a_profile_that_was_read_for_viral_posts_is_read_for_what_works_too() {
+        let (conn, profile, _dir) = repo::testing::db();
+        let entry = repo::add_watch(&conn, &profile, "alice_demo", None).unwrap();
+        let row = || profiles::watching(&conn, &profile).unwrap()[0].last_read_at.clone();
+        let analysis_read_at = || profiles::insight(&conn, &profile, "Alice_Demo").unwrap().map(|i| i.read_at);
+        store_scan(&conn, &profile, &entry, ProfileScan { followers: None, posts: vec![] }).unwrap();
+        assert_eq!((row(), analysis_read_at()), (None, None), "a page without posts was not read");
+
+        let post = |id: &str| ScannedPost { id: id.into(), handle: "alice_demo".into(), text: "5 lessons from a slow launch".into(), posted_at: Some("2027-01-01T09:00:00Z".into()), metrics: Default::default(), author_name: "Alice".into(), avatar_url: None, media: vec![] };
+        store_scan(&conn, &profile, &entry, ProfileScan { followers: Some(4_000), posts: vec![post("1"), post("2"), post("3")] }).unwrap();
+        assert!(row().is_some());
+        assert_eq!(row(), analysis_read_at(), "the row and the analysis agree");
+        let seen = profiles::analyze(&profiles::insight(&conn, &profile, "alice_demo").unwrap().unwrap());
+        assert_eq!((seen.posts_read, seen.followers), (3, Some(4_000)));
+    }
 
     #[test]
     fn parses_post_links() {

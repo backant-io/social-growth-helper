@@ -50,7 +50,6 @@ const mem = {
   kill: false,
   threshold: 72,
   running: false,
-  watchlist: ["naval", "paulg"],
   retention: 30,
   pacing: { enabled: false, like: 120, reply: 60, repost: 30, quote: 20, bookmark: 120, follow: 40, min_gap_sec: 90 } as PacingConfig,
   notifications: { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true } as NotificationSettings,
@@ -221,14 +220,6 @@ export const p3 = {
     if (inTauri()) return call("scout_set_threshold", { threshold });
     mem.threshold = threshold;
     return threshold;
-  },
-  async watchlist(): Promise<string[]> {
-    return inTauri() ? call("watchlist_get") : [...mem.watchlist];
-  },
-  async setWatchlist(handles: string[]): Promise<string[]> {
-    if (inTauri()) return call("watchlist_set", { handles });
-    mem.watchlist = handles;
-    return handles;
   },
 
   async draftOpen(evaluationId: string): Promise<DraftView> {
