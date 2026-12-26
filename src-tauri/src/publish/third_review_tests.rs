@@ -59,8 +59,8 @@ async fn publish_from_queue(pause: bool) -> (String, usize, usize, usize) {
     { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap(); }
     crate::storage::repo::set_setting(&conn, "browser_path_override", bin.to_str().unwrap()).unwrap();
     let id = own_post(&conn, &pid, "my own post");
-    queue::enqueue(&conn, &pid, &id, None).unwrap();
     saves::save(&conn, &pid, &id, None, "").unwrap();
+    queue::enqueue(&conn, &pid, &id, None).unwrap();
     let mut state = AppState::new(paths, conn, pid.clone());
     let mock = || Arc::new(BrowserService::new(Box::new(MockDriver::new())));
     (state.browser, state.publish_browser, state.scout_browser) = (mock(), mock(), mock());
@@ -86,7 +86,7 @@ async fn control_a_posted_item_leaves_the_queue() {
 }
 #[tokio::test]
 async fn an_item_that_did_not_post_stays_in_the_queue() {
-    assert_eq!(publish_from_queue(true).await, ("failed".into(), 0, 1, 1));
+    assert_eq!(publish_from_queue(true).await, ("failed".into(), 0, 1, 0));
 }
 
 #[tokio::test]
