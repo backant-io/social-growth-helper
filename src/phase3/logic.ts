@@ -258,14 +258,13 @@ export function sessionCounts(
   return { found, goal: live?.target ?? sessionTarget };
 }
 
-export type ScoutFeed = "for_you" | "following" | "keywords";
+export type ScoutFeed = "for_you" | "following" | "keywords" | "watchlist";
 
 export const MAX_KEYWORDS = 20;
 export const MAX_KEYWORD_CHARS = 80;
 
-/** The Start modal offers For You, Following and Keywords; older sessions (watchlist, both, all) reopen as For You. */
 export function toScoutFeed(source: string | null | undefined): ScoutFeed {
-  return source === "following" || source === "keywords" ? source : "for_you";
+  return source === "following" || source === "keywords" || source === "watchlist" ? source : "for_you";
 }
 
 /** Adds typed keywords (comma or newline separated) to the session list, skipping blanks and case-insensitive repeats. */

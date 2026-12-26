@@ -268,6 +268,8 @@ async function driveAnalytics(app) {
   const month = await summary.textContent();
   await save("30-days");
   await button(page, "7 days").click();
+  await page.getByRole("region", { name: "Formats that work now" }).getByRole("button", { name: "Write from this" }).first().click();
+  await startsIn("Number-led lesson");
   await page.waitForFunction((before) => !document.body.innerText.includes(before), month);
   await page.getByRole("button", { name: "7 days", pressed: true }).waitFor();
   await save("7-days");
@@ -399,8 +401,8 @@ export const FEATURES = {
   onboarding: { drive: driveOnboarding, rust: ["onboarding::", "storage::repo::"] },
   today: { drive: driveToday, rust: [] },
   write: { drive: driveWrite, rust: ["creator::drafts::", "creator::queue::", "creator::saves::"] },
-  inbox: { drive: driveInbox, rust: ["growth::first_hour::", "auto_dm::"] },
-  discover: { drive: driveDiscover, rust: ["formats::", "growth::"] },
+  inbox: { drive: driveInbox, rust: ["inbox::", "growth::first_hour::", "auto_dm::"] },
+  discover: { drive: driveDiscover, rust: ["formats::", "growth::", "research::"] },
   analytics: { drive: driveAnalytics, rust: ["analytics::csv::", "analytics::dashboard::", "analytics::sandbox::"] },
   settings: { drive: driveSettings, rust: ["style::", "storage::repo::"], contract: true },
   design: { drive: driveDesign, rust: [] },
