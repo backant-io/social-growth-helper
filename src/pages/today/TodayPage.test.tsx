@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api as realApi } from "../../lib/api";
 import * as inboxApiModule from "../../lib/inboxApi";
 import { createMockInbox } from "../../lib/inboxApi";
 import type { Place } from "../../lib/place";
 import * as todayApiModule from "../../lib/todayApi";
 import { createMockToday } from "../../lib/todayApi";
+import type { ProviderAccountView } from "../../lib/types";
 import { p3 } from "../../phase3/api";
+import type { ModelProblem } from "../../phase3/types";
 import { clearScreen, find, press, show, type } from "../../test/screen";
 import { TodayPage } from "./TodayPage";
+
+const ACCOUNT: ProviderAccountView = { id: "a", provider_type: "claude_cli", label: "", billing_lane: "subscription", status: "connected", last_verified_at: null, last_error: null, has_secret: false, config: { custom_models: [], endpoint_override: null, cli_binary_path: null }, models: [], personal_use_notice: null };
 
 let api: ReturnType<typeof createMockToday>;
 let visited: Place[];
@@ -14,6 +19,7 @@ const open = (isSetupOpen = false, onSetup = () => undefined) => show(<TodayPage
 
 beforeEach(async () => {
   await clearScreen();
+  vi.restoreAllMocks();
   visited = [];
   api = createMockToday();
   vi.spyOn(todayApiModule, "todayApi").mockImplementation(() => api);
@@ -33,6 +39,34 @@ describe("Today", () => {
     expect(visited).toEqual([{ section: "inbox", tab: "replies" }]);
   });
 
+  it("says what to do in the X window after it is open, and shows no error", async () => {
+    const closed = await realApi.browserInfo();
+    const read = vi.spyOn(realApi, "browserInfo").mockResolvedValue(closed);
+    vi.spyOn(realApi, "launchX").mockImplementation(async () => void read.mockResolvedValue({ ...closed, running: true }));
+    await open();
+    await press("button", "Open the X window");
+    expect(document.body.textContent).toContain("The X window is open. Sign in there.");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("checks a connected AI that does not work, and the problem goes away", async () => {
+    const problem: ModelProblem = { message: "Claude Code does not answer.", fix: "try_again", account_id: "a" };
+    const status = { scoring: true, drafting: true, browser_navigation: true, drafting_problem: problem, scoring_problem: null };
+    const read = vi.spyOn(p3, "completionStatus").mockResolvedValue(status);
+    const check = vi.spyOn(realApi, "llmHealthCheckProvider").mockImplementation(async () => {
+      read.mockResolvedValue({ ...status, drafting_problem: null });
+      throw new Error("The check did not end.");
+    });
+    await open();
+    expect(document.querySelector("ol > li + li")?.textContent).toContain("Claude Code does not answer.");
+    await press("button", "Try again");
+    expect(document.body.textContent).toContain("The check did not end.");
+    check.mockResolvedValue(ACCOUNT);
+    await press("button", "Try again");
+    expect(check).toHaveBeenCalledWith("a");
+    expect(document.body.textContent).not.toContain("Claude Code does not answer.");
+  });
+
   it("saves new goals", async () => {
     await open();
     await press("button", "Change goals");
@@ -49,11 +83,12 @@ describe("Today", () => {
     expect(onSetup).toHaveBeenCalledTimes(1);
   });
 
-  it("says why when the day cannot be read, and tries again", async () => {
+  it("says so when the day cannot be read, and tries again", async () => {
     const works = api.summary;
     api = { ...api, summary: () => Promise.reject(new Error("The database is locked.")) };
     await open();
-    expect(document.body.textContent).toContain("The database is locked.");
+    expect(document.body.textContent).toContain("The app could not read your day.");
+    expect(document.body.textContent).not.toContain("The database is locked.");
     api.summary = works;
     await press("button", "Try again");
     find("region", "Progress");

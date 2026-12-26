@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
-import { btn, btnGhost, btnPrimary, danger, EmptyBlock, list, LoadingBlock, muted } from "../../components/ui";
+import { NotRead } from "../../components/ReadFailure";
+import { btn, btnGhost, btnPrimary, danger, EmptyBlock, list, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { candidateInsights, xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -64,7 +65,7 @@ export function ViralPostsView({ onStart }: { onStart: StartFromPost }) {
   const find = () => void run("find", async () => (await creatorApi().findViral()).message);
   const learn = () => void run("templates", async () => templatesLine(await creatorApi().extractPending()));
 
-  if (!viral.value) return viral.error ? <p className={`text-sm ${danger}`}>{viral.error}</p> : <LoadingBlock label="Loading viral posts" />;
+  if (!viral.value) return <NotRead what="the viral posts" {...viral} />;
   const { posts, formats } = viral.value;
   const waiting = posts.filter((post) => post.status === "pending").length;
   const templateOf = (post: FormatCandidate) => formats.find((format) => format.id === post.format_id)?.name;

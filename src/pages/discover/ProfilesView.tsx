@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
-import { btn, btnGhost, danger, Disclosure, EmptyBlock, field, link, list, LoadingBlock, muted } from "../../components/ui";
+import { NotRead, ReadFailure } from "../../components/ReadFailure";
+import { btn, btnGhost, danger, Disclosure, EmptyBlock, field, link, list, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -227,12 +228,13 @@ function LearnFrom({ handle, isWatched, onBack, onStart, onChanged }: { handle: 
           {isBusy ? "Reading…" : a?.read_at ? "Read again" : "Read this profile"}
         </button>
       </div>
-      {(note ?? analysis.error) && (
+      {note && (
         <p role="status" className="text-sm">
-          {note ?? analysis.error}
+          {note}
         </p>
       )}
-      {!a && !analysis.error && <LoadingBlock label="Loading" rows={2} />}
+      {!a && <NotRead what="this profile" {...analysis} rows={2} />}
+      {a && analysis.error && <ReadFailure what="this profile" error={analysis.error} reload={analysis.reload} />}
       {a && !a.read_at && <p className={`text-sm ${muted}`}>The app reads the last posts of this profile in the X window and shows what does well.</p>}
       {a?.read_at && a.posts_read < 3 && <p className={`text-sm ${muted}`}>Too few posts to see a pattern.</p>}
       {a && (a.patterns.length > 0 || timing || a.replies) && (
@@ -270,7 +272,7 @@ export function ProfilesView({ onStart, onOpenSettings }: { onStart: StartFromPo
   const [learning, setLearning] = useState<string | null>(null);
   const view = profiles.value;
   const reload = () => void profiles.reload();
-  if (!view) return profiles.error ? <p className={`text-sm ${danger}`}>{profiles.error}</p> : <LoadingBlock label="Loading profiles" />;
+  if (!view) return <NotRead what="the profiles" {...profiles} />;
   if (learning) {
     const isWatched = view.watching.some((w) => w.handle.toLowerCase() === learning.toLowerCase());
     return <LearnFrom handle={learning} isWatched={isWatched} onBack={() => setLearning(null)} onStart={onStart} onChanged={reload} />;

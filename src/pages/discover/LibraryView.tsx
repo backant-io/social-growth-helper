@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { btn, btnGhost, danger, field, list, LoadingBlock, muted } from "../../components/ui";
+import { NotRead, ReadFailure } from "../../components/ReadFailure";
+import { btn, btnGhost, danger, EmptyBlock, field, list, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
 import { xPostUrl } from "../../lib/creator";
 import { errorText } from "../../lib/errors";
@@ -147,7 +148,7 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
       setFound((old) => old && { ...old, hits: old.hits.map((hit) => (hit.post_id === post.post_id ? { ...hit, saved: false } : hit)) });
       await Promise.all([saved.reload(), picks.reload()]);
     });
-  const problem = error ?? saved.error ?? picks.error;
+  const oldListError = (saved.value && saved.error) ?? picks.error;
   const pickedIds = new Set(picks.value?.picks.map((pick) => pick.id));
   const otherSaved = saved.value?.filter((post) => !pickedIds.has(post.id)) ?? [];
   const removeButton = (post: LibraryItem) => (
@@ -173,11 +174,12 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
         </div>
         <ExcludeChips exclude={exclude} onChange={setExclude} disabled={isBusy} />
       </form>
-      {problem && (
+      {error && (
         <p role="alert" className={`text-sm ${danger}`}>
-          {problem}
+          {error}
         </p>
       )}
+      {oldListError && !(saved.error && !saved.value) && <ReadFailure what="your library" error={oldListError} reload={() => Promise.all([saved.reload(), picks.reload()])} />}
       {found && found.hits.length === 0 && (
         <p role="status" className={`text-sm ${muted}`}>
           {found.message ?? "No strong post for this search. Try a different word."}
@@ -203,7 +205,7 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
           ))}
         </PostList>
       )}
-      {!saved.value && !saved.error && <LoadingBlock label="Loading library" />}
+      {!saved.value && <NotRead what="your library" error={saved.error} reload={async () => void (await Promise.all([saved.reload(), picks.reload()]))} />}
       {otherSaved.length > 0 && (
         <PostList title="Saved">
           {otherSaved.map((post) => (
@@ -213,7 +215,7 @@ export function LibraryView({ onStart }: { onStart: StartFromPost }) {
           ))}
         </PostList>
       )}
-      {saved.value?.length === 0 && !found && <p className={`text-sm ${muted}`}>Search for posts and save the good ones. They stay here as a start for your own posts.</p>}
+      {saved.value?.length === 0 && !found && !picks.value?.picks.length && <EmptyBlock title="No saved posts yet">Search for posts and save the good ones. Each one is a start for your own post.</EmptyBlock>}
     </div>
   );
 }

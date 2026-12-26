@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { ReadFailure } from "../../components/ReadFailure";
 import { UnknownResultPanel } from "../../components/UnknownResultPanel";
 import { btn, btnGhost, btnPrimary, danger, EmptyBlock, input, link, list, LoadingBlock, muted, subTitle } from "../../components/ui";
 import { bestTimeHourLabel, canEdit, clockTime, entryDrafts, nextBestTime, postConfirmMediaLine, queueDays, scheduleFromLocalInput, scheduleToLocalInput, statusLabel, threadTopic, type QueueEntry } from "../../lib/creator";
@@ -160,9 +161,10 @@ export function QueuePanel({ items, similarityLimit, onChanged, onEdit, onWrite 
   return (
     <div role="tabpanel" aria-label="Queue" className="space-y-6">
       {best.value && <p className={`text-sm ${muted}`}>{bestTimesLine(best.value)}</p>}
-      {(error ?? best.error) && (
+      {best.error && <ReadFailure what="your best times" error={best.error} reload={best.reload} />}
+      {error && (
         <p role="alert" className={`text-sm ${danger}`}>
-          {error ?? best.error}
+          {error}
         </p>
       )}
       {sent.value && <SentLine draft={sent.value} onDecided={() => Promise.all([sent.reload(), onChanged()]).then(() => undefined)} />}

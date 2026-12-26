@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ReadFailure } from "../../components/ReadFailure";
 import { btn, btnGhost, btnPrimary, input, muted } from "../../components/ui";
 import { errorText, parseLlmError } from "../../lib/errors";
 import { ago } from "../../lib/growth";
@@ -101,7 +102,6 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const run = last.value;
   const topic = typed ?? run?.terms.join(", ") ?? "";
-  const failure = error ?? last.error;
 
   const work = async (job: "run" | number, start: () => Promise<unknown>) => {
     setBusy(job);
@@ -133,9 +133,10 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
           {busy === "run" ? "Researching…" : "Run research"}
         </button>
       </form>
-      {failure && (
+      {last.error && <ReadFailure what="your last research" error={last.error} reload={last.reload} />}
+      {error && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-          <span>{parseLlmError(failure).message}</span>
+          <span>{parseLlmError(error).message}</span>
           <button type="button" className={btn} onClick={onConnect}>
             Check the AI
           </button>
@@ -144,7 +145,7 @@ export function ResearchView({ onConnect }: { onConnect: () => void }) {
       {run ? (
         <ResearchResults run={run} busy={typeof busy === "number" ? busy : null} onAddMeta={(index) => void work(index, () => researchApi().addMeta(run.id, index))} />
       ) : (
-        !failure && <p className={`text-sm ${muted}`}>Compares the posts that Scout read in your topics and shows which formats do well now.</p>
+        !error && !last.error && <p className={`text-sm ${muted}`}>Compares the posts that Scout read in your topics and shows which formats do well now.</p>
       )}
     </div>
   );

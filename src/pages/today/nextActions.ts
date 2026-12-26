@@ -1,12 +1,17 @@
 import type { OwnPost } from "../../lib/growth";
 import type { Place } from "../../lib/place";
 import type { TodaySummary } from "../../lib/todayApi";
+import { X_WINDOW_OPEN } from "../../lib/browserNotices";
+import { stepLabel } from "../../phase3/scoutHelp";
+import type { ModelProblem } from "../../phase3/types";
 
 export interface TodayInput {
   summary: TodaySummary;
   isSetupOpen: boolean;
   isSignedIn: boolean;
+  isXOpen: boolean;
   hasModel: boolean;
+  modelProblem: ModelProblem | null;
   waitingReplies: number;
   isQueueDue: boolean;
   scoutPosts: number;
@@ -16,7 +21,7 @@ export interface TodayInput {
   suggestions: number;
 }
 
-export type NextStep = { kind: "go"; place: Place } | { kind: "setup" } | { kind: "sign-in" } | { kind: "follow-up" };
+export type NextStep = { kind: "go"; place: Place } | { kind: "setup" } | { kind: "sign-in" } | { kind: "check-model"; accountId: string } | { kind: "follow-up" };
 
 export interface NextAction {
   id: string;
@@ -33,9 +38,16 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 const SETUP: NextAction = { id: "setup", title: "Finish the setup", detail: "The app cannot read or post before that.", button: "Finish setup", step: { kind: "setup" } };
 
-function accountActions({ isSignedIn, hasModel }: TodayInput): NextAction[] {
+function brokenModel({ message, fix, account_id }: ModelProblem): NextAction {
+  const action = { id: "model-problem", title: "The AI does not work", detail: message };
+  if (fix === "try_again") return { ...action, button: stepLabel({ kind: "check_model", accountId: account_id }), step: { kind: "check-model", accountId: account_id } };
+  return { ...action, button: stepLabel({ kind: "open_models" }), step: { kind: "go", place: { section: "settings", tab: "models" } } };
+}
+
+function accountActions({ isSignedIn, isXOpen, hasModel, modelProblem }: TodayInput): NextAction[] {
   const actions: NextAction[] = [];
-  if (!isSignedIn) actions.push({ id: "sign-in", title: "Sign in to X", detail: "One time, in the X window of this app.", button: "Open the X window", step: { kind: "sign-in" } });
+  if (!isSignedIn) actions.push({ id: "sign-in", title: "Sign in to X", detail: isXOpen ? X_WINDOW_OPEN : "One time, in the X window of this app.", button: "Open the X window", step: { kind: "sign-in" } });
+  if (hasModel && modelProblem) actions.push(brokenModel(modelProblem));
   if (!hasModel) actions.push({ id: "model", title: "Connect an AI", detail: "It drafts your replies and posts.", button: "Connect", step: { kind: "go", place: { section: "settings", tab: "models" } } });
   return actions;
 }
@@ -48,7 +60,7 @@ function replyActions({ summary, waitingReplies, scoutPosts, isScouting }: Today
   const goal = `${count(open, "reply", "replies")} to your goal`;
   if (scoutPosts > 0) actions.push({ id: "scout", title: `Reply to ${count(scoutPosts, "post", "posts")} from Scout`, detail: goal, button: "Reply", step: { kind: "go", place: { section: "scout", setup: false } } });
   else if (isScouting) actions.push({ id: "scout-running", title: "Scout looks for posts to reply to", detail: goal, button: "Open Scout", step: { kind: "go", place: { section: "scout", setup: false } } });
-  else actions.push({ id: "scout-start", title: "Find posts to reply to", detail: goal, button: "Start Scout", step: { kind: "go", place: { section: "scout", setup: true } } });
+  else actions.push({ id: "scout-start", title: "Find posts to reply to", detail: goal, button: "Start scouting", step: { kind: "go", place: { section: "scout", setup: true } } });
   return actions;
 }
 
