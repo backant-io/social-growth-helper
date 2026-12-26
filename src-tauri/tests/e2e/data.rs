@@ -1,14 +1,14 @@
 use crate::desk::Desk;
-use crate::read::scout;
+use crate::read::{scout, sync};
 use crate::send::{link, own_post};
 use serde_json::{json, Value};
 use social_growth_helper_lib::browser::launcher::find_processes_for_profile;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const KEY: &str = "sk-ant-this-key-stays-here";
 const POSTED: &str = "Move your tools before you move your team.";
-const EVERYTHING: [&str; 28] = [
+const EVERYTHING: [&str; 29] = [
     "get_preferences",
     "get_notifications",
     "get_scout_visible_browser",
@@ -32,6 +32,7 @@ const EVERYTHING: [&str; 28] = [
     "creator_saves_list",
     "growth_get_settings",
     "growth_library_list",
+    "growth_what_worked",
     "growth_first_hour_list",
     "auto_dm_get_settings",
     "auto_dm_queue",
@@ -49,8 +50,13 @@ async fn everything(d: &Desk) -> Vec<(&'static str, Value)> {
     all
 }
 
+fn picture(d: &Desk, name: &str) -> PathBuf {
+    let file = d.home.join(name);
+    std::fs::write(&file, include_bytes!("../../icons/32x32.png")).expect("a picture");
+    file
+}
+
 async fn change_each_setting(d: &Desk, picture: &Path) {
-    std::fs::write(picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
     let queued = d.call("creator_create_blank", json!({ "formatId": null, "text": "This one waits in the queue." })).await["id"].clone();
     let saved = d.call("creator_create_blank", json!({ "formatId": null, "text": "This one has a picture." })).await["id"].clone();
     let limits = json!({ "enabled": true, "like": 50, "reply": 40, "repost": 10, "quote": 10, "bookmark": 50, "follow": 5, "min_gap_sec": 0 });
@@ -105,8 +111,12 @@ pub async fn move_to_a_new_computer(d: Desk) {
     d.log_in().await;
     let empty = everything(&d).await;
     scout(&d, "for_you", &[]).await;
-    let posted = own_post(&d, POSTED).await;
-    let picture = d.home.join("week-one.png");
+    let (sent_picture, picture) = (picture(&d, "sent.png"), picture(&d, "week-one.png"));
+    let posted = d.call("creator_create_blank", json!({ "formatId": null, "text": POSTED })).await["id"].clone();
+    d.call("creator_set_media", json!({ "id": posted, "paths": [sent_picture] })).await;
+    d.call("creator_publish", json!({ "id": posted, "expectedText": POSTED, "expectedMedia": [sent_picture] })).await;
+    let sent = link(&d.x.sent_one_time(POSTED).await);
+    sync(&d).await;
     change_each_setting(&d, &picture).await;
     let before = everything(&d).await;
     let same: Vec<&str> = empty.iter().zip(&before).filter(|(a, b)| a == b).map(|((command, _), _)| *command).collect();
@@ -132,7 +142,7 @@ pub async fn move_to_a_new_computer(d: Desk) {
     let files = format!("Attach these files to your drafts again: {}", picture.display());
     assert_eq!(done["warnings"], json!([files, "1 provider account(s) need their API key entered again on this machine"]));
     for ((command, old), (_, new)) in before.iter().zip(&everything(&d).await) {
-        let old = old.to_string().replace(&json!([picture]).to_string(), "[]");
+        let old = old.to_string().replace(&json!([picture]).to_string(), "[]").replace(&json!([sent_picture]).to_string(), r#"["file 1, not on this computer"]"#);
         assert_eq!(new.to_string(), old, "{command} is different after the import");
     }
     let accounts = d.call("llm_list_providers", json!({})).await;
@@ -140,8 +150,8 @@ pub async fn move_to_a_new_computer(d: Desk) {
     assert_ne!(d.call("browser_info", json!({})).await["override_path"], json!(chrome), "the path of the browser stays on the old computer");
 
     let shown = d.call("creator_drafts", json!({})).await;
-    let shown = shown.as_array().expect("a list").iter().find(|x| x["id"] == posted["id"]).expect("the posted text").clone();
-    assert_eq!((&shown["status"], &shown["published_url"]), (&json!("published"), &link(&d.x.sent_one_time(POSTED).await)));
+    let shown = shown.as_array().expect("a list").iter().find(|x| x["id"] == posted).expect("the posted text").clone();
+    assert_eq!((&shown["status"], &shown["published_url"]), (&json!("published"), &sent));
 }
 
 pub async fn wipe_closes_each_chrome(d: Desk) {

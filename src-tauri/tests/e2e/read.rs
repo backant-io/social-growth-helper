@@ -77,15 +77,7 @@ pub async fn mentions(d: Desk) {
     assert!(after.as_array().expect("a list").iter().all(|i| i["id"] != mention["id"] || i["status"] == "dismissed"), "{after}");
 }
 
-pub async fn analytics(d: Desk) {
-    d.log_in().await;
-    let text = "Numbers that I can follow beat numbers that I like.";
-    let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
-    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await;
-    assert_eq!(shown["status"], "published", "{shown}");
-    let post = d.x.sent_one_time(text).await;
-
-    let state_of_x = d.x.state().await;
+pub async fn sync(d: &Desk) -> Vec<TickOutcome> {
     let (state, sink) = (d.state(), TauriSink(d.handle().clone()));
     let env = TickEnv { db: &state.db, profile_id: &state.profile_id, fetcher: &*state.publish_browser, healer: None, sink: &sink };
     let mut done = vec![];
@@ -98,7 +90,21 @@ pub async fn analytics(d: Desk) {
             }
         }
     }
+    done
+}
+
+pub async fn analytics(d: Desk) {
+    d.log_in().await;
+    let text = "Numbers that I can follow beat numbers that I like.";
+    let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
+    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await;
+    assert_eq!(shown["status"], "published", "{shown}");
+    let post = d.x.sent_one_time(text).await;
+
+    let state_of_x = d.x.state().await;
+    let done = sync(&d).await;
     assert!(done.contains(&TickOutcome::Synced) && !done.contains(&TickOutcome::Failed), "{done:?}");
+    let state = d.state();
     let db = state.db.lock().unwrap();
     let periods: Vec<(i64, Option<i64>)> = {
         let mut rows = db.prepare("SELECT DISTINCT period_days, impressions FROM analytics_period_snapshots ORDER BY period_days").expect("a query");
