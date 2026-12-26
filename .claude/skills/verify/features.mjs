@@ -335,6 +335,29 @@ async function driveCharts({ page, save }) {
   await button(page, "Done").click();
 }
 
+async function driveOwnDays({ page, save }) {
+  const cardOf = (title) => page.locator("section").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  const ask = async (title, request) => {
+    await button(cardOf(title), "Change").click();
+    const dialog = page.getByRole("dialog", { name: `Change: ${title}` });
+    await dialog.getByLabel("What do you want to change?").fill(request);
+    await button(dialog, "Preview").click();
+    return dialog;
+  };
+  const total = await ask("Impressions", "last 14 days");
+  await total.getByText("X gives account totals only for 7 days or 4 weeks").waitFor();
+  await save("days-that-x-does-not-give");
+  await page.keyboard.press("Escape");
+
+  await button(page, "30 days").click();
+  const chart = "Claude vs Grok Performance";
+  await button(await ask(chart, "last 7 days"), "Save").click();
+  await cardOf(chart).getByText("Always the last 7 days").waitFor();
+  await save("own-days");
+  await button(await ask(chart, "same days as the page"), "Save").click();
+  await cardOf(chart).getByText("Always the last 7 days").waitFor({ state: "hidden" });
+}
+
 async function driveAnalytics(app) {
   const { page, dir, save, open, note } = app;
   await finishSetup(app);
@@ -360,6 +383,7 @@ async function driveAnalytics(app) {
   const nameOnScreen = (family) => (family === "External" ? "Posted outside the app" : family);
   for (const row of rows) assert.ok(shown.some((text) => text.includes(nameOnScreen(row.split(",")[0]))), `The screen does not show ${row}`);
   await page.getByText("Saved as Claude-vs-Grok-Performance-7d.csv").waitFor();
+  await driveOwnDays(app);
   await driveCharts(app);
 
   await tab(page, "What worked").click();
@@ -479,7 +503,7 @@ export const FEATURES = {
   write: { drive: driveWrite, rust: ["creator::drafts::", "creator::queue::", "creator::saves::"] },
   inbox: { drive: driveInbox, rust: ["growth::first_hour::", "auto_dm::"] },
   discover: { drive: driveDiscover, rust: ["formats::", "growth::"] },
-  analytics: { drive: driveAnalytics, rust: ["analytics::csv::", "analytics::commands::", "analytics::dashboard::", "analytics::sandbox::", "analytics::true_numbers_tests::"] },
+  analytics: { drive: driveAnalytics, rust: ["analytics::chart_days_tests::", "analytics::csv::", "analytics::commands::", "analytics::dashboard::", "analytics::sandbox::", "analytics::true_numbers_tests::"] },
   settings: { drive: driveSettings, rust: ["style::", "storage::repo::"], contract: true },
   design: { drive: driveDesign, rust: [] },
   keyboard: { drive: driveKeyboard, rust: [] },

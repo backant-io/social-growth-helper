@@ -7,11 +7,11 @@
 //! [`BuilderCompleter`] cleanly; ships with a deterministic local planner so the builder works
 //! immediately (and clearly reports route status when `dashboard_builder` is unset per LLM-21).
 
-use super::prompt_words::{chart_name, detect_window_days};
+use super::prompt_words::{chart_name, detect_window_days, follows_the_page, own_days, summary_of};
 use super::sandbox::{execute_widget, WidgetQueryResult};
 use super::spec::{
     parse_untrusted_spec_json, reject_unsafe_payload_text, validate_spec, AggFn, AllowedView,
-    ChartType, FilterOp, SortDir, WidgetFilter, WidgetMetric, WidgetOptions, WidgetSort, WidgetSpec,
+    ChartType, FilterOp, SortDir, WidgetFilter, WidgetMetric, WidgetOptions, WidgetSort, WidgetSpec, MAX_WIDGET_ROWS, MAX_WINDOW_DAYS,
 };
 use crate::error::{AppError, AppResult};
 use crate::llm::router::LlmRouter;
@@ -103,8 +103,10 @@ pub fn builder_system_prompt() -> String {
          Allowed agg values: sum, avg, count, min, max.\n\
          Allowed filter op values: eq, neq, gt, gte, lt, lte, contains, in.\n\
          Allowed views and columns (NEVER reference any other table or raw SQL):\n{}\n\
-         Limits: limit <= 500, window_days <= 365.\n\
-         window_days is null, so that the chart follows the days of the page. Set a number only when the request names a number of days.\n\
+         Limits: limit <= {MAX_WIDGET_ROWS}, window_days <= {MAX_WINDOW_DAYS}. A chart by day or by week needs limit {MAX_WIDGET_ROWS}.\n\
+         window_days is null when the chart follows the days of the page. Set a number only when the request names a time, for example 7 for \"this week\".\n\
+         When you change a chart, keep its window_days. Change it only when the request names a different time, and set null when the request wants the days of the page.\n\
+         For v_analytics_account_overview, window_days is only null, 7 or 30, because X gives no other totals.\n\
          Write title and subtitle in everyday words: post, template, post type, author size. Never write OGC, tier, bundle, delta or edit distance.",
         views.join("\n")
     )
@@ -129,7 +131,7 @@ pub fn reprompt_widget_sync(
     let (spec, summary) = plan_widget_from_prompt(trimmed, current_spec)?;
     validate_spec(&spec)?;
     let preview = execute_widget(conn, profile_id, &spec, window_override_days)?;
-    let summary = format!("Data of the last {} days. {summary}", preview.window_days).trim_end().to_string();
+    let summary = summary_of(&spec, preview.window_days, &summary);
 
     Ok(RepromptResult {
         spec,
@@ -203,17 +205,17 @@ pub async fn reprompt_widget_with_completer(
                 .await
             {
                 Ok(raw_json) => {
-                    let mut spec = parse_untrusted_spec_json(&raw_json)?;
-                    spec.window_days = detect_window_days(&trimmed.to_lowercase()).or(current_spec.and_then(|s| s.window_days));
+                    let spec = parse_untrusted_spec_json(&raw_json)?;
                     let conn = db.lock().unwrap();
                     let preview = execute_widget(&conn, profile_id, &spec, window_override_days)?;
+                    let summary = summary_of(&spec, preview.window_days, "The AI model made this chart.");
                     return Ok(RepromptResult {
                         spec,
                         preview,
                         source_prompt: trimmed.to_string(),
                         generated_by: "dashboard_builder_llm".to_string(),
                         route_status,
-                        summary: "The AI model made this chart.".into(),
+                        summary,
                     });
                 }
                 Err(e) => {
@@ -262,9 +264,12 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             changes.push(chart_name(ct).into());
             adjust_options_for_chart(&mut edited);
         }
-        if let Some(days) = detect_window_days(&lower) {
+        if follows_the_page(&lower) {
+            edited.window_days = None;
+            changes.push("the days of the page".into());
+        } else if let Some(days) = detect_window_days(&lower) {
             edited.window_days = Some(days);
-            changes.push(format!("always the last {days} days"));
+            changes.push(own_days(edited.view, days));
         }
         if let Some(lim) = detect_limit(&lower) {
             edited.limit = lim;
@@ -514,7 +519,7 @@ pub fn plan_widget_from_prompt(prompt: &str, current: Option<&WidgetSpec>) -> Ap
             select_columns: vec![],
             filters: vec![],
             sort: Some(WidgetSort { column: time_col.into(), dir: SortDir::Asc }),
-            limit: 120,
+            limit: MAX_WIDGET_ROWS,
             window_days,
             options: WidgetOptions {
                 subtitle: Some(format!("Grouped by {time_col}{}", if by_model { " and model" } else { "" })),

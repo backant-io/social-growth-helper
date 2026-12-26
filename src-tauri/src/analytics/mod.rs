@@ -4,6 +4,8 @@
 //! (`scout/`, `draft/`, `publish/`) merge cleanly without shared-file churn.
 
 pub mod builder;
+#[cfg(test)]
+mod chart_days_tests;
 pub mod commands;
 pub mod csv;
 pub mod dashboard;

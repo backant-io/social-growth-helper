@@ -84,6 +84,23 @@ describe("the chart window", () => {
     const card = cardOf("Claude vs Grok Performance").textContent;
     expect(card).toContain("9,875");
     expect(card).toContain("Always the last 7 days");
+
+    await press("button", "Change", cardOf("Claude vs Grok Performance"));
+    await type(find("textbox", "What do you want to change?"), "same days as the page");
+    await press("button", "Preview");
+    await press("button", "Save");
+    expect(cardOf("Claude vs Grok Performance").textContent).not.toContain("Always the last");
+  });
+
+  it("does not offer an account total for days that X does not give", async () => {
+    await show(<AnalyticsPage />);
+    await press("button", "Change", cardOf("ImpressionsChange"));
+    await type(find("textbox", "What do you want to change?"), "last 14 days");
+    await press("button", "Preview");
+    expect(find("dialog", "Change: Impressions").textContent).toContain("X gives account totals only for 7 days or 4 weeks");
+    await type(find("textbox", "What do you want to change?"), "last 7 days");
+    await press("button", "Preview");
+    expect(find("region", "Preview").textContent).toMatch(/^Impressions31\.5K7 days to Nov 27/);
   });
 });
 

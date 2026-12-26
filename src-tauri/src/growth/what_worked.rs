@@ -5,7 +5,6 @@
 
 use super::depth::{depth_among, depth_per_1k};
 use super::profiles::hook_kind;
-use crate::drafts::attempts::LATER_THREAD_PARTS;
 use crate::error::{AppError, AppResult};
 use crate::formats::detect::PostMetrics;
 use crate::formats::pipeline::{PostInput, PostSource};
@@ -78,13 +77,13 @@ fn first_hour_answered(conn: &Connection, profile_id: &str, post_id: &str) -> Ap
 
 pub fn load(conn: &Connection, profile_id: &str) -> AppResult<(Vec<OwnPost>, Option<String>)> {
     let handle = crate::analytics::ingest::profile_handle(conn, profile_id)?.unwrap_or_default();
-    let mut st = conn.prepare(&format!(
-        "SELECT s.platform_post_id, s.draft_id, s.impressions, s.likes, s.replies, s.reposts, s.bookmarks, s.age_hours, s.raw_json, s.captured_at
+    let mut st = conn.prepare(
+        "SELECT s.platform_post_id, s.draft_id, known.impressions, known.likes, known.replies, known.reposts, known.bookmarks, s.age_hours, s.raw_json, s.captured_at
          FROM analytics_snapshots s
-         WHERE s.profile_id = ?1 AND s.scope = 'post' AND s.draft_kind IN ('ogc', 'external') AND s.platform_post_id IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM ogc_drafts d WHERE d.published_post_id = s.platform_post_id AND d.id IN ({LATER_THREAD_PARTS}))
-         ORDER BY s.platform_post_id, s.impressions IS NULL, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC"
-    ))?;
+         JOIN v_analytics_post_performance known ON known.profile_id = s.profile_id AND known.platform_post_id = s.platform_post_id
+         WHERE s.profile_id = ?1 AND s.scope = 'post' AND s.draft_kind IN ('ogc', 'external') AND known.draft_kind IN ('ogc', 'external')
+         ORDER BY s.platform_post_id, s.impressions IS NULL, (COALESCE(s.age_hours, 0) >= ?2) DESC, s.captured_at DESC",
+    )?;
     type Row = (String, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<f64>, Option<String>, String);
     let rows: Vec<Row> = st
         .query_map(params![profile_id, MATURE_AGE_HOURS], |r| {

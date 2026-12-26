@@ -93,7 +93,7 @@ describe("Phase 4 analytics frontend", () => {
         { label: 'Hello, "world"', impressions: -5 },
       ],
       row_count: 2,
-      truncated: false,
+      total_rows: 2,
       window_days: 30,
       covers: null,
       executed_view: "v_analytics_post_performance",
@@ -216,7 +216,7 @@ describe("Phase 4 analytics frontend", () => {
     const html = dash.widgets
       .map(({ widget, data }) => (data ? renderToStaticMarkup(createElement(WidgetChartRenderer, { spec: widget.spec, data })) : ""))
       .join(" ");
-    const labels = dash.widgets.map(({ widget, data }) => `${widget.title} ${chartNote(widget.spec, data?.columns ?? [])}`).join(" ");
+    const labels = dash.widgets.map(({ widget, data }) => `${widget.title} ${data ? chartNote(widget.spec, data) : ""}`).join(" ");
     const shown = `${labels} ${html.replace(/<[^>]+>|@\w+/g, " ")}`;
     expect(shown).not.toMatch(/\bogc\b|delta|bundle|\btier\b|edit distance|like\+reply|reply-only|_/i);
     expect(shown).toContain("Reply with a like");

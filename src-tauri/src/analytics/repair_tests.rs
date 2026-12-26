@@ -64,7 +64,7 @@ fn old_empty_values_are_filled_from_the_stored_grid_metrics() {
     assert_eq!(stored(&c, "sweep"), (Some(1700), Some(23), Some(6), None));
     assert_eq!(stored(&c, "empty"), (Some(1640), Some(23), Some(6), Some(2.5)));
     assert_eq!(stored(&c, "known").0, Some(99));
-    assert_eq!(stored(&c, "partial"), (Some(200), None, None, Some(1.5)));
+    assert_eq!(stored(&c, "partial"), (Some(200), None, None, None), "X gave only the likes");
     assert_eq!(stored(&c, "no-grid"), (None, None, None, None));
     assert_eq!(stored(&c, "broken"), (None, None, None, None));
 }

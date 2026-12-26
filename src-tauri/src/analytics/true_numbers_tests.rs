@@ -12,10 +12,10 @@ use crate::util::format_unix;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
-const HOUR: i64 = 3_600;
-const DAY: i64 = 86_400;
+pub(super) const HOUR: i64 = 3_600;
+pub(super) const DAY: i64 = 86_400;
 
-fn sent(conn: &Connection, profile: &str, id: &str, kind: &str, age_secs: i64) {
+pub(super) fn sent(conn: &Connection, profile: &str, id: &str, kind: &str, age_secs: i64) {
     let at = format_unix(now_unix_secs() - age_secs);
     if kind == "ogc" {
         conn.execute(
@@ -35,13 +35,13 @@ fn sent(conn: &Connection, profile: &str, id: &str, kind: &str, age_secs: i64) {
     .unwrap();
 }
 
-struct Reading {
-    age_hours: i64,
-    views: Option<i64>,
-    counters: Option<i64>,
+pub(super) struct Reading {
+    pub age_hours: i64,
+    pub views: Option<i64>,
+    pub counters: Option<i64>,
 }
 
-fn read(conn: &Connection, profile: &str, id: &str, kind: &str, reading: &Reading, read_secs_ago: i64) {
+pub(super) fn read(conn: &Connection, profile: &str, id: &str, kind: &str, reading: &Reading, read_secs_ago: i64) {
     let rate = reading.views.zip(reading.counters).map(|(views, each)| (each * 40_000 / views) as f64 / 100.0);
     conn.execute(
         "INSERT INTO analytics_snapshots (id, profile_id, scope, platform_post_id, draft_kind, draft_id, captured_at, age_hours, impressions, likes, replies, reposts, bookmarks, engagement_rate, raw_json)
@@ -51,12 +51,12 @@ fn read(conn: &Connection, profile: &str, id: &str, kind: &str, reading: &Readin
     .unwrap();
 }
 
-fn sent_and_read(conn: &Connection, profile: &str, id: &str, kind: &str, age_secs: i64, views: i64) {
+pub(super) fn sent_and_read(conn: &Connection, profile: &str, id: &str, kind: &str, age_secs: i64, views: i64) {
     sent(conn, profile, id, kind, age_secs);
     read(conn, profile, id, kind, &Reading { age_hours: age_secs / HOUR, views: Some(views), counters: Some(1) }, 60);
 }
 
-fn starter(conn: &Connection, profile: &str, title: &str, days: u32) -> WidgetQueryResult {
+pub(super) fn starter(conn: &Connection, profile: &str, title: &str, days: u32) -> WidgetQueryResult {
     let layout = ensure_active_layout(conn, profile).unwrap();
     let shown = evaluate_layout(conn, profile, &layout.id, Some(days)).unwrap();
     shown.into_iter().find(|w| w.widget.title == title).and_then(|w| w.data).unwrap_or_else(|| panic!("no data for {title}"))
@@ -130,6 +130,68 @@ fn an_update_removes_the_stored_posts_of_strangers_and_keeps_all_others() {
     assert_eq!(left, ["draft", "mine", "no-author", "no-json"]);
 }
 
+struct OldRate {
+    id: &'static str,
+    views: i64,
+    likes: Option<i64>,
+    replies: Option<i64>,
+    stored: f64,
+    after: Option<f64>,
+}
+
+struct OldChange {
+    id: &'static str,
+    new_follows: Option<i64>,
+    unfollows: Option<i64>,
+    stored: i64,
+    after: Option<i64>,
+}
+
+#[test]
+fn an_update_removes_stored_results_that_counted_an_unknown_number_as_zero() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let before = MIGRATIONS.iter().position(|m| m.name == "analytics_own_numbers").unwrap();
+    storage::migrate(&mut conn, &MIGRATIONS[..before], None).unwrap();
+    conn.execute("INSERT INTO profiles (id, platform, handle, browser_profile_dir, created_at) VALUES ('p', 'x', 'me_demo', '/tmp/p', 't')", []).unwrap();
+    let posts = [
+        OldRate { id: "no counters", views: 500, likes: None, replies: None, stored: 0.0, after: None },
+        OldRate { id: "no replies", views: 800, likes: Some(20), replies: None, stored: 2.5, after: None },
+        OldRate { id: "total of X", views: 800, likes: Some(20), replies: None, stored: 4.0, after: Some(4.0) },
+        OldRate { id: "real zero", views: 500, likes: Some(0), replies: Some(0), stored: 0.0, after: Some(0.0) },
+        OldRate { id: "all counters", views: 800, likes: Some(20), replies: Some(4), stored: 3.0, after: Some(3.0) },
+        OldRate { id: "no views yet", views: 0, likes: Some(0), replies: Some(0), stored: 0.0, after: None },
+    ];
+    for p in &posts {
+        conn.execute(
+            "INSERT INTO analytics_snapshots (id, profile_id, scope, platform_post_id, draft_kind, captured_at, impressions, likes, replies, reposts, engagement_rate) VALUES (?1, 'p', 'post', ?1, 'reply', 't', ?2, ?3, ?4, 0, ?5)",
+            params![p.id, p.views, p.likes, p.replies, p.stored],
+        )
+        .unwrap();
+    }
+    let totals = [
+        OldChange { id: "no unfollows", new_follows: Some(29), unfollows: None, stored: 29, after: None },
+        OldChange { id: "both numbers", new_follows: Some(29), unfollows: Some(4), stored: 25, after: Some(25) },
+        OldChange { id: "change of X", new_follows: None, unfollows: None, stored: 12, after: Some(12) },
+    ];
+    for t in &totals {
+        conn.execute(
+            "INSERT INTO analytics_period_snapshots (id, profile_id, period_days, captured_at, impressions, likes, new_follows, unfollows, follower_delta, engagement_rate) VALUES (?1, 'p', 7, 't', 500, 5, ?2, ?3, ?4, 1.0)",
+            params![t.id, t.new_follows, t.unfollows, t.stored],
+        )
+        .unwrap();
+    }
+    storage::migrate(&mut conn, MIGRATIONS, None).unwrap();
+    for OldRate { id, after, .. } in posts {
+        let stored: Option<f64> = conn.query_row("SELECT engagement_rate FROM analytics_snapshots WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(stored, after, "{id}");
+    }
+    for OldChange { id, after, .. } in totals {
+        let stored: (Option<i64>, Option<f64>) =
+            conn.query_row("SELECT follower_delta, engagement_rate FROM analytics_period_snapshots WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(stored, (after, None), "{id}");
+    }
+}
+
 #[test]
 fn replies_that_were_not_read_yet_have_no_number() {
     let (conn, profile) = db();
@@ -158,6 +220,40 @@ fn a_later_reading_without_views_keeps_the_last_known_views() {
 }
 
 #[test]
+fn what_worked_has_the_same_last_known_counters_as_analytics() {
+    let (conn, profile) = db();
+    for id in ["1", "2", "3", "4", "5"] {
+        sent_and_read(&conn, &profile, id, "ogc", 2 * DAY, 1_000);
+    }
+    conn.execute("UPDATE analytics_snapshots SET replies = 40 WHERE platform_post_id = '1'", []).unwrap();
+    let best = || what_worked::view(&conn, &profile).unwrap().worked;
+    assert_eq!(best()[0].score, Some(20.1));
+
+    let later = |views, likes, hours: i64| {
+        read(&conn, &profile, "1", "ogc", &Reading { age_hours: 48 + hours, views, counters: likes }, 60 - hours);
+        conn.execute("UPDATE analytics_snapshots SET replies = NULL WHERE id = ?1", [format!("s1-{}", 60 - hours)]).unwrap();
+        let in_analytics: (Option<i64>, Option<i64>, Option<i64>) = conn
+            .query_row("SELECT impressions, replies, likes FROM v_analytics_post_performance WHERE platform_post_id = '1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        let shown = &best()[0];
+        assert_eq!((shown.impressions, shown.replies, shown.likes), in_analytics);
+        assert!(shown.score.is_some());
+        in_analytics
+    };
+    assert_eq!(later(Some(1_001), Some(1), 1), (Some(1_001), Some(40), Some(1)));
+    assert_eq!(later(None, Some(6), 2), (Some(1_001), Some(40), Some(6)));
+}
+
+#[test]
+fn a_reply_that_the_app_first_did_not_know_is_not_an_own_post_in_what_worked() {
+    let (conn, profile) = db();
+    sent(&conn, &profile, "1", "reply", 2 * DAY);
+    read(&conn, &profile, "1", "external", &Reading { age_hours: 25, views: Some(100), counters: Some(1) }, 90);
+    read(&conn, &profile, "1", "reply", &Reading { age_hours: 48, views: Some(120), counters: Some(1) }, 60);
+    assert_eq!(what_worked::view(&conn, &profile).unwrap().total_posts, 0);
+}
+
+#[test]
 fn a_counter_that_x_did_not_give_is_empty_and_not_zero() {
     let (conn, profile) = db();
     sent(&conn, &profile, "1", "reply", 2 * HOUR);
@@ -174,7 +270,7 @@ fn a_counter_that_x_did_not_give_is_empty_and_not_zero() {
     assert_eq!(history, (Some(500), None, None));
 }
 
-fn period(conn: &Connection, profile: &str, days: i64, label: &str, delta: Option<i64>, age_days: i64) {
+pub(super) fn period(conn: &Connection, profile: &str, days: i64, label: &str, delta: Option<i64>, age_days: i64) {
     conn.execute(
         "INSERT INTO analytics_period_snapshots (id, profile_id, period_days, period_label, captured_at, impressions, engagements, follower_delta) VALUES (?1, ?2, ?3, ?4, ?5, 31500, 1543, ?6)",
         params![format!("p{days}"), profile, days, label, format_unix(now_unix_secs() - age_days * DAY), delta],
@@ -182,7 +278,7 @@ fn period(conn: &Connection, profile: &str, days: i64, label: &str, delta: Optio
     .unwrap();
 }
 
-fn followers(conn: &Connection, profile: &str, total: i64, age_days: i64) {
+pub(super) fn followers(conn: &Connection, profile: &str, total: i64, age_days: i64) {
     conn.execute(
         "INSERT INTO analytics_snapshots (id, profile_id, scope, captured_at, followers_total) VALUES (?1, ?2, 'account', ?3, ?4)",
         params![format!("f{age_days}"), profile, format_unix(now_unix_secs() - age_days * DAY), total],
@@ -204,8 +300,8 @@ fn each_total_says_which_days_it_covers() {
     let (conn, profile) = db();
     period(&conn, &profile, 7, "7D", Some(12), 40);
     period(&conn, &profile, 30, "4W", None, 1);
-    followers(&conn, &profile, 1_100, 3);
-    followers(&conn, &profile, 1_157, 0);
+    followers(&conn, &profile, 2_100, 3);
+    followers(&conn, &profile, 2_157, 0);
     assert_eq!(covered(&starter(&conn, &profile, "Impressions", 7)), Some((Some(47), 40)), "an old total has its own old dates");
     assert_eq!(covered(&starter(&conn, &profile, "Impressions", 30)), Some((Some(29), 1)), "X gives 28 days");
     assert_eq!(covered(&starter(&conn, &profile, "Replies Published", 30)), Some((Some(30), 0)));
@@ -219,7 +315,7 @@ fn each_total_says_which_days_it_covers() {
 #[test]
 fn a_total_that_x_never_gave_has_no_dates() {
     let (conn, profile) = db();
-    followers(&conn, &profile, 1_157, 0);
+    followers(&conn, &profile, 2_157, 0);
     let data = starter(&conn, &profile, "Impressions", 7);
     assert_eq!((&data.rows[0]["total_impressions"], &data.covers), (&Value::Null, &None));
     let overview = load_period_overview(&conn, &profile, 7).unwrap().unwrap();

@@ -4,10 +4,9 @@
 //! - Only allowlisted `v_analytics_*` views can be queried.
 //! - Every identifier is checked against the view's explicit column allowlist (never interpolated untrusted SQL).
 //! - Always scopes by `profile_id` and `window_days` (<= 365).
-//! - Always bounds result rows (`LIMIT <= 500`).
 //! - Executes under `PRAGMA query_only = ON` so SQLite rejects any mutation even in theory.
 
-use super::spec::{validate_spec, AllowedView, FilterOp, SortDir, WidgetSpec, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS};
+use super::spec::{validate_spec, AllowedView, FilterOp, SortDir, WidgetSort, WidgetSpec, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS};
 use super::schedule::now_unix_secs;
 use super::views::view_time_column;
 use crate::error::{AppError, AppResult};
@@ -21,7 +20,7 @@ pub struct WidgetQueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<BTreeMap<String, serde_json::Value>>,
     pub row_count: usize,
-    pub truncated: bool,
+    pub total_rows: u32,
     pub window_days: u32,
     pub covers: Option<CoveredDays>,
     pub executed_view: String,
@@ -71,6 +70,27 @@ const RANKED_POSTS: &str = "(
         WHERE {scope}
     )
 )";
+
+fn is_gallery(spec: &WidgetSpec) -> bool {
+    spec.view == AllowedView::VAnalyticsWinnersFlops && spec.options.gallery_mode && spec.group_by.is_empty() && spec.metrics.is_empty()
+}
+
+fn sort_of(spec: &WidgetSpec) -> Option<WidgetSort> {
+    let best_first = || is_gallery(spec).then(|| WidgetSort { column: "impressions".into(), dir: SortDir::Desc });
+    let old_to_new = || spec.group_by.first().filter(|column| is_time(column)).map(|column| WidgetSort { column: column.clone(), dir: SortDir::Asc });
+    spec.sort.clone().or_else(best_first).or_else(old_to_new)
+}
+
+fn is_time(column: &str) -> bool {
+    matches!(column, "day" | "week" | "captured_at" | "published_at")
+}
+
+fn rows_that_a_limit_keeps(spec: &WidgetSpec, sort: &WidgetSort) -> Option<String> {
+    if is_gallery(spec) {
+        return Some("MIN(rank_desc, rank_asc)".into());
+    }
+    (sort.dir == SortDir::Asc && is_time(&sort.column)).then(|| format!("{} DESC", sort.column))
+}
 
 fn window_dates(window_days: u32) -> CoveredDays {
     let now = now_unix_secs();
@@ -218,10 +238,13 @@ pub fn execute_widget(
         }
     }
 
-    let mut sql = format!(
-        "SELECT {} FROM {source}",
-        select_parts.join(", "),
-    );
+    let mut sql = format!("SELECT {}, COUNT(*) OVER ()", select_parts.join(", "));
+    let sort = sort_of(spec);
+    let kept = sort.as_ref().and_then(|sort| rows_that_a_limit_keeps(spec, sort));
+    if let (Some(sort), Some(_)) = (&sort, &kept) {
+        sql.push_str(&format!(", {} AS sort_key", sort.column));
+    }
+    sql.push_str(&format!(" FROM {source}"));
     if !where_parts.is_empty() {
         sql.push_str(&format!(" WHERE {}", where_parts.join(" AND ")));
     }
@@ -230,22 +253,21 @@ pub fn execute_widget(
         sql.push_str(&format!(" GROUP BY {}", spec.group_by.join(", ")));
     }
 
-    if let Some(sort) = &spec.sort {
-        let dir = match sort.dir {
-            SortDir::Asc => "ASC",
-            SortDir::Desc => "DESC",
-        };
-        sql.push_str(&format!(" ORDER BY {} {dir}", sort.column));
+    let dir = |sort: &WidgetSort| match sort.dir {
+        SortDir::Asc => "ASC",
+        SortDir::Desc => "DESC",
+    };
+    match (&sort, kept) {
+        (Some(sort), Some(kept)) => sql = format!("SELECT * FROM ({sql} ORDER BY {kept} LIMIT ?) ORDER BY sort_key {}", dir(sort)),
+        (Some(sort), None) => sql.push_str(&format!(" ORDER BY {} {} LIMIT ?", sort.column, dir(sort))),
+        (None, _) => sql.push_str(" LIMIT ?"),
     }
-
-    // Request limit + 1 to accurately report `truncated`.
-    let fetch_limit = (spec.limit as i64) + 1;
-    sql.push_str(" LIMIT ?");
-    params.push(SqlValue::Integer(fetch_limit));
+    params.push(SqlValue::Integer(i64::from(spec.limit)));
 
     let _guard = QueryOnlyGuard::enter(conn)?;
     let mut stmt = conn.prepare(&sql)?;
     let mut rows_out: Vec<BTreeMap<String, serde_json::Value>> = Vec::new();
+    let mut total_rows = 0;
     let mut q_rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     while let Some(row) = q_rows.next()? {
         let mut map = BTreeMap::new();
@@ -254,18 +276,14 @@ pub fn execute_widget(
             map.insert(col.clone(), sql_ref_to_json(v));
         }
         rows_out.push(map);
-    }
-
-    let truncated = rows_out.len() > spec.limit as usize;
-    if truncated {
-        rows_out.truncate(spec.limit as usize);
+        total_rows = row.get(output_columns.len())?;
     }
 
     Ok(WidgetQueryResult {
         columns: output_columns,
         row_count: rows_out.len(),
         rows: rows_out,
-        truncated,
+        total_rows,
         window_days,
         covers,
         executed_view: spec.view.sql_name().to_string(),

@@ -29,6 +29,8 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
 
 const PREVIEW_STORAGE_KEY = "sgh-analytics-preview-v4";
 
+const MAX_WIDGET_ROWS = 1464;
+
 const PREVIEW_BUILDER_ROUTE: BuilderRouteStatus = {
   configured: false,
   provider_type: null,
@@ -390,7 +392,7 @@ function starterWidgetSpecs(): Array<{ title: string; spec: WidgetSpec; position
         select_columns: [],
         filters: [],
         sort: { column: "day", dir: "asc" },
-        limit: 120,
+        limit: MAX_WIDGET_ROWS,
         window_days: null,
         options: { subtitle: "Impressions of each day by AI model", x_field: "day", y_field: "impressions", series_field: "model_family", format: "number" },
       },
@@ -631,13 +633,16 @@ export function validatePreviewSpec(rawJson: string): WidgetSpec {
   }
   const spec = parsed as unknown as WidgetSpec;
   if (!spec.title?.trim()) throw new Error("widget title is required");
-  if ((spec.limit ?? 50) > 500 || (spec.limit ?? 50) < 1) throw new Error("widget row limit must be 1..500");
+  if ((spec.limit ?? 50) > MAX_WIDGET_ROWS || (spec.limit ?? 50) < 1) throw new Error(`widget row limit must be 1..${MAX_WIDGET_ROWS}`);
   spec.window_days ??= null;
   if ((spec.window_days ?? 30) > 365 || (spec.window_days ?? 30) < 1) throw new Error("widget window_days must be 1..365");
   return spec;
 }
 
 export function evaluatePreviewSpec(spec: WidgetSpec, windowDays?: number): WidgetQueryResult {
+  if (spec.view === "v_analytics_account_overview" && ![null, 7, 28, 30].includes(spec.window_days)) {
+    throw new Error("X gives account totals only for 7 days or 4 weeks. Ask for one of them, or for the days of the page.");
+  }
   const effWindow = spec.window_days ?? windowDays ?? 30;
   let rows = rowsForPreviewView(spec.view, effWindow);
   if (spec.view === "v_analytics_account_overview") {
@@ -726,14 +731,15 @@ export function evaluatePreviewSpec(spec: WidgetSpec, windowDays?: number): Widg
   }
 
   const lim = spec.limit ?? 50;
-  const truncated = outRows.length > lim;
-  outRows = outRows.slice(0, lim);
+  const totalRows = outRows.length;
+  const isOldToNew = spec.sort?.dir === "asc" && (spec.sort.column === "day" || spec.sort.column === "week");
+  outRows = isOldToNew ? outRows.slice(-lim) : outRows.slice(0, lim);
 
   return {
     columns,
     rows: outRows,
     row_count: outRows.length,
-    truncated,
+    total_rows: totalRows,
     window_days: effWindow,
     covers: previewCovers(spec, effWindow),
     executed_view: spec.view,
@@ -768,7 +774,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
     spec = JSON.parse(JSON.stringify(currentSpec)) as WidgetSpec;
     const ct = detectChart();
     if (ct) spec.chart_type = ct;
-    spec.window_days = days ?? spec.window_days;
+    spec.window_days = /same days as the page|follow .*the page/.test(lower) ? null : (days ?? spec.window_days);
     if (/claude only|only claude|filter to claude/.test(lower)) {
       spec.filters = [...spec.filters.filter((f) => f.column !== "model_family"), { column: "model_family", op: "eq", value: "Claude" }];
     }
@@ -818,7 +824,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
       select_columns: [],
       filters: lower.includes("reply") ? [{ column: "draft_kind", op: "eq", value: "reply" }] : [],
       sort: { column: timeCol, dir: "asc" },
-      limit: 120,
+      limit: MAX_WIDGET_ROWS,
       window_days: days,
       options: { x_field: timeCol, y_field: "impressions", series_field: "model_family", subtitle: `Grouped by ${timeCol} and model` },
     };
@@ -848,7 +854,7 @@ function previewReprompt(prompt: string, currentSpec: WidgetSpec | null, windowD
     source_prompt: trimmed,
     generated_by: "local_planner",
     route_status: PREVIEW_BUILDER_ROUTE,
-    summary: `Data of the last ${preview.window_days} days.`,
+    summary: spec.view === "v_analytics_account_overview" ? "" : `Data of the last ${preview.window_days} days.`,
   };
 }
 

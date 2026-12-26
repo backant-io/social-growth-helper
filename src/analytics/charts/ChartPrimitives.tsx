@@ -482,10 +482,22 @@ function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult 
   );
 }
 
-export function chartNote(spec: WidgetSpec, columns: string[]): string {
-  const valueField = pickField(spec.options.value_field ?? spec.options.y_field, columns, columns.length - 1);
+function daysNote(spec: WidgetSpec, data: WidgetQueryResult): string | null {
+  if (spec.view === "v_analytics_account_overview") return coveredNote(data.covers);
+  if (spec.window_days === null) return null;
+  return spec.window_days === 1 ? "Always the last day" : `Always the last ${spec.window_days} days`;
+}
+
+function missingRowsNote(spec: WidgetSpec, data: WidgetQueryResult): string | null {
+  if (data.total_rows <= data.row_count) return null;
+  const order = spec.sort?.column ?? spec.group_by[0];
+  return order === "day" || order === "week" ? "Older days are not shown" : `Shows ${data.row_count} of ${data.total_rows}`;
+}
+
+export function chartNote(spec: WidgetSpec, data: WidgetQueryResult): string {
+  const valueField = pickField(spec.options.value_field ?? spec.options.y_field, data.columns, data.columns.length - 1);
   const what = spec.options.subtitle || (spec.chart_type === "table" ? null : sentenceCase(measureLabel(spec, valueField)));
-  return [what, spec.window_days === null ? null : `Always the last ${spec.window_days} days`].filter(Boolean).join(" · ");
+  return [what, daysNote(spec, data), missingRowsNote(spec, data)].filter(Boolean).join(" · ");
 }
 
 export function WidgetChartRenderer({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {

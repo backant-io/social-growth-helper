@@ -6,7 +6,9 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_WIDGET_ROWS: u32 = 500;
+pub const MAX_WIDGET_ROWS: u32 = MODEL_FAMILIES * (MAX_WINDOW_DAYS + 1);
+const MODEL_FAMILIES: u32 = 4;
+const ACCOUNT_TOTAL_DAYS: [u32; 3] = [7, 28, 30];
 pub const DEFAULT_WIDGET_ROWS: u32 = 50;
 pub const MAX_WINDOW_DAYS: u32 = 365;
 pub const DEFAULT_WINDOW_DAYS: u32 = 30;
@@ -322,6 +324,11 @@ pub fn validate_spec(spec: &WidgetSpec) -> AppResult<()> {
         return Err(AppError::Validation(format!(
             "widget window_days must be between 1 and {MAX_WINDOW_DAYS}"
         )));
+    }
+    if spec.view == AllowedView::VAnalyticsAccountOverview && spec.window_days.is_some_and(|days| !ACCOUNT_TOTAL_DAYS.contains(&days)) {
+        return Err(AppError::Validation(
+            "X gives account totals only for 7 days or 4 weeks. Ask for one of them, or for the days of the page.".into(),
+        ));
     }
     if spec.filters.len() > MAX_FILTERS {
         return Err(AppError::Validation(format!(

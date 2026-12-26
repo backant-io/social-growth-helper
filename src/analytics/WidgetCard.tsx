@@ -169,7 +169,7 @@ export function WidgetCard({
             <h3 className={`leading-snug ${tile && !customizeMode ? "text-sm text-zinc-600 dark:text-zinc-400" : "text-sm font-medium"}`}>
               {widget.title}
             </h3>
-            {data && widget.spec.chart_type !== "kpi" && <p className="mt-0.5 text-xs text-zinc-500">{chartNote(widget.spec, data.columns)}</p>}
+            {data && widget.spec.chart_type !== "kpi" && <p className="mt-0.5 text-xs text-zinc-500">{chartNote(widget.spec, data)}</p>}
           </div>
         </div>
 

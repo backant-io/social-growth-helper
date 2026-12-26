@@ -101,7 +101,7 @@ export function RepromptBuilderModal({
             aria-label={draftSpec ? "What do you want to change?" : "What do you want to see?"}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder={draftSpec ? 'Change it, for example "only Claude" or "last 7 days"' : "What do you want to see?"}
+            placeholder={draftSpec ? `Change it, for example "only Claude" or "${draftSpec.window_days === null ? "last 7 days" : "same days as the page"}"` : "What do you want to see?"}
             className={`${field} flex-1`}
           />
           <button type="submit" disabled={busy || !prompt.trim()} className={btn}>
@@ -135,7 +135,7 @@ export function RepromptBuilderModal({
           <section aria-label="Preview" className="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
             <div>
               <h3 className="text-sm font-medium">{draftSpec.title}</h3>
-              {draftSpec.chart_type !== "kpi" && <p className="mt-0.5 text-xs text-zinc-500">{chartNote(draftSpec, previewData.columns)}</p>}
+              {draftSpec.chart_type !== "kpi" && <p className="mt-0.5 text-xs text-zinc-500">{chartNote(draftSpec, previewData)}</p>}
               {summary && <p className="mt-0.5 text-xs text-zinc-500">{summary}</p>}
             </div>
             <WidgetChartRenderer spec={draftSpec} data={previewData} />

@@ -103,7 +103,7 @@ export interface WidgetQueryResult {
   columns: string[];
   rows: Array<Record<string, unknown>>;
   row_count: number;
-  truncated: boolean;
+  total_rows: number;
   window_days: number;
   covers: CoveredDays | null;
   executed_view: string;

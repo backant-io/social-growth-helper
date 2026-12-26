@@ -2,7 +2,7 @@
 
 use super::spec::{
     AggFn, AllowedView, ChartType, FilterOp, SortDir, WidgetFilter, WidgetMetric, WidgetOptions,
-    WidgetPosition, WidgetSort, WidgetSpec,
+    WidgetPosition, WidgetSort, WidgetSpec, MAX_WIDGET_ROWS,
 };
 
 #[derive(Debug, Clone)]
@@ -200,7 +200,7 @@ pub fn starter_widgets() -> Vec<StarterWidgetDef> {
                 select_columns: vec![],
                 filters: vec![],
                 sort: Some(WidgetSort { column: "day".into(), dir: SortDir::Asc }),
-                limit: 120,
+                limit: MAX_WIDGET_ROWS,
                 window_days: None,
                 options: WidgetOptions {
                     subtitle: Some("Impressions of each day by AI model".into()),

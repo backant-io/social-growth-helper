@@ -11,8 +11,12 @@ function chart(chart_type: ChartType, metrics: WidgetMetric[], options: WidgetSp
   return { title: "T", view: "v_analytics_by_model", chart_type, group_by: [], metrics, select_columns: [], filters: [], sort: null, limit: 10, window_days: null, options };
 }
 
+function result(rows: Array<Record<string, unknown>>, more: Partial<WidgetQueryResult> = {}): WidgetQueryResult {
+  return { columns: Object.keys(rows[0] ?? {}), rows, row_count: rows.length, total_rows: rows.length, window_days: 30, covers: null, executed_view: "", ...more };
+}
+
 function draw(spec: WidgetSpec, rows: Array<Record<string, unknown>>, covers: WidgetQueryResult["covers"] = null): Document {
-  const data: WidgetQueryResult = { columns: Object.keys(rows[0] ?? {}), rows, row_count: rows.length, truncated: false, window_days: 30, covers, executed_view: "" };
+  const data = result(rows, { covers });
   return new DOMParser().parseFromString(renderToStaticMarkup(createElement(WidgetChartRenderer, { spec, data })), "text/html");
 }
 
@@ -95,10 +99,23 @@ it("gives each kind of number one format", () => {
 });
 
 it("says what the numbers of a chart are, also when the chart has no text of its own", () => {
-  const columns = ["model_family", "avg_impressions"];
-  expect(chartNote(chart("bar", averages, { y_field: "avg_impressions" }), columns)).toBe("Average impressions");
-  expect(chartNote({ ...chart("bar", averages, { subtitle: "Results of replies" }), window_days: 7 }, columns)).toBe("Results of replies · Always the last 7 days");
+  const data = result([{ model_family: "Claude", avg_impressions: 5 }]);
+  expect(chartNote(chart("bar", averages, { y_field: "avg_impressions" }), data)).toBe("Average impressions");
+  expect(chartNote({ ...chart("bar", averages, { subtitle: "Results of replies" }), window_days: 7 }, data)).toBe("Results of replies · Always the last 7 days");
   expect([...draw(chart("table", averages), [{ avg_impressions: 5, posts: 1 }]).querySelectorAll("th")].map((head) => head.textContent)).toEqual(["Average impressions", "Posts"]);
+});
+
+it("says that a chart does not show all rows", () => {
+  const gallery = chart("table", [], { subtitle: "Best and weakest", gallery_mode: true });
+  expect(chartNote(gallery, result([{ tier: "winner" }, { tier: "flop" }], { total_rows: 42 }))).toBe("Best and weakest · Shows 2 of 42");
+  const trend: WidgetSpec = { ...chart("line", averages, { subtitle: "Each day" }), group_by: ["day"], window_days: 90 };
+  expect(chartNote(trend, result([{ day: "2026-11-05" }], { total_rows: 90 }))).toBe("Each day · Always the last 90 days · Older days are not shown");
+});
+
+it("says the days that X gave for an account total, not the days of the request", () => {
+  const total: WidgetSpec = { ...chart("bar", [metric("impressions", "latest", "impressions")]), view: "v_analytics_account_overview", window_days: 30 };
+  const covers = { since: "2025-10-30T10:00:00Z", until: "2025-11-27T10:00:00Z" };
+  expect(chartNote(total, result([{ impressions: 5 }], { covers }))).toBe("Impressions · 28 days to Nov 27, 2025");
 });
 
 it("has one name for posts from outside the app", () => {
