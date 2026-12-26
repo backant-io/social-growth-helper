@@ -25,3 +25,5 @@ pub mod transient;
 
 #[cfg(test)]
 mod outcome_tests;
+#[cfg(test)]
+mod skip_tests;

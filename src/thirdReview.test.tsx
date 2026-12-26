@@ -41,7 +41,6 @@ for (const start of ["unconfirmed", "failed"]) it(`a ${start} quote goes out as 
   let sentAs: unknown = null;
   invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
     if (cmd === "publish_is_not_on_x") { d.status = "failed"; d.unknown_result = null; return; }
-    if (cmd === "draft_check") return [];
     if (cmd === "publish_draft") { sentAs = a.confirmedMode; d.status = "published"; return; }
     return { ...d };
   });
@@ -95,7 +94,7 @@ it("the list shows each unknown and failed post, and sends a quote as a quote on
   await press(el, "Try again");
   expect(published).toEqual([]);
   await press(el, "Post");
-  expect(published).toEqual([["publish_draft", { draftId: "d1", confirmedText: "my words", confirmedMode: "quote", repeatOk: false }]]);
+  expect(published).toEqual([["publish_draft", { draftId: "d1", confirmedText: "my words", confirmedMode: "quote", alsoLike: false, repeatOk: false }]]);
 });
 
 it("the strip is not there when nothing waits", async () => {

@@ -68,6 +68,7 @@ export function postAsQueueItem(post: PlainPost): QueueItem {
     draft_status: null,
     draft_error: null,
     draft_published_url: null,
+    reposted: false,
     created_at: post.postedAt ?? "",
   };
 }

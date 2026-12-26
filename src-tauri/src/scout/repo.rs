@@ -306,6 +306,7 @@ pub struct QueueItem {
     pub draft_status: Option<String>,
     pub draft_error: Option<String>,
     pub draft_published_url: Option<String>,
+    pub reposted: bool,
     pub created_at: String,
 }
 
@@ -317,7 +318,10 @@ pub fn queue(conn: &Connection, profile_id: &str, threshold: f64, now_unix: i64,
                 o.id, o.platform_post_id, o.author_handle, o.text, o.has_media, o.metrics_at_capture_json, o.posted_at,
                 e.outlier_score, e.breakout_flags_json, o.author_followers, o.author_verified, o.media_json,
                 d.id, COALESCE(d.edited_text, d.initial_text), d.status, d.error_message, d.published_url,
-                o.author_display_name, o.author_avatar_url
+                o.author_display_name, o.author_avatar_url,
+                COALESCE((SELECT a.action FROM action_events a
+                          WHERE a.profile_id = o.profile_id AND a.platform_post_id = o.platform_post_id AND a.ok = 1 AND a.action IN ('repost', 'unrepost')
+                          ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) = 'repost', 0)
          FROM scout_evaluations e
          JOIN observed_posts o ON o.id = e.observed_post_id
          LEFT JOIN reply_drafts d ON d.id = (
@@ -367,6 +371,7 @@ pub fn queue(conn: &Connection, profile_id: &str, threshold: f64, now_unix: i64,
             draft_status: r.get(22)?,
             draft_error: r.get(23)?,
             draft_published_url: r.get(24)?,
+            reposted: r.get(27)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -376,11 +381,15 @@ pub fn dismiss(conn: &Connection, evaluation_id: &str, reason: &str) -> AppResul
     if !DISMISS_REASONS.contains(&reason) {
         return Err(AppError::Validation(format!("unknown dismiss reason \"{reason}\"")));
     }
+    let goes_out: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM reply_drafts WHERE evaluation_id = ?1 AND status IN ('queued_for_publish', 'publishing'))", [evaluation_id], |r| r.get(0))?;
+    if goes_out {
+        return Err(AppError::Validation("Your reply to this post goes out now.".into()));
+    }
     let n = conn.execute("UPDATE scout_evaluations SET status = 'dismissed', dismiss_reason = ?2 WHERE id = ?1 AND status IN ('queued', 'drafted')", params![evaluation_id, reason])?;
     if n == 0 {
         return Err(AppError::Validation("that queue entry is already handled".into()));
     }
-    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status = 'draft'", [evaluation_id])?;
+    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status IN ('draft', 'failed')", [evaluation_id])?;
     Ok(())
 }
 

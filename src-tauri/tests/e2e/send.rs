@@ -40,6 +40,7 @@ pub async fn reply_from_scout(d: Desk) {
     let view = finished(&d, &id).await;
     let post = d.x.sent_one_time(text).await;
     assert_eq!(post["reply_to"], target);
+    assert_eq!(d.x.clicks("like").await, 0, "the app likes a post only when the user asks for it");
     shows_posted(&view, &post);
 }
 

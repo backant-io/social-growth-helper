@@ -152,12 +152,12 @@ pub fn spawn_worker(app: &AppHandle) {
 /// The user pressed Publish and confirmed the exact text. Queues the whole approved bundle
 /// on the separate invisible publish browser (sharing cookies/profile state with the Scout browser).
 #[tauri::command]
-pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode, repeat_ok: Option<bool>) -> AppResult<()> {
+pub async fn publish_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, confirmed_text: String, confirmed_mode: TextMode, also_like: Option<bool>, repeat_ok: Option<bool>) -> AppResult<()> {
     let _turn = p3.wait_for_publish_turn().await;
     let alive = p3.publish.keep_alive(&draft_id);
     let approval = {
         let db = state.db.lock().unwrap();
-        gate::approve_confirmed(&db, &state.profile_id, &draft_id, &gate::Confirmed { text: confirmed_text, mode: confirmed_mode, repeat_ok: repeat_ok.unwrap_or(false) }, p3.kill.is_engaged())?
+        gate::approve_confirmed(&db, &state.profile_id, &draft_id, &gate::Confirmed { text: confirmed_text, mode: confirmed_mode, also_like: also_like.unwrap_or(false), repeat_ok: repeat_ok.unwrap_or(false) }, p3.kill.is_engaged())?
     };
     if let Err(e) = crate::commands::ensure_publish_browser_ready(&state).await {
         outcome::close_approval(&state.db.lock().unwrap(), &state.profile_id, &approval, &e.to_string())?;

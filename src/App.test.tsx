@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { SECTIONS } from "./components/sections";
 import { api } from "./lib/api";
 import { resetCompose } from "./pages/write/compose";
+import { p3 } from "./phase3/api";
+import { forgetAllReplies } from "./phase3/replies";
 import { clearScreen, find, key, press, settle, show, type } from "./test/screen";
 
 const title = () => document.querySelector("main h1")?.textContent;
@@ -61,5 +63,23 @@ describe("the app", () => {
     await press("button", "Skip setup and explore");
     expect(title()).toBe("Today");
     find("button", "Finish setup");
+  });
+});
+
+describe("a page change", () => {
+  beforeEach(() => forgetAllReplies());
+
+  it.each([["2", "Scout"], ["4", "Inbox"]])("with Cmd+1 and Cmd+%s keeps and stores the reply that the user types in %s", async (number, page) => {
+    const stored = vi.spyOn(p3, "draftSaveEdit");
+    const field = () => document.querySelector<HTMLTextAreaElement>("main article textarea")!;
+    await show(<App />);
+    await key(document.body, { key: number, metaKey: true });
+    expect(title()).toBe(page);
+    await type(field(), "My own reply, typed by hand.");
+    await key(field(), { key: "1", metaKey: true });
+    expect(title()).toBe("Today");
+    expect(stored.mock.calls.map(([, text]) => text)).toEqual(["My own reply, typed by hand."]);
+    await key(document.body, { key: number, metaKey: true });
+    expect(field().value).toBe("My own reply, typed by hand.");
   });
 });

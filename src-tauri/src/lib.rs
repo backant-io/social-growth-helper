@@ -235,7 +235,6 @@ pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
             drafts::commands::draft_select_variant,
             drafts::commands::draft_set_mode,
             drafts::commands::draft_discard,
-            drafts::commands::draft_check,
             drafts::commands::draft_generate,
             drafts::commands::draft_model_options,
             replyvoice::commands::reply_voice_get,

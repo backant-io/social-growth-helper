@@ -85,6 +85,7 @@ const mem = {
       draft_status: null,
       draft_error: null,
       draft_published_url: null,
+      reposted: false,
       created_at: now(),
     },
     {
@@ -117,6 +118,7 @@ const mem = {
       draft_status: null,
       draft_error: null,
       draft_published_url: null,
+      reposted: false,
       created_at: now(),
     },
   ] as QueueItem[],
@@ -153,7 +155,7 @@ function mockDraft(item: QueueItem): DraftView {
     edit_distance: 0,
     tone_tag: "direct",
     model_used: "preview",
-    actions: ["like", "reply"],
+    actions: ["reply"],
     status: "draft",
     error_message: null,
     published_url: null,
@@ -214,7 +216,7 @@ export const p3 = {
     return mem.queue.filter((q) => q.score >= mem.threshold && q.draft_status !== "published" && q.draft_status !== "queued_for_publish" && q.draft_status !== "publishing");
   },
   async scoutDismiss(evaluationId: string, reason: string): Promise<void> {
-    if (inTauri()) return call("scout_dismiss", { evaluationId, reason });
+    if (inTauri()) return call<void>("scout_dismiss", { evaluationId, reason }).finally(refreshNeedsAnswer);
     mem.queue = mem.queue.filter((q) => q.evaluation_id !== evaluationId);
   },
   async setThreshold(threshold: number): Promise<number> {
@@ -255,21 +257,16 @@ export const p3 = {
     if (inTauri()) return call("draft_select_variant", { draftId, variantId });
     const d = mem.drafts.get(draftId)!;
     const v = d.variants.find((x) => x.id === variantId)!;
-    return put({ ...d, edited_text: v.text, tone_tag: v.tone });
+    return put({ ...d, initial_text: v.text, edited_text: v.text, tone_tag: v.tone });
   },
   async draftSetMode(draftId: string, mode: ComposeMode): Promise<DraftView> {
     if (inTauri()) return call("draft_set_mode", { draftId, mode });
     const d = await p3.draftGet(draftId);
-    return put({ ...d, kind: mode, actions: mode === "quote" ? ["quote"] : ["like", "reply"] });
+    return put({ ...d, kind: mode, actions: [mode] });
   },
   async draftDiscard(draftId: string, reason: string | null): Promise<void> {
     if (inTauri()) return call("draft_discard", { draftId, reason });
     mem.drafts.delete(draftId);
-  },
-  async draftCheck(draftId: string): Promise<string[]> {
-    if (inTauri()) return call("draft_check", { draftId });
-    const d = mem.drafts.get(draftId)!;
-    return [...d.edited_text].length > 280 ? ["The text is longer than 280 characters."] : [];
   },
   async draftGenerate(draftId: string, instruction: string | null, model: string | null): Promise<DraftView> {
     if (inTauri()) return call("draft_generate", { draftId, instruction, model });
@@ -277,19 +274,21 @@ export const p3 = {
     const n = d.variants.length + 1;
     const text = instruction === "shorter" ? d.edited_text.split(".")[0] + "." : `${d.edited_text} (${instruction ?? "fresh"} ${n})`;
     const variant = { id: `${d.id}-${n}`, text, tone: instruction ?? "fresh", model_used: model ?? "preview" };
-    return put({ ...d, variants: [...d.variants, variant], edited_text: text });
+    return put({ ...d, variants: [...d.variants, variant], initial_text: text, edited_text: text });
   },
 
-  async publishDraft(draftId: string, confirmedText: string, confirmedMode: ComposeMode): Promise<void> {
-    if (inTauri()) return askBeforeRepeat((repeatOk) => call<void>("publish_draft", { draftId, confirmedText, confirmedMode, repeatOk })).finally(refreshNeedsAnswer);
+  async publishDraft(draftId: string, confirmedText: string, confirmedMode: ComposeMode, alsoLike = false): Promise<void> {
+    if (inTauri()) return askBeforeRepeat((repeatOk) => call<void>("publish_draft", { draftId, confirmedText, confirmedMode, alsoLike, repeatOk })).finally(refreshNeedsAnswer);
     const d = mem.drafts.get(draftId)!;
     const url = "https://x.com/i/status/9001";
+    const actions: ActionName[] = alsoLike ? ["like", confirmedMode] : [confirmedMode];
     put({
       ...d,
+      actions,
       edited_text: confirmedText,
       status: "published",
       published_url: url,
-      steps: d.actions.map((a) => ({ action: a, status: "done", detail: null })),
+      steps: actions.map((a) => ({ action: a, status: "done", detail: null })),
     });
     mem.onSent.get(draftId)?.();
     const q = mem.queue.find((item) => item.evaluation_id === d.evaluation_id);
@@ -302,6 +301,7 @@ export const p3 = {
   },
   async engage(observedPostId: string, action: ActionName, undo: boolean): Promise<JobResult> {
     if (inTauri()) return call("engage_action", { observedPostId, action, undo });
+    if (action === "repost") mem.queue = mem.queue.map((q) => (q.post.observed_id === observedPostId ? { ...q, reposted: !undo } : q));
     return { ok: true, message: null, published_post_id: null };
   },
   async actionState(observedPostId: string, refresh: boolean): Promise<PostActionState> {

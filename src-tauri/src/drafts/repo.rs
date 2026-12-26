@@ -160,7 +160,7 @@ pub fn create(conn: &Connection, profile_id: &str, observed_post_id: &str, evalu
     conn.execute(
         "INSERT INTO reply_drafts (id, profile_id, observed_post_id, evaluation_id, initial_text, edited_text, model_used,
             style_guide_version, draft_kind, actions_json, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, '', '', '', ?5, 'reply', '[\"like\",\"reply\"]', 'draft', ?6)",
+         VALUES (?1, ?2, ?3, ?4, '', '', '', ?5, 'reply', '[\"reply\"]', 'draft', ?6)",
         params![id, profile_id, observed_post_id, evaluation_id, style.version, now_rfc3339()],
     )?;
     if let Some(e) = evaluation_id {
@@ -229,6 +229,14 @@ pub fn select_variant(conn: &Connection, draft_id: &str, variant_id: &str) -> Ap
     Ok(())
 }
 
+pub fn replace_unchanged_text(conn: &Connection, draft_id: &str, variant_id: &str, seen: &str) -> AppResult<()> {
+    let is_unchanged = conn.query_row("SELECT edited_text = ?2 AND status IN ('draft', 'failed') FROM reply_drafts WHERE id = ?1", [draft_id, seen], |r| r.get(0))?;
+    if is_unchanged {
+        select_variant(conn, draft_id, variant_id)?;
+    }
+    Ok(())
+}
+
 /// Saves the user's edits. The distance to the generated text is kept current (DRF-07).
 pub fn save_edit(conn: &Connection, draft_id: &str, text: &str) -> AppResult<i64> {
     require_editable(conn, draft_id)?;
@@ -251,7 +259,7 @@ pub fn set_actions(conn: &Connection, draft_id: &str, actions: &[String]) -> App
 
 pub fn set_mode(conn: &Connection, draft_id: &str, mode: bundle::TextMode) -> AppResult<()> {
     if bundle::draft_kind(&bundle_of(conn, draft_id)?) != mode.as_str() {
-        set_actions(conn, draft_id, &mode.actions().iter().map(|a| a.to_string()).collect::<Vec<_>>())?;
+        set_actions(conn, draft_id, &[mode.as_str().to_string()])?;
     }
     Ok(())
 }
@@ -282,15 +290,6 @@ pub fn bundle_of(conn: &Connection, draft_id: &str) -> AppResult<Vec<ActionKind>
         .ok_or_else(|| AppError::Validation("draft not found".into()))?;
     let names: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
     bundle::normalize(&names)
-}
-
-pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
-    let mut st = conn.prepare(
-        "SELECT edited_text FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0)
-         ORDER BY published_at DESC LIMIT ?2",
-    )?;
-    let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {

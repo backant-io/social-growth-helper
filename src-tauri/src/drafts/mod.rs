@@ -12,3 +12,5 @@ pub mod repo;
 
 #[cfg(test)]
 mod answer_tests;
+#[cfg(test)]
+mod own_text_tests;
