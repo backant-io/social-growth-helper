@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Calm status when Scout / View on X needs the user to sign in once in the managed window.
-pub const NEED_X_LOGIN: &str = "Log in to X in the app window, then try again.";
+pub const NEED_X_LOGIN: &str = "Sign in to X in the X window, then try again.";
 
 /// X's login flow; open this when the managed profile has no usable session.
 pub const X_LOGIN_URL: &str = "https://x.com/i/flow/login";

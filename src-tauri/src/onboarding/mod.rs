@@ -113,7 +113,9 @@ mod tests {
     #[test]
     fn gate_blocks_until_acknowledged() {
         let (_d, c) = conn();
-        assert!(matches!(require_acknowledged(&c), Err(AppError::RulesNotAcknowledged)));
+        let refused = require_acknowledged(&c).unwrap_err();
+        assert!(matches!(refused, AppError::RulesNotAcknowledged));
+        assert_eq!(refused.to_string(), "Finish the setup first. The app reads and posts on X only after you confirm the rules.");
         assert!(acknowledge(&c, NOTICE_VERSION, false).is_err(), "checkbox is mandatory");
         assert!(!rules_status(&c).unwrap().acknowledged);
         let s = acknowledge(&c, NOTICE_VERSION, true).unwrap();

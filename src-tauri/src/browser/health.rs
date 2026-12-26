@@ -56,7 +56,7 @@ impl BrowserState {
             Self::Closed => "The X window is closed.",
             Self::Crashed => "The X window closed unexpectedly. Relaunch it to continue.",
             Self::Ready => "X is ready.",
-            Self::LoggedOut => "You are logged out of X. Log in in the X window.",
+            Self::LoggedOut => "Sign in to X in the X window.",
             Self::Challenge => "X is showing a challenge. Complete it yourself in the X window.",
             Self::Suspended => "X says this account is suspended. Nothing will run until that is resolved on X.",
             Self::Locked => "X says this account is locked. Unlock it yourself in the X window.",

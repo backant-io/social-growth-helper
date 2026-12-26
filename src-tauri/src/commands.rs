@@ -537,16 +537,13 @@ pub async fn ensure_scout_browser_ready(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-/// Opens the dedicated X Chrome window. Blocked until the rules of engagement are acknowledged, because
-/// the next step is logging in and working inside X. When the managed profile has no usable login, opens
-/// the login page and returns a calm status so Settings / Scout can show it.
 #[tauri::command]
-pub async fn browser_launch_x(app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
+pub async fn browser_launch_x(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     if x_login_is_usable(&state).await {
-        return ensure_x_browser_open(&app, &state).await;
+        ensure_x_browser_open(&app, &state).await?;
+        return Ok(());
     }
-    open_x_for_login(&app, &state).await?;
-    Err(AppError::Validation(NEED_X_LOGIN.into()))
+    open_x_for_login(&app, &state).await
 }
 
 const MAIN_WINDOW: &str = "main";

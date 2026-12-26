@@ -128,8 +128,8 @@ impl Desk {
     }
 
     pub async fn log_in(&self) {
-        let refused = self.try_call("browser_launch_x", json!({})).await.expect_err("no login exists");
-        assert!(refused.contains("Log in to X"), "{refused}");
+        self.call("browser_launch_x", json!({})).await;
+        assert_eq!(self.call("browser_info", json!({})).await["x_logged_in"], false, "the login is open and nobody signed in");
         let state = self.state();
         let button = until("the login button", 20, || async { place(&*state.browser.lock().await, "LoginForm_Login_Button").await }).await;
         state.browser.lock().await.click_point(button.0, button.1).await.expect("the click on Log in");
