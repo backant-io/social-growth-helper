@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
 import { btn, danger, Disclosure, EmptyBlock, link, list, LoadingBlock, muted } from "../../components/ui";
 import { XPostCard } from "../../components/XPostCard";
@@ -11,7 +11,6 @@ import { ReplyBox } from "../../phase3/ReplyBox";
 
 const EVENTS = ["publish:update", "growth:first_hour", "inbox:updated"];
 const CHECK_EVENTS = ["scout:finished", WINDOW_FOCUS];
-const loadItems = () => inboxApi().list();
 const loadCompletion = () => p3.completionStatus();
 
 function WaitingCard({ item, canDraft, onChanged, onDismiss }: { item: InboxItem; canDraft: boolean; onChanged: () => void; onDismiss: () => void }) {
@@ -29,7 +28,31 @@ function WaitingCard({ item, canDraft, onChanged, onDismiss }: { item: InboxItem
   );
 }
 
+function SkippedRow({ item, onUndo }: { item: InboxItem; onUndo: () => void }) {
+  return (
+    <li className="flex items-center justify-between gap-3 px-4 py-3">
+      <p role="status" className={`min-w-0 truncate text-sm ${muted}`}>
+        Skipped {item.author_name ?? `@${item.handle}`}.
+      </p>
+      <button type="button" className={btn} onClick={onUndo}>
+        Undo
+      </button>
+    </li>
+  );
+}
+
+function newOnesBelow(items: InboxItem[], shown: readonly string[]): InboxItem[] {
+  const known = shown.flatMap((id) => items.find((item) => item.id === id) ?? []);
+  return [...known, ...items.filter(({ id }) => !shown.includes(id))];
+}
+
 export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void }) {
+  const shownIds = useRef<string[]>([]);
+  const loadItems = useCallback(async () => {
+    const inPlace = newOnesBelow(await inboxApi().list(), shownIds.current);
+    shownIds.current = inPlace.map(({ id }) => id);
+    return inPlace;
+  }, []);
   const items = useLoaded(loadItems, EVENTS);
   const { reload: reloadItems } = items;
   const reload = useCallback(async () => {
@@ -49,18 +72,19 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
   }, [reload]);
   const checked = useLoaded(checkForNew, CHECK_EVENTS);
   const completion = useLoaded(loadCompletion);
-  const [skipped, setSkipped] = useState<InboxItem | null>(null);
+  const [skippedId, setSkippedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canDraft = completion.value?.drafting ?? false;
 
   if (!items.value) return items.error ? <p className={`text-sm ${danger}`}>{items.error}</p> : <LoadingBlock label="Loading replies" />;
   const waiting = items.value.filter((item) => item.status === "waiting");
   const answered = items.value.filter((item) => item.status === "replied");
-  const change = (work: Promise<void>, nowSkipped: InboxItem | null) =>
+  const rows = items.value.filter(({ id, status }) => status === "waiting" || (status === "dismissed" && id === skippedId));
+  const change = (work: Promise<void>, nowSkipped: string | null) =>
     void work
       .then(() => {
         setError(null);
-        setSkipped(nowSkipped);
+        setSkippedId(nowSkipped);
         return reload();
       })
       .catch((e) => setError(errorText(e)));
@@ -74,21 +98,16 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
           {problem}
         </p>
       )}
-      {checked.error && !isLooking && (
-        <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-          <span>{checked.error}</span>
-          <button type="button" className={btn} onClick={() => void checked.reload()}>
-            Try again
-          </button>
-        </p>
-      )}
-      {skipped && (
-        <p role="status" className="flex flex-wrap items-center gap-3 text-sm">
-          <span>Skipped {skipped.author_name ?? `@${skipped.handle}`}.</span>
-          <button type="button" className={btn} onClick={() => change(inboxApi().restore(skipped.id), null)}>
-            Undo
-          </button>
-        </p>
+      {rows.length > 0 && (
+        <ul aria-label="Waiting" className={list}>
+          {rows.map((item) =>
+            item.status === "waiting" ? (
+              <WaitingCard key={item.id} item={item} canDraft={canDraft} onChanged={() => void reload()} onDismiss={() => change(inboxApi().dismiss(item.id), item.id)} />
+            ) : (
+              <SkippedRow key={item.id} item={item} onUndo={() => change(inboxApi().restore(item.id), null)} />
+            ),
+          )}
+        </ul>
       )}
       {waiting.length === 0 && isLooking && <EmptyBlock title="Looking for new replies">The app reads your mentions on X.</EmptyBlock>}
       {waiting.length === 0 && !isLooking && !checked.error && (
@@ -103,12 +122,13 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
           Mentions and replies to your posts show up here.
         </EmptyBlock>
       )}
-      {waiting.length > 0 && (
-        <ul aria-label="Waiting" className={list}>
-          {waiting.map((item) => (
-            <WaitingCard key={item.id} item={item} canDraft={canDraft} onChanged={() => void reload()} onDismiss={() => change(inboxApi().dismiss(item.id), item)} />
-          ))}
-        </ul>
+      {checked.error && !isLooking && (
+        <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+          <span>{checked.error}</span>
+          <button type="button" className={btn} onClick={() => void checked.reload()}>
+            Try again
+          </button>
+        </p>
       )}
       {answered.length > 0 && (
         <Disclosure summary={`Answered (${answered.length})`}>

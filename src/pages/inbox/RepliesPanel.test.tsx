@@ -18,7 +18,7 @@ describe("replies to the user", () => {
   it("takes away a reply that needs no answer", async () => {
     await open();
     await press("button", "Skip this post");
-    expect(document.querySelector('[aria-label="Waiting"]')?.textContent).not.toContain("Sara Kim");
+    expect(document.querySelector('[aria-label="Waiting"]')?.textContent).not.toContain("We launched big");
     expect((await api.list()).find((item) => item.id === "in-1")?.status).toBe("dismissed");
   });
 
@@ -49,8 +49,7 @@ describe("replies to the user", () => {
     await open();
     await type(find("textbox", "Your reply", cardOfMarc()), "My own long answer to Marc.");
     await press("button", "Skip this post", cardOfMarc());
-    expect(document.body.textContent).toContain("Skipped Marc Lind.");
-    expect(cardOfMarc()).toBeUndefined();
+    expect(cardOfMarc()?.textContent).toBe("Skipped Marc Lind.Undo");
     await press("button", "Undo");
     expect((find("textbox", "Your reply", cardOfMarc()) as HTMLTextAreaElement).value).toBe("My own long answer to Marc.");
     expect(document.body.textContent).not.toContain("Skipped Marc Lind.");
@@ -62,6 +61,18 @@ describe("replies to the user", () => {
     api = { ...api, list: async () => [{ ...first, text: "", media: [picture] }] };
     await open();
     expect(document.querySelector<HTMLImageElement>('[aria-label="Waiting"] img[alt="A chart"]')?.src).toBe(picture.url);
+  });
+
+  it("puts new messages below, so that a click stays on the person that the user saw", async () => {
+    const [sara, marc] = await api.list();
+    let answer: (count: number) => void = () => undefined;
+    api = { ...api, list: async () => [sara, marc], check: () => new Promise((resolve) => (answer = resolve)) };
+    await open();
+    api.list = async () => [{ ...marc, id: "in-9", author_name: "Dana Berg", handle: "dana_demo" }, sara, marc];
+    await act(async () => answer(1));
+    await settle();
+    const names = [...document.querySelectorAll('[aria-label="Waiting"] > li')].map((card) => ["Sara Kim", "Marc Lind", "Dana Berg"].find((name) => card.textContent?.includes(name)));
+    expect(names).toEqual(["Sara Kim", "Marc Lind", "Dana Berg"]);
   });
 
   it("says that it looks while it reads X, and never that nobody waits before it knows", async () => {

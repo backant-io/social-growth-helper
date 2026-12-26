@@ -5,7 +5,8 @@ A user answers people who wrote to them.
 ## Behaviors
 - Each reply shows the own post, a draft and `Reply`. After it, the card moves to `Answered` and the count in the sidebar goes down.
 - The app reads mentions and replies by itself, inside a small part of the read budget. It says when it looks and why it could not look.
-- `Skip this post` has `Undo`, and the text of the user stays.
+- `Skip this post` has `Undo` in the place of the card, and the text of the user stays.
+- New messages come below the ones on the page, so that a click stays on the same person.
 - Messages are off at the start and private: the app does not read them. The AI drafts from what the user says that the person asked. Without an AI, the user writes the text.
 - A message goes out only after `Send this message?`.
 
