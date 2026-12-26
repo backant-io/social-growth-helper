@@ -88,6 +88,108 @@ describe("a thread that goes out", () => {
   });
 });
 
+describe("while a thread waits between its parts", () => {
+  const field = () => find("textbox", "Post text") as HTMLTextAreaElement;
+  const words = () => [...document.querySelectorAll("textarea")].map(({ value }) => value);
+  const queue = async () => (await api.queueList()).map(({ draft }) => draft.edited_text);
+  const openTab = async (tab: "write" | "queue" | "drafts") => {
+    await clearElementsOnly();
+    await show(<WritePage tab={tab} go={() => undefined} />);
+  };
+
+  beforeEach(async () => {
+    const other = await api.createBlank(null, "an other draft");
+    await api.draftSave(other.id, null, "");
+    await startThread();
+    await finish(onX(700));
+    expect(progress()).toEqual(["Part 1On X · View on X", "Part 2Goes out now", "Part 3Waits"]);
+  });
+
+  it("the user can write, save, queue and open a different text", async () => {
+    expect([field().value, field().readOnly]).toEqual(["", false]);
+    await type(field(), "a new post");
+    await press("button", "Save");
+    expect((await api.savesList()).map(({ draft }) => draft.edited_text).sort()).toEqual(["a new post", "an other draft"]);
+    await openTab("drafts");
+    await press("button", "Continue", [...document.querySelectorAll("li")].find((row) => row.textContent?.includes("an other draft")));
+    await openTab("write");
+    expect(field().value).toBe("an other draft");
+    await finish(onX(701));
+    await finish(onX(702));
+    expect(text()).toContain("Posted 3 parts.");
+    expect(field().value).toBe("an other draft");
+  });
+
+  it("the queue does not offer the thread, and its other posts can change", async () => {
+    await api.queueAdd((await api.createBlank(null, "for later")).id, null);
+    await openTab("queue");
+    find("tab", "Queue (1)");
+    await press("button", "Move to drafts");
+    expect(text()).toContain("The queue is empty");
+    expect(progress()).toHaveLength(3);
+    await finish({ status: "failed", error_message: "X was slow" });
+    find("tab", "Queue (1)");
+    expect(text()).toContain("Didn't post: X was slow");
+    expect(await queue()).toEqual(["two", "three"]);
+  });
+
+  it("Today does not call it a post that is ready", async () => {
+    const isReady = async () => {
+      await clearElementsOnly();
+      await show(<TodayPage go={() => undefined} isSetupOpen={false} onSetup={() => undefined} />);
+      return text().includes("A post from your queue is ready");
+    };
+    expect(await isReady()).toBe(false);
+    await finish({ status: "failed", error_message: "X was slow" });
+    expect(await isReady()).toBe(true);
+  });
+
+  it("a failure keeps the new text in the field, and says that the rest is in the queue", async () => {
+    await type(field(), "a new post");
+    await finish({ status: "failed", error_message: "X was slow" });
+    await type(field(), "a new post, longer");
+    expect(words()).toEqual(["a new post, longer"]);
+    expect(find("button", "Open the queue").parentElement?.textContent).toContain("Didn't post: X was slow");
+    expect(await queue()).toEqual(["two", "three"]);
+    await openTab("queue");
+    await press("button", "Post");
+    await press("button", "Post", find("dialog", "Post these 2 parts to X?"));
+    await finish(onX(701));
+    await finish(onX(702));
+    await openTab("write");
+    expect(words()).toEqual(["a new post, longer"]);
+    expect(text()).not.toContain("X was slow");
+  });
+
+  it("a failure brings the thread back into an empty field", async () => {
+    await finish({ status: "failed", error_message: "X was slow" });
+    expect(words()).toEqual(["two", "three"]);
+    expect(text()).toContain("Didn't post: X was slow");
+    find("button", "Post the rest");
+  });
+
+  it("the rest is in the queue after a restart of the app", async () => {
+    resetCompose();
+    await openTab("write");
+    expect(field().value).toBe("");
+    expect(await queue()).toContain("three");
+  });
+});
+
+it("a thread that goes out from the queue does not stop the other posts there", async () => {
+  await press("button", "Queue");
+  await api.queueAdd((await api.createBlank(null, "for later")).id, "2027-01-01T09:00:00Z");
+  await clearElementsOnly();
+  await show(<WritePage tab="queue" go={() => undefined} />);
+  const row = (words: string) => [...document.querySelectorAll("li")].find((item) => item.textContent?.includes(words));
+  await press("button", "Post", row("Thread, 3 parts"));
+  await press("button", "Post", find("dialog", "Post these 3 parts to X?"));
+  await tell();
+  expect(row("Thread, 3 parts")).toBeUndefined();
+  await press("button", "Move to drafts", row("for later"));
+  expect((await api.savesList()).map(({ draft }) => draft.edited_text)).toEqual(["for later"]);
+});
+
 describe("the wait between the parts", () => {
   const wait = () => document.querySelector("select");
   const choose = async (seconds: string) => {

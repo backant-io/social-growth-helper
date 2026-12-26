@@ -193,11 +193,24 @@ async function driveWrite(app) {
 
   await tab(page, "Queue (1)").click();
   await page.getByText("Best times for you").waitFor();
+  const time = page.getByLabel("Day and time");
+  const opensWithOneClick = async () => {
+    await button(page, "Post").click();
+    await thread.getByText(POST).waitFor();
+    await button(thread, "Back").click();
+  };
   await button(page, "Set a time").click();
-  await page.getByLabel("Day and time").fill("2099-02-03T09:30");
+  await time.waitFor();
+  await opensWithOneClick();
+  await page.getByRole("region", { name: "No time yet" }).waitFor();
+  await button(page, "Set a time").click();
+  await time.fill("2099-02-03T09:30");
   await page.keyboard.press("Enter");
   await page.getByRole("region", { name: "Tuesday, Feb 3" }).waitFor();
-  await page.getByLabel("Day and time").fill("");
+  await time.fill("2099-02-04T09:30");
+  await opensWithOneClick();
+  await page.getByRole("region", { name: "Wednesday, Feb 4" }).waitFor();
+  await time.fill("");
   await page.keyboard.press("Enter");
   await page.getByText("Thread, 2 parts").waitFor();
   await page.getByRole("button", { name: /^Best time: / }).click();
@@ -237,6 +250,19 @@ async function driveWrite(app) {
   }
   await save("confirmation-of-a-long-thread");
   await button(long, "Back").click();
+
+  await button(page, "Remove part 9").click();
+  await button(page, "Clear").click();
+  await text.fill("My own long story.");
+  await button(page, "Improve my text").click();
+  await button(page, "Use version 2").click();
+  await page.reload();
+  await open("Write");
+  await page.getByRole("region", { name: "Your earlier text" }).getByText("My own long story.").waitFor();
+  await button(page, "Clear").click();
+  for (let step = 0; step < 3; step++) await button(page, "Undo").click();
+  await page.getByRole("textbox", { name: "Part 9" }).waitFor();
+  await save("after-a-restart");
 }
 
 async function driveInbox(app) {

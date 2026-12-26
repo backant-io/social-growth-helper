@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as creatorApiModule from "../../lib/creatorApi";
 import { scheduleToLocalInput } from "../../lib/creator";
 import { createMockCreator } from "../../lib/creatorMock";
+import * as picker from "../../lib/pickComposeMedia";
 import { clearElementsOnly, clearScreen, find, key, press, settle, show, type } from "../../test/screen";
 import { resetCompose } from "./compose";
 import { WritePage } from "./WritePage";
@@ -24,6 +25,52 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("a post that X would not take", () => {
+  const changeInWrite = async (change: (field: HTMLElement) => Promise<void>) => {
+    const other = await api.createBlank(null, "an other draft");
+    await api.draftSave(other.id, null, "");
+    await open();
+    await press("button", "Edit");
+    await clearElementsOnly();
+    await show(<WritePage tab="write" go={() => undefined} />);
+    await change(find("textbox", "Post text"));
+    await clearElementsOnly();
+    await show(<WritePage tab="drafts" go={() => undefined} />);
+    await press("button", "Continue");
+    await clearElementsOnly();
+    await open();
+  };
+
+  it("says in the queue that it is too long, and does not offer Post", async () => {
+    await changeInWrite((field) => type(field, "x".repeat(300)));
+    expect(text()).toContain("The post has 300 characters. The limit is 280. Select Edit to change it.");
+    expect(find("button", "Post").matches(":disabled")).toBe(true);
+  });
+
+  it("says in the queue that it needs text next to its image", async () => {
+    vi.spyOn(picker, "pickComposeMediaFiles").mockResolvedValue(["/tmp/chart.png"]);
+    await changeInWrite(async (field) => {
+      await press("button", "Media");
+      await type(field, "");
+    });
+    expect(text()).toContain("The post needs text. The app cannot post an image or a video alone.");
+    expect(find("button", "Post").matches(":disabled")).toBe(true);
+  });
+
+  it("names the part of a thread", async () => {
+    const parts = [await api.createBlank(null, "one"), await api.createBlank(null, "x".repeat(281))];
+    await api.queueAddThread(parts.map(({ id }) => id));
+    await open();
+    expect(text()).toContain("Part 2 has 281 characters. The limit is 280.");
+  });
+
+  it("is refused by the preview with the words of Rust", async () => {
+    const [long, empty] = [await api.createBlank(null, "x".repeat(281)), await api.createBlank(null, " ")];
+    await expect(api.publish(long.id, long.edited_text, [])).rejects.toThrow("the post is 281 characters; the limit is 280");
+    await expect(api.publishThread([empty.id, long.id], [" ", long.edited_text], [[], []])).rejects.toThrow("the post is empty");
+  });
 });
 
 describe("the time of a post in the queue", () => {
@@ -54,6 +101,29 @@ describe("the time of a post in the queue", () => {
     await clearElementsOnly();
     await settle();
     expect(Date.parse((await stored()) ?? "")).toBe(nine.getTime());
+  });
+
+  it("stays empty when the user leaves the field without a change", async () => {
+    await open();
+    await press("button", "Set a time");
+    await act(async () => time().blur());
+    await settle();
+    expect(await stored()).toBeNull();
+    find("button", "Set a time");
+    await press("button", "Set a time");
+    await type(time(), scheduleToLocalInput(nine.toISOString()));
+    await act(async () => time().blur());
+    await settle();
+    expect(Date.parse((await stored()) ?? "")).toBe(nine.getTime());
+  });
+
+  it("is the best time when the user selects this button after a different time", async () => {
+    await open();
+    await press("button", "Set a time");
+    await type(time(), scheduleToLocalInput(nine.toISOString()));
+    await press("button", /^Best time: /);
+    expect(new Date((await stored()) ?? "").getHours()).toBe(10);
+    expect(Date.parse((await stored()) ?? "")).not.toBe(nine.getTime());
   });
 
   it("does not change when the user only looks at the field and leaves", async () => {

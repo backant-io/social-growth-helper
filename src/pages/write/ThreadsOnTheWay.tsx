@@ -3,10 +3,17 @@ import { btn, danger, link, muted, subTitle } from "../../components/ui";
 import { creatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
 import { goesOutNow, partWords, THREAD_EVENT, type ThreadProgress } from "../../lib/threadProgress";
+import type { PostQueueItem } from "../../lib/types";
 import { useLoaded } from "../../lib/useLoaded";
 
 const EVENTS = [THREAD_EVENT, "publish:update"];
 const loadThreads = () => creatorApi().threadProgress();
+
+export async function loadQueueToPost(): Promise<PostQueueItem[]> {
+  const [items, threads] = await Promise.all([creatorApi().queueList(), loadThreads()]);
+  const onTheWay = new Set(threads.filter(goesOutNow).flatMap(({ parts }) => parts.map(({ draft_id }) => draft_id)));
+  return items.filter(({ draft_id }) => !onTheWay.has(draft_id));
+}
 
 function ThreadOnTheWay({ thread, onStop }: { thread: ThreadProgress; onStop: () => void }) {
   const onX = thread.parts.filter(({ state }) => state.kind === "on_x").length;

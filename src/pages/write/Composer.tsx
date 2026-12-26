@@ -12,7 +12,7 @@ import { isDialogOpen } from "../../phase3/logic";
 import { compose, useCompose, type Done } from "./compose";
 import { ComposerPart } from "./ComposerPart";
 import { askForHooks, askForOutline, askForRewrite } from "./help";
-import { hasContent, isPosted, type Part } from "./parts";
+import { hasContent, isPosted, whyNoText } from "./parts";
 import { PostDialog } from "./PostDialog";
 import { WaitBetweenParts } from "./WaitBetweenParts";
 
@@ -48,6 +48,17 @@ function DoneLine({ done, go }: { done: Done; go: Go }) {
       </p>
     );
   }
+  if (done.kind === "stopped") {
+    return (
+      <p role="alert" className="text-sm">
+        {done.reason && <span className={danger}>{`Didn't post: ${done.reason} `}</span>}
+        The parts that are not on X are in the queue.{" "}
+        <button type="button" className={btn} onClick={() => go({ section: "write", tab: "queue" })}>
+          Open the queue
+        </button>
+      </p>
+    );
+  }
   const tab = done.kind === "queued" ? "queue" : "drafts";
   return (
     <p role="status" className="text-sm">
@@ -59,14 +70,9 @@ function DoneLine({ done, go }: { done: Done; go: Go }) {
   );
 }
 
-function missingText(parts: Part[]): string | null {
-  const index = parts.findIndex((part) => hasContent(part) && !part.text.trim());
-  if (index < 0) return null;
-  return `${parts.length > 1 ? `Part ${index + 1}` : "The post"} needs text. The app cannot post an image or a video alone.`;
-}
-
 const EVENTS = ["publish:update"];
-const JOB_WORDS = { posting: "Posting…", saving: "Saving…", queueing: "Saving…", attaching: "Attaching…" };
+const JOB_WORDS = { posting: "Posting…", saving: "Saving…", queueing: "Saving…", attaching: "Attaching…", opening: "Opening…" };
+const REMOVED_WORDS = { part: "Part removed.", all: "Cleared.", list: "The list with your text is closed." };
 
 interface Props {
   settings: CreatorSettings;
@@ -91,11 +97,12 @@ export function Composer({ settings, go, onLeft, onWait }: Props) {
   const active = open.find((part) => part.key === activeKey) ?? first;
   const written = open.filter(hasContent);
   const isTooLong = written.some((part) => postLength(part.text) > settings.max_chars);
-  const missing = missingText(parts);
+  const missing = whyNoText(parts);
   const isWaiting = parts.some(({ draft }) => draft?.status === "publishing" || draft?.status === "unconfirmed" || draft?.unknown_result);
   const cannotSave = job !== null || written.length === 0 || isWaiting;
   const cannotLeave = cannotSave || isTooLong || missing !== null;
   const isWriting = versions.kind === "writing";
+  const lastRemoved = removed.at(-1);
   const hasStarted = parts.length > 1 || hasContent(active);
 
   const confirm = async () => {
@@ -230,9 +237,9 @@ export function Composer({ settings, go, onLeft, onWait }: Props) {
         </p>
       )}
       {done && <DoneLine done={done} go={go} />}
-      {removed && (
+      {lastRemoved && (
         <p role="status" className="flex items-center gap-3 text-sm">
-          {removed.words}
+          {REMOVED_WORDS[lastRemoved.kind]}
           <button type="button" className={btn} disabled={job !== null} onClick={store.undo}>
             Undo
           </button>

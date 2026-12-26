@@ -130,6 +130,7 @@ async fn a_stop_ends_the_thread_at_once_while_a_different_post_goes_out() {
     for (sent, gap) in [(0, 0), (1, 0), (1, 3600)] {
         let a = app(&PARTS);
         let (st, p3) = (a.app.state::<AppState>(), a.app.state::<Phase3>());
+        let told = a.listen();
         set_thread_gap(&st.db.lock().unwrap(), gap);
         a.working(async {
             let mut different_post = p3.wait_for_publish_turn().await;
@@ -146,6 +147,7 @@ async fn a_stop_ends_the_thread_at_once_while_a_different_post_goes_out() {
             };
             let (shown, (stopped, different_post)) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(a.publish(&PARTS), user) }).await.expect("the thread ends with the stop");
             assert_eq!(statuses(&shown.unwrap()).iter().filter(|s| **s == "published").count(), sent);
+            assert_eq!(told.lock().unwrap()[0], json!([{ "kind": "waits" }, { "kind": "waits" }, { "kind": "waits" }]), "the pages show the thread also before its first part has its turn");
             assert_eq!(states(&stopped).iter().filter(|s| **s == PartState::NotSent).count(), PARTS.len() - sent);
             assert_eq!(a.progress(), []);
             assert_eq!(a.queued(), PARTS[sent..], "the parts stay in the queue");

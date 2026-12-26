@@ -1,70 +1,31 @@
 import { useSyncExternalStore } from "react";
-import { canEdit, outlineParts, queueEntries, savedEntries, threadTopic } from "../../lib/creator";
+import { canEdit, entryDrafts, outlineParts, queueEntries, savedEntries, threadTopic } from "../../lib/creator";
 import { creatorApi, type CreatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
-import { publishOwnPost } from "../../lib/publishOwnPost";
+import { publishOwnPost, type PublishOutcome } from "../../lib/publishOwnPost";
 import { splitPost } from "../../lib/splitPost";
-import type { Generated, OgcDraft } from "../../lib/types";
-import { afterPublishing, draftsOf, hasContent, isAllPosted, isOwnText, isPosted, isSameMedia, isStarted, keysOf, newPart, partOf, withFieldText, withoutParts, type Part } from "./parts";
+import type { OgcDraft } from "../../lib/types";
+import { afterPublishing, draftsOf, hasContent, isAllPosted, isOwnText, isPosted, isSameMedia, isStarted, newPart, partOf, placesAfter, putBack, withFieldText, withoutParts, type Part } from "./parts";
+import { asClosed, draftsIn, eachPart, ownTextsOf, readWork, without, withNewDrafts, writeWork, type Removed, type Source, type Work, type WriteStart } from "./work";
+
+export type { Source } from "./work";
 
 const STORE = "write.compose";
 
-export interface Source {
-  handle: string | null;
-  text: string;
-}
-
-export interface WriteStart {
-  label: string;
-  source: Source | null;
-  asThread: boolean;
-  place?: number;
-  make: () => Promise<Generated>;
-}
-
 export type StartFromPost = (source: Source, candidate: () => Promise<string>) => void;
 
-interface OpenVersions {
-  start: WriteStart;
-  mine: Part[][];
-}
+export type Job = "posting" | "saving" | "queueing" | "attaching" | "opening";
+export type Done = { kind: "posted"; url: string | null; count: number } | { kind: "queued" } | { kind: "saved" } | { kind: "stopped"; reason: string | null; left: string[] };
 
-export type Versions = { kind: "none" } | ({ kind: "writing" } & OpenVersions) | ({ kind: "ready"; drafts: OgcDraft[] } & OpenVersions) | ({ kind: "failed"; reason: string } & OpenVersions);
-
-export type Job = "posting" | "saving" | "queueing" | "attaching";
-export type Done = { kind: "posted"; url: string | null; count: number } | { kind: "queued" } | { kind: "saved" };
-export type Removed = { kind: "parts"; before: Part[]; words: string } | { kind: "list"; start: WriteStart; mine: Part[][]; drafts: OgcDraft[]; words: string };
-
-export interface ComposeState {
-  parts: Part[];
-  versions: Versions;
+export interface ComposeState extends Work {
   job: Job | null;
   error: string | null;
   done: Done | null;
-  removed: Removed | null;
 }
 
-interface SavedPart {
-  text: string;
-  draftId: string | null;
-  media: string[] | null;
-}
-
-const ownTextsOf = (versions: Versions) => (versions.kind === "none" ? [] : versions.mine);
-const versionsOf = (versions: Versions) => (versions.kind === "ready" ? versions.drafts : []);
 const idsOf = (drafts: OgcDraft[]) => drafts.map(({ id }) => id);
-
-function draftsIn({ parts, versions, removed }: ComposeState): OgcDraft[] {
-  const undo = removed?.kind === "list" ? [...draftsOf(removed.mine.flat()), ...removed.drafts] : draftsOf(removed?.before ?? []);
-  return [...draftsOf(parts), ...draftsOf(ownTextsOf(versions).flat()), ...versionsOf(versions), ...undo];
-}
-
-function without(versions: Versions, parts: Part[]): Versions {
-  if (versions.kind === "none") return versions;
-  const mine = withoutParts(versions.mine, parts);
-  const ids = new Set(parts.flatMap(({ draft, given }) => [draft?.id, given?.version]));
-  return versions.kind === "ready" ? { ...versions, mine, drafts: versions.drafts.filter(({ id }) => !ids.has(id)) } : { ...versions, mine };
-}
+const isAllOnX = (drafts: OgcDraft[]) => drafts.every(({ status }) => status === "published");
+const posted = (drafts: OgcDraft[]): Done => ({ kind: "posted", url: drafts[0].published_url, count: drafts.length });
 
 async function findLoose(api: CreatorApi, drafts: OgcDraft[]): Promise<OgcDraft[]> {
   const [stored, ...lists] = await Promise.all([api.drafts(idsOf(drafts)), api.queueList(), api.savesList()]);
@@ -76,42 +37,30 @@ export async function discardLoose(api: CreatorApi, drafts: OgcDraft[]): Promise
   for (const { id } of await findLoose(api, drafts)) await api.discard(id);
 }
 
-function readSavedPart(value: unknown): SavedPart[] {
-  if (typeof value !== "object" || value === null || !("text" in value) || typeof value.text !== "string") return [];
-  const draftId = "draftId" in value && typeof value.draftId === "string" ? value.draftId : null;
-  const media = "media" in value && Array.isArray(value.media) ? value.media.filter((path) => typeof path === "string") : null;
-  return [{ text: value.text, draftId, media }];
-}
-
-export function readSavedParts(raw: string | null): SavedPart[] {
-  if (!raw) return [];
-  const value: unknown = JSON.parse(raw);
-  return Array.isArray(value) ? value.flatMap(readSavedPart) : [];
-}
-
 export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "getItem" | "setItem">) {
-  const saved = readSavedParts(storage.getItem(STORE)).map((stored) => ({ ...stored, part: newPart(stored.text, { media: stored.media ?? [] }) }));
-  let state: ComposeState = { parts: saved.length ? saved.map(({ part }) => part) : [newPart()], versions: { kind: "none" }, job: null, error: null, done: null, removed: null };
+  const { draftOf, ...saved } = readWork(storage.getItem(STORE));
+  let state: ComposeState = { ...saved, job: null, error: null, done: null };
   let turn = 0;
+  let opening: Promise<void> | null = null;
   const readers = new Set<() => void>();
 
   const set = (patch: Partial<ComposeState>) => {
     state = { ...state, ...patch };
-    storage.setItem(STORE, JSON.stringify(state.parts.map(({ text, media, draft }) => ({ text, media, draftId: draft?.id ?? null }))));
+    storage.setItem(STORE, writeWork(state));
     readers.forEach((read) => read());
   };
   const fail = (e: unknown) => set({ error: errorText(e) });
-  const change = (patch: Partial<ComposeState>) => {
+  const change = (patch: Partial<ComposeState>, inAList: OgcDraft[] = []) => {
     const before = draftsIn(state);
     set(patch);
-    const kept = new Set(idsOf(draftsIn(state)));
+    const kept = new Set(idsOf([...draftsIn(state), ...inAList]));
     const dropped = before.filter(({ id }) => !kept.has(id));
     if (dropped.length) void discardLoose(api(), dropped).catch(fail);
   };
   const changePart = (key: number, patch: Partial<Part>) => set({ parts: state.parts.map((part) => (part.key === key ? { ...part, ...patch } : part)) });
   const isPosting = () => state.job === "posting";
   const ownTexts = () => withFieldText(ownTextsOf(state.versions), state.parts);
-  const emptyField = () => change({ parts: [newPart()], versions: without(state.versions, state.parts), removed: null });
+  const emptyField = (removed: Removed[]) => change({ parts: [newPart()], versions: without(state.versions, state.parts), removed }, draftsOf(state.parts.filter(hasContent)));
 
   function showResults(drafts: OgcDraft[]): boolean {
     const stored = new Map(drafts.map((draft) => [draft.id, draft]));
@@ -123,27 +72,31 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
   }
 
   async function connectSavedDrafts() {
-    const ids = saved.flatMap(({ draftId }) => draftId ?? []);
-    if (!ids.length) return;
-    const stored = await api().drafts(ids);
-    for (const { part, draftId, media } of saved) {
-      const draft = stored.find(({ id }) => id === draftId);
-      if (draft) changePart(part.key, { draft, ...(media ? {} : { media: draft.media_paths }) });
-    }
+    if (!draftOf.size) return;
+    const stored = await api().drafts([...new Set([...draftOf.values()].map(({ id }) => id))]);
+    set(
+      eachPart(state, (part) => {
+        const link = draftOf.get(part.key);
+        const draft = stored.find(({ id }) => id === link?.id);
+        return draft && !part.draft ? { ...part, draft, media: link?.isMediaKnown ? part.media : draft.media_paths } : part;
+      }),
+    );
     showResults(stored);
   }
 
-  const connected = connectSavedDrafts().catch(fail);
+  let ready = connectSavedDrafts().catch(fail);
 
-  async function run(job: Job, work: () => Promise<Done | null>) {
-    if (state.job) return;
+  async function run<T>(job: Job, work: () => Promise<T>): Promise<T | null> {
+    if (state.job) return null;
     set({ job, error: null, done: null });
     try {
-      await connected;
-      const done = await work();
-      set({ job: null, done });
+      await ready;
+      const result = await work();
+      set({ job: null });
+      return result;
     } catch (e) {
       set({ job: null, error: errorText(e) });
+      return null;
     }
   }
 
@@ -199,14 +152,75 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     const drafts = await storeParts();
     const isInAList = (await findLoose(api(), drafts)).length === 0 && (await findRemovedParts(idsOf(drafts))).length === 0;
     if (!isInAList) {
-      const isQueued = drafts.some(isStarted) || (await findInQueue(idsOf(drafts)));
-      await (isQueued ? putInQueue(drafts) : putInDrafts(drafts));
+      const canWaitInQueue = drafts.every(({ edited_text }) => edited_text.trim()) && (await findInQueue(idsOf(drafts)));
+      await (drafts.some(isStarted) || canWaitInQueue ? putInQueue(drafts) : putInDrafts(drafts));
     }
-    emptyField();
+    emptyField(withNewDrafts(state.removed, state.parts));
+  }
+
+  async function openNow(drafts: OgcDraft[]) {
+    if (state.job) throw new Error("Wait until Write has finished with the text in the field.");
+    set({ job: "opening" });
+    try {
+      await ready;
+      if (state.parts.some((part) => isOwnText(part) || part.media.length > 0)) {
+        const inField = new Set(idsOf(draftsOf(state.parts)));
+        if (drafts.some(({ id }) => inField.has(id))) return;
+        await putAside();
+      }
+      change({ parts: drafts.map(partOf), error: null, done: null });
+    } finally {
+      set({ job: null });
+    }
+  }
+
+  function showResultsOrReason({ drafts, error }: PublishOutcome): boolean {
+    const isOut = showResults(drafts);
+    const isShown = state.parts.some(({ draft }) => draft?.status === "failed" || draft?.unknown_result);
+    if (error && !isOut && !isShown) fail(error);
+    return isOut;
+  }
+
+  async function publishPost(drafts: OgcDraft[]) {
+    await run("posting", async () => {
+      await withoutRemovedParts(drafts, async () => undefined);
+      const result = await publishOwnPost(api(), drafts);
+      if (showResultsOrReason(result)) change({ removed: [], done: posted(result.drafts) });
+    });
+  }
+
+  async function publishThread(drafts: OgcDraft[]) {
+    const sent = await run("posting", async () => {
+      const ids = idsOf(drafts).join();
+      const isInQueue = queueEntries(await api().queueList()).some((entry) => idsOf(entryDrafts(entry)).join() === ids);
+      if (!isInQueue) await putInQueue(drafts);
+      const { parts, removed } = state;
+      emptyField([]);
+      return { parts, removed };
+    });
+    if (!sent) return;
+    const result = await publishOwnPost(api(), drafts);
+    if (isAllOnX(result.drafts)) return set({ done: posted(result.drafts) });
+    const removed = [...sent.removed, ...state.removed];
+    if (state.job || state.parts.some(hasContent)) {
+      const left = result.drafts.filter(({ status }) => status !== "published");
+      const reason = left.find(({ status }) => status === "failed")?.error_message ?? result.error;
+      return set({ removed, done: { kind: "stopped", reason, left: idsOf(left) } });
+    }
+    set({ parts: sent.parts, removed });
+    showResultsOrReason(result);
+  }
+
+  async function forgetStoppedThread() {
+    const { done } = state;
+    if (done?.kind !== "stopped") return;
+    const isInQueue = await findInQueue(done.left);
+    if (!isInQueue && state.done === done) set({ done: null });
   }
 
   async function refresh() {
-    await connected;
+    await ready;
+    await forgetStoppedThread();
     let before: Part[];
     let stored: OgcDraft[];
     do {
@@ -218,13 +232,14 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     if (!isPosting()) showResults(stored);
   }
 
-  const refreshNow = () => void refresh().catch(fail);
+  const refreshNow = () => {
+    ready = refresh().catch(fail);
+  };
 
   function removePart(key: number) {
-    const { parts, removed } = state;
-    const left = parts.filter((part) => part.key !== key);
-    const isText = parts.some((part) => part.key === key && hasContent(part));
-    change({ parts: left.length ? left : [newPart()], done: null, removed: isText ? { kind: "parts", before: parts, words: "Part removed." } : removed });
+    const left = state.parts.filter((part) => part.key !== key);
+    const gone = state.parts.filter((part) => part.key === key && hasContent(part));
+    change({ parts: left.length ? left : [newPart()], done: null, removed: gone.length ? [...state.removed, { kind: "part", parts: gone }] : state.removed });
   }
 
   return {
@@ -238,7 +253,7 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     refresh,
     write: (key: number, text: string) => {
       changePart(key, { text });
-      if (state.done) set({ done: null });
+      if (state.done && state.done.kind !== "stopped") set({ done: null });
     },
     addPart: () => {
       const part = newPart();
@@ -258,7 +273,12 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
       }
     },
     split(key: number, maxChars: number) {
-      const cut = (part: Part) => splitPost(part.text, maxChars).map((text, index) => (index === 0 ? { ...part, text } : newPart(text)));
+      const known = [...state.parts, ...state.removed.flatMap((entry) => (entry.kind === "list" ? [] : entry.parts))];
+      const cut = (part: Part) => {
+        const [first, ...others] = splitPost(part.text, maxChars);
+        const places = placesAfter(part.place, known, others.length);
+        return [{ ...part, text: first }, ...others.map((text, index) => newPart(text, { place: places[index] }))];
+      };
       set({ parts: state.parts.flatMap((part) => (part.key === key ? cut(part) : [part])), done: null });
     },
     async begin(start: WriteStart) {
@@ -276,10 +296,8 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
       const { versions, parts, removed } = state;
       if (versions.kind === "none") return;
       turn++;
-      const { start } = versions;
-      const mine = withoutParts(versions.mine, parts);
-      const closed: Removed = { kind: "list", start, mine: versions.mine, drafts: versionsOf(versions), words: "The list with your text is closed." };
-      change({ versions: { kind: "none" }, removed: mine.flat().some(isOwnText) ? closed : removed });
+      const isOwnTextThere = withoutParts(versions.mine, parts).flat().some(isOwnText);
+      change({ versions: { kind: "none" }, removed: isOwnTextThere ? [...removed, { kind: "list", versions: asClosed(versions) }] : removed });
     },
     pick(draft: OgcDraft) {
       const { versions, parts, job } = state;
@@ -306,40 +324,35 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     clear() {
       const { parts, versions, job, removed } = state;
       if (job) return;
-      change({ parts: [newPart()], versions: without(versions, parts), done: null, error: null, removed: parts.some(hasContent) ? { kind: "parts", before: parts, words: "Cleared." } : removed });
+      const gone = parts.filter(hasContent);
+      change({ parts: [newPart()], versions: without(versions, parts), done: null, error: null, removed: gone.length ? [...removed, { kind: "all", parts: gone }] : removed });
     },
     undo() {
       const { removed, parts, versions, job } = state;
-      if (!removed || job) return;
-      if (removed.kind === "list") {
-        const { start, mine, drafts } = removed;
-        const isClosed = versions.kind === "none";
-        change({ removed: null, versions: isClosed ? { kind: "ready", start, mine, drafts } : { ...versions, mine: [...withoutParts(mine, ownTextsOf(versions).flat()), ...ownTextsOf(versions)] } });
+      const last = removed.at(-1);
+      if (!last || job) return;
+      const left = removed.slice(0, -1);
+      if (last.kind === "list") {
+        const mine = ownTextsOf(versions);
+        change({ removed: left, versions: versions.kind === "none" ? last.versions : { ...versions, mine: [...withoutParts(last.versions.mine, mine.flat()), ...mine] } });
         return;
       }
-      const old = keysOf(removed.before);
-      const back = removed.before.map((before) => parts.find(({ key }) => key === before.key) ?? before);
-      set({ removed: null, parts: [...back, ...parts.filter((part) => !old.has(part.key) && hasContent(part))] });
+      set({ removed: left, parts: putBack(parts, last.parts) });
       refreshNow();
     },
-    async open(drafts: OgcDraft[]) {
-      if (state.job) throw new Error("Wait until Write has finished with the text in the field.");
-      await connected;
-      if (state.parts.some((part) => isOwnText(part) || part.media.length > 0)) {
-        const inField = new Set(idsOf(draftsOf(state.parts)));
-        if (drafts.some(({ id }) => inField.has(id))) return;
-        await putAside();
-      }
-      change({ parts: drafts.map(partOf), error: null, done: null, removed: null });
+    open(drafts: OgcDraft[]): Promise<void> {
+      opening ??= openNow(drafts).finally(() => {
+        opening = null;
+      });
+      return opening;
     },
     attach: (key: number, paths: string[]) =>
       run("attaching", async () => {
         const part = state.parts.find((other) => other.key === key);
-        if (!part || !paths.length) return null;
+        if (!part || !paths.length) return;
         const media = [...new Set([...part.media, ...paths])];
         await api().checkMedia(media);
         changePart(key, { media });
-        return null;
       }),
     detach: (key: number, path: string) => set({ parts: state.parts.map((part) => (part.key === key ? { ...part, media: part.media.filter((other) => other !== path) } : part)) }),
     save: () =>
@@ -347,32 +360,17 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
         const drafts = await storeParts();
         const isOnX = drafts.some(isStarted);
         await (isOnX ? putInQueue(drafts) : putInDrafts(drafts));
-        emptyField();
-        return { kind: isOnX ? "queued" : "saved" };
+        emptyField([]);
+        set({ done: { kind: isOnX ? "queued" : "saved" } });
       }),
     queue: () =>
       run("queueing", async () => {
         await putInQueue(await storeParts());
-        emptyField();
-        return { kind: "queued" };
+        emptyField([]);
+        set({ done: { kind: "queued" } });
       }),
-    async prepare(): Promise<OgcDraft[]> {
-      let drafts: OgcDraft[] = [];
-      await run("saving", async () => {
-        drafts = await storeParts();
-        return null;
-      });
-      return state.error ? [] : drafts;
-    },
-    publish: (drafts: OgcDraft[]) =>
-      run("posting", async () => {
-        await withoutRemovedParts(drafts, async () => change({ removed: null }));
-        const result = await publishOwnPost(api(), drafts);
-        if (showResults(result.drafts)) return { kind: "posted", url: result.drafts[0].published_url, count: result.drafts.length };
-        const isShown = state.parts.some(({ draft }) => draft?.status === "failed" || draft?.unknown_result);
-        if (result.error && !isShown) throw new Error(result.error);
-        return null;
-      }),
+    prepare: async (): Promise<OgcDraft[]> => (await run("saving", storeParts)) ?? [],
+    publish: (drafts: OgcDraft[]) => (drafts.length > 1 ? publishThread(drafts) : publishPost(drafts)),
   };
 }
 

@@ -1,5 +1,6 @@
 import { canEdit, spacedThreadSchedules } from "./creator";
 import type { CreatorApi } from "./creatorApi";
+import { postLength } from "./postLength";
 import type { PartState, ThreadProgress } from "./threadProgress";
 import type { BestTimeSuggestion, FindViralSummary, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
 
@@ -203,11 +204,17 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
     return created.map(showItem);
   };
   const progressOf = ({ ids, waitsFrom }: { ids: string[]; waitsFrom: number }): ThreadProgress => ({ parts: ids.map((did, index) => ({ draft_id: did, state: stateOf(find(did), index >= waitsFrom) })) });
-  const sendOne = async (draftId: string, expected: string, expectedMedia: string[]): Promise<OgcDraft> => {
-    const d = find(draftId);
+  const checkClaim = (d: OgcDraft, expected: string, expectedMedia: string[]) => {
     if (d.media_paths.join() !== expectedMedia.join()) throw new Error("the media changed since you last looked at them; review the post and publish again");
     if (d.edited_text !== expected) throw new Error("the draft changed since you last looked at it; review it and publish again");
+    if (!d.edited_text.trim()) throw new Error("the post is empty");
+    const length = postLength(d.edited_text);
+    if (length > settings.max_chars) throw new Error(`the post is ${length} characters; the limit is ${settings.max_chars}`);
     if (!canEdit(d.status)) throw new Error(`this draft is ${d.status}; it cannot be published again`);
+  };
+  const sendOne = async (draftId: string, expected: string, expectedMedia: string[]): Promise<OgcDraft> => {
+    const d = find(draftId);
+    checkClaim(d, expected, expectedMedia);
     replaceDraft({ ...d, status: "publishing" });
     const sent = replaceDraft({ ...d, error_message: null, ...(await send(d)) });
     if (sent.status === "published") {
@@ -384,6 +391,7 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
     },
     publish: sendOne,
     publishThread: async (ids, expected, media) => {
+      ids.map(find).forEach((d, i) => d.status === "published" || checkClaim(d, expected[i], media[i]));
       if (threadOf(ids[0]).map((q) => q.draft_id).join() !== ids.join()) addThread(ids, 0);
       const thread = { ids, waitsFrom: 0 };
       sending = thread;

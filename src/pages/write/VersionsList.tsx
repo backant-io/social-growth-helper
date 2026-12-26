@@ -21,18 +21,19 @@ export function VersionsList({ go }: { go: Go }) {
   const { versions, parts, job } = useCompose();
   const store = compose();
   if (versions.kind === "none") return null;
-  const { start } = versions;
+  const start = versions.kind === "kept" ? null : versions.start;
+  const label = start?.label ?? "Your earlier text";
   const failure = versions.kind === "failed" ? parseLlmError(versions.reason) : null;
   const isUsed = ({ id }: OgcDraft) => parts.some(({ given }) => given?.version === id);
   const drafts = versions.kind === "ready" ? versions.drafts : [];
 
   return (
-    <section aria-label={start.label} className="space-y-3">
+    <section aria-label={label} className="space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">{start.label}</h2>
+        <h2 className="text-base font-semibold">{label}</h2>
         <div className="flex items-center">
           {versions.kind === "ready" && (
-            <button type="button" className={btnGhost} onClick={() => void store.begin(start)}>
+            <button type="button" className={btnGhost} onClick={() => void store.begin(versions.start)}>
               3 more
             </button>
           )}
@@ -41,9 +42,9 @@ export function VersionsList({ go }: { go: Go }) {
           </button>
         </div>
       </div>
-      {start.source && <SourceQuote source={start.source} />}
+      {start?.source && <SourceQuote source={start.source} />}
       {versions.kind === "writing" && <LoadingBlock label="Writing 3 versions" />}
-      {failure && (
+      {failure && start && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
           <span>{failure.message}</span>
           {failure.isUnsetRoute || failure.isAuthError ? (

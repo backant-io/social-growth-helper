@@ -2,27 +2,26 @@ import { useState } from "react";
 import { btn, btnPrimary, danger, EmptyBlock, input, list, LoadingBlock, Modal, muted, Page, PageHeader } from "../../components/ui";
 import { learningApi } from "../../learning/api";
 import { api } from "../../lib/api";
-import { creatorApi } from "../../lib/creatorApi";
 import { queueIsDue } from "../../lib/creator";
 import { errorText } from "../../lib/errors";
 import { growthApi } from "../../lib/growthApi";
 import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
 import type { Go } from "../../lib/place";
+import { THREAD_EVENT } from "../../lib/threadProgress";
 import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
 import { EACH_30_SECONDS, useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
-import { ThreadsOnTheWay } from "../write/ThreadsOnTheWay";
+import { loadQueueToPost, ThreadsOnTheWay } from "../write/ThreadsOnTheWay";
 import { doneLine, nextActions, recentPosts, type NextStep } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
-const QUEUE_EVENTS = [...EVENTS, EACH_30_SECONDS];
+const QUEUE_EVENTS = [...EVENTS, THREAD_EVENT, EACH_30_SECONDS];
 const SETUP_EVENTS = [WINDOW_FOCUS];
 
 const loadSummary = () => todayApi().summary();
 const loadInbox = () => inboxApi().list();
-const loadQueue = () => creatorApi().queueList();
 const loadScout = () => p3.scoutQueue();
 const loadSession = () => p3.scoutStatus();
 const loadCompletion = () => p3.completionStatus();
@@ -127,7 +126,7 @@ function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { 
 export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: boolean; onSetup: () => void }) {
   const summary = useLoaded(loadSummary, EVENTS);
   const inbox = useLoaded(loadInbox, EVENTS);
-  const queue = useLoaded(loadQueue, QUEUE_EVENTS);
+  const queue = useLoaded(loadQueueToPost, QUEUE_EVENTS);
   const scout = useLoaded(loadScout, EVENTS);
   const session = useLoaded(loadSession, EVENTS);
   const completion = useLoaded(loadCompletion, SETUP_EVENTS);

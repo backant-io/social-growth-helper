@@ -251,6 +251,7 @@ pub async fn creator_publish_thread<R: Runtime>(app: AppHandle<R>, state: State<
     let seen = expected_texts.into_iter().zip(expected_media).map(|(text, media)| gate::ConfirmedPost { text, media, repeat_ok });
     let parts: Vec<_> = ids.iter().cloned().zip(seen).collect();
     let thread = p3.threads.start(&ids)?;
+    thread.tell_open_pages(&app, &state.db.lock().unwrap(), &state.profile_id);
     let sender = ThreadSender { app: &app, state: &state, p3: &p3, thread: &thread };
     {
         let _turn = sender.turn_for_part(0, Duration::ZERO).await;

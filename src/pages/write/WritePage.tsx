@@ -4,6 +4,7 @@ import { savedEntries } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
 import type { Go, WriteTab } from "../../lib/place";
+import { THREAD_EVENT } from "../../lib/threadProgress";
 import type { CreatorSettings, OgcDraft } from "../../lib/types";
 import { EACH_30_SECONDS, useLoaded } from "../../lib/useLoaded";
 import { compose } from "./compose";
@@ -11,21 +12,20 @@ import { Composer } from "./Composer";
 import { DraftsPanel } from "./DraftsPanel";
 import { QueuePanel } from "./QueuePanel";
 import { StartFrom } from "./StartFrom";
-import { ThreadsOnTheWay } from "./ThreadsOnTheWay";
+import { loadQueueToPost, ThreadsOnTheWay } from "./ThreadsOnTheWay";
 import { VersionsList } from "./VersionsList";
 
 const EVENTS = ["publish:update"];
-const QUEUE_EVENTS = [...EVENTS, EACH_30_SECONDS];
+const QUEUE_EVENTS = [...EVENTS, THREAD_EVENT, EACH_30_SECONDS];
 const DEFAULTS: CreatorSettings = { similarity_threshold: 0.5, max_chars: 280, thread_delay_sec: 60 };
 
-const loadQueue = () => creatorApi().queueList();
 const loadSaves = () => creatorApi().savesList();
 const loadSettings = () => creatorApi().settings();
 
 const withCount = (label: string, count: number) => (count > 0 ? `${label} (${count})` : label);
 
 export function WritePage({ tab, go }: { tab: WriteTab; go: Go }) {
-  const queue = useLoaded(loadQueue, QUEUE_EVENTS);
+  const queue = useLoaded(loadQueueToPost, QUEUE_EVENTS);
   const saves = useLoaded(loadSaves, EVENTS);
   const settings = useLoaded(loadSettings);
   const [settingError, setSettingError] = useState<string | null>(null);
@@ -74,7 +74,7 @@ export function WritePage({ tab, go }: { tab: WriteTab; go: Go }) {
           <StartFrom go={go} />
         </div>
       )}
-      {tab === "queue" && <QueuePanel items={queue.value} similarityLimit={(settings.value ?? DEFAULTS).similarity_threshold} onChanged={reload} onEdit={edit} onWrite={() => change("write")} />}
+      {tab === "queue" && <QueuePanel items={queue.value} settings={settings.value ?? DEFAULTS} onChanged={reload} onEdit={edit} onWrite={() => change("write")} />}
       {tab === "drafts" && <DraftsPanel items={saves.value} onChanged={reload} onEdit={edit} onWrite={() => change("write")} />}
     </Page>
   );
