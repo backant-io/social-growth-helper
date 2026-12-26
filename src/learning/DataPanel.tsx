@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Modal } from "../components/ui";
 import { forgetUnsaved } from "../lib/unsaved";
-import { resetCompose } from "../pages/write/compose";
+import { forgetCompose } from "../pages/write/compose";
 import { forgetAllReplies } from "../phase3/replies";
 import { learningApi } from "./api";
 import { canConfirmWipe, formatBytes, WIPE_CONFIRMATION } from "./model";
@@ -19,7 +19,7 @@ interface ChosenImport {
 }
 
 const forgetTypedText = () => {
-  resetCompose();
+  forgetCompose();
   forgetUnsaved();
   forgetAllReplies();
 };

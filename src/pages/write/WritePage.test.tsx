@@ -1,9 +1,11 @@
+import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as creatorApiModule from "../../lib/creatorApi";
 import { createMockCreator } from "../../lib/creatorMock";
-import type { WriteTab } from "../../lib/place";
+import * as picker from "../../lib/pickComposeMedia";
+import type { Place, WriteTab } from "../../lib/place";
 import type { OgcDraft } from "../../lib/types";
-import { clearElementsOnly, clearScreen, find, key, press, settle, show, type } from "../../test/screen";
+import { clearElementsOnly, clearScreen, find, focus, key, press, settle, show, type } from "../../test/screen";
 import { resetCompose } from "./compose";
 import { writeFromPost } from "./help";
 import { postWarnings } from "./PostDialog";
@@ -32,15 +34,72 @@ describe("Write", () => {
     for (const name of ["Post", "Queue", "Save"]) expect(find("button", name).matches(":disabled")).toBe(true);
   });
 
-  it("cannot send a text above the limit", async () => {
+  it("cannot send a text above the limit, but saves it", async () => {
     await open();
     await type(field(), "x".repeat(281));
     expect(text()).toContain("281/280");
-    for (const name of ["Post", "Queue", "Save"]) expect(find("button", name).matches(":disabled")).toBe(true);
+    for (const name of ["Post", "Queue"]) expect(find("button", name).matches(":disabled")).toBe(true);
+    await press("button", "Save");
+    expect((await api.savesList()).map(({ draft }) => draft.edited_text)).toEqual(["x".repeat(281)]);
+  });
+
+  it("makes a thread from a text above the limit, or leads to the limit", async () => {
+    const visited: Place[] = [];
+    await show(<WritePage tab="write" go={(place) => visited.push(place)} />);
+    const sentence = "This sentence says one thing and it has forty more letters than it needs. ";
+    await type(field(), sentence.repeat(5));
+    await press("button", "Change the limit");
+    expect(visited).toEqual([{ section: "settings", tab: "advanced" }]);
+    await press("button", "Split into a thread");
+    const parts = [...document.querySelectorAll("textarea")].map(({ value }) => value);
+    expect(parts).toEqual([sentence.repeat(3).trim(), sentence.repeat(2).trim()]);
+    expect(find("button", "Post").matches(":disabled")).toBe(false);
+  });
+
+  it("says that a part with only an image needs text, and saves it with its image", async () => {
+    const pick = vi.spyOn(picker, "pickComposeMediaFiles").mockResolvedValue(["/tmp/chart.png"]);
+    await open();
+    await press("button", "Media");
+    expect(text()).toContain("The post needs text.");
+    expect(find("button", "Post").matches(":disabled")).toBe(true);
+    await press("button", "Remove Image · chart.png");
+    await type(field(), "First part with words.");
+    await press("button", "Add part");
+    pick.mockResolvedValue(["/tmp/second.png"]);
+    await press("button", "Media");
+    expect(text()).toContain("Part 2 needs text.");
+    for (const name of ["Post", "Queue"]) expect(find("button", name).matches(":disabled")).toBe(true);
+    await press("button", "Save");
+    await clearScreen();
+    await open("drafts");
+    expect(text()).toContain("Thread, 2 parts · With 1 image");
+    await press("button", "Continue");
+    await clearScreen();
+    await open();
+    expect(text()).toContain("Image · second.png");
+    await type(find("textbox", "Part 2"), "And now with words.");
+    expect(find("button", "Post").matches(":disabled")).toBe(false);
+  });
+
+  it("adds the same image only one time", async () => {
+    vi.spyOn(picker, "pickComposeMediaFiles").mockResolvedValue(["/tmp/dup.png"]);
+    await open();
+    await press("button", "Media");
+    await press("button", "Media");
+    expect(document.querySelectorAll('[aria-label="Attached media"] li')).toHaveLength(1);
+  });
+
+  it("shows at once why a file cannot go with the post", async () => {
+    vi.spyOn(picker, "pickComposeMediaFiles").mockResolvedValue(["/tmp/big.png"]);
+    vi.spyOn(api, "checkMedia").mockRejectedValue(new Error("the file is too large"));
+    await open();
+    await press("button", "Media");
+    expect(text()).toContain("the file is too large");
+    expect(text()).not.toContain("Image · big.png");
   });
 
   it("sends the exact text only after the confirmation, then shows the link and an empty field", async () => {
-    const publish = vi.spyOn(api, "publish").mockImplementation(async (id, expected) => publishedAt({ ...(await api.drafts()).find((d) => d.id === id)!, edited_text: expected }));
+    const publish = vi.spyOn(api, "publish").mockImplementation(async (id, expected) => publishedAt({ ...api.allDrafts().find((d) => d.id === id)!, edited_text: expected }));
     await open();
     await type(field(), "We shipped the pricing page.");
     await key(field(), { key: "Enter", metaKey: true });
@@ -64,7 +123,7 @@ describe("Write", () => {
 
   it("empties the field when X confirms a post later", async () => {
     let result: OgcDraft["status"] = "unconfirmed";
-    const stored = api.drafts;
+    const stored = async () => api.allDrafts();
     vi.spyOn(api, "publish").mockImplementation(async (id) => ({ ...(await stored()).find((d) => d.id === id)!, status: "unconfirmed" }));
     vi.spyOn(api, "drafts").mockImplementation(async () => (await stored()).map((d) => ({ ...d, status: result })));
     await open();
@@ -102,7 +161,7 @@ describe("a thread", () => {
   }
 
   it("goes out with one confirmation for all parts", async () => {
-    const publishThread = vi.spyOn(api, "publishThread").mockImplementation(async (ids) => (await api.drafts()).filter((d) => ids.includes(d.id)).map(publishedAt));
+    const publishThread = vi.spyOn(api, "publishThread").mockImplementation(async (ids) => api.allDrafts().filter((d) => ids.includes(d.id)).map(publishedAt));
     await writeThread();
     expect(document.activeElement).toBe(find("textbox", "Part 3"));
     await press("button", "Post");
@@ -115,7 +174,7 @@ describe("a thread", () => {
 
   it("keeps the posted parts, shows the failed one, and continues with the rest", async () => {
     const publishThread = vi.spyOn(api, "publishThread").mockImplementationOnce(async (ids) => {
-      const drafts = await api.drafts();
+      const drafts = api.allDrafts();
       const byId = ids.map((id) => drafts.find((d) => d.id === id)!);
       return [publishedAt(byId[0]), { ...byId[1], status: "failed", error_message: "X was slow" }, byId[2]];
     });
@@ -124,7 +183,7 @@ describe("a thread", () => {
     await press("button", "Post", find("dialog", /Post these 3/));
     expect(document.querySelectorAll("textarea")).toHaveLength(2);
     expect(text()).toContain("Didn't post: X was slow");
-    publishThread.mockImplementationOnce(async (ids) => (await api.drafts()).filter((d) => ids.includes(d.id)).map(publishedAt));
+    publishThread.mockImplementationOnce(async (ids) => api.allDrafts().filter((d) => ids.includes(d.id)).map(publishedAt));
     await press("button", "Post the rest");
     expect(find("dialog", "Post these 2 parts to X?").textContent).not.toContain("one");
     await press("button", "Post", find("dialog", /Post these 2/));
@@ -143,6 +202,52 @@ describe("writing help", () => {
     expect((field() as HTMLTextAreaElement).value).toBe("Unpopular opinion: pricing pages is overrated.");
     await press("button", "Use", find("region", "Hook ideas"));
     expect((field() as HTMLTextAreaElement).value).toBe("pricing pages");
+  });
+
+  it("changes only the part that the user wanted to improve, and gives the old one back", async () => {
+    await open();
+    await type(field(), "one");
+    await press("button", "Add part");
+    await type(find("textbox", "Part 2"), "a weak part");
+    await press("button", "Add part");
+    await type(find("textbox", "Part 3"), "three");
+    const parts = () => [...document.querySelectorAll("textarea")].map(({ value }) => value);
+    await focus(find("textbox", "Part 2"));
+    await press("button", "Improve my text");
+    await press("button", "Use version 1");
+    expect(parts()).toEqual(["one", "Clearer: a weak part", "three"]);
+    await press("button", "Use version 2");
+    expect(parts()).toEqual(["one", "Tighter rewrite of the same point about shipping small things often.", "three"]);
+    const own = [...document.querySelectorAll("section li")].filter((row) => row.textContent?.includes("Your text"));
+    expect(own.map((row) => row.querySelectorAll("p")[1].textContent)).toEqual(["one\n\na weak part\n\nthree"]);
+    await press("button", "Use", own[0]);
+    expect(parts()).toEqual(["one", "a weak part", "three"]);
+  });
+
+  it("keeps the image when only the words change, and shows it next to the own text", async () => {
+    vi.spyOn(picker, "pickComposeMediaFiles").mockResolvedValue(["/tmp/chart.png"]);
+    await open();
+    await type(field(), "pricing pages");
+    await press("button", "Media");
+    for (const [help, region] of [["Improve my text", "Better versions"], ["Hook ideas", "Hook ideas"], ["Use Contrarian take with a reason", "Contrarian take with a reason"], ["Plan a thread", "Thread plans"]]) {
+      await press("button", help);
+      await press("button", "Use version 1");
+      expect(document.querySelectorAll('[aria-label="Attached media"] li')).toHaveLength(1);
+      expect(find("region", region).textContent).toContain("Your text · With 1 image");
+    }
+  });
+
+  it("puts a better version into the post that is in the queue, and not next to it", async () => {
+    const draft = await api.createBlank(null, "pricing pages");
+    await api.queueAdd(draft.id, "2027-01-01T09:00:00Z");
+    await open("queue");
+    await press("button", "Edit");
+    await clearElementsOnly();
+    await open();
+    await press("button", "Improve my text");
+    await press("button", "Use version 1");
+    await press("button", "Queue");
+    expect((await api.queueList()).map(({ draft: { edited_text }, scheduled_for }) => [edited_text, scheduled_for])).toEqual([["Clearer: pricing pages", "2027-01-01T09:00:00Z"]]);
   });
 
   it("makes one part from each line of a thread plan", async () => {
@@ -231,6 +336,52 @@ describe("queue and drafts", () => {
     await clearScreen();
     await open("drafts");
     find("button", "Write a post");
+  });
+});
+
+it("asks before it discards a template that the user changed", async () => {
+  await open();
+  await press("button", "New template");
+  const dialog = () => find("dialog", "New template");
+  const cancel = async () => {
+    await act(async () => void dialog().dispatchEvent(new Event("cancel", { cancelable: true })));
+  };
+  await type(find("textbox", "Name", dialog()), "One hour of work");
+  await cancel();
+  await press("button", "Keep writing", dialog());
+  expect((find("textbox", "Name", dialog()) as HTMLInputElement).value).toBe("One hour of work");
+  await press("button", "Cancel", dialog());
+  await press("button", "Discard", dialog());
+  expect(document.querySelector("dialog")).toBeNull();
+  await press("button", "New template");
+  await cancel();
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+describe("Escape", () => {
+  it("closes the emoji and goes back to the text", async () => {
+    await open();
+    await press("button", "Emoji");
+    find("button", "Insert 🚀");
+    await key(document.activeElement ?? document.body, { key: "Escape" });
+    expect(() => find("button", "Insert 🚀")).toThrow("No button");
+    expect(document.activeElement).toBe(field());
+  });
+
+  it("closes the menu of a template, and a click outside or a choice does also", async () => {
+    await open();
+    const menu = document.querySelector("details");
+    if (!menu) throw new Error("no menu");
+    const isOpenAfter = async (work: () => Promise<void>) => {
+      menu.open = true;
+      await work();
+      return menu.open;
+    };
+    expect(await isOpenAfter(() => key(document.body, { key: "Escape" }))).toBe(false);
+    expect(await isOpenAfter(async () => void document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })))).toBe(false);
+    expect(await isOpenAfter(async () => void menu.querySelector("button")?.dispatchEvent(new Event("pointerdown", { bubbles: true })))).toBe(true);
+    expect(await isOpenAfter(() => press("button", "Edit", menu))).toBe(false);
+    find("dialog", "Edit template");
   });
 });
 

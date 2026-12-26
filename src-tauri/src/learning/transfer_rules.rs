@@ -157,11 +157,12 @@ mod tests {
             crate::formats::repo::add_watch(&self.conn, &self.profile, handle, None).unwrap();
         }
 
-        fn draft_with_media(&self, file: &Path) {
+        fn draft_with_media(&self, file: &Path) -> String {
             std::fs::write(file, b"a picture").unwrap();
             let new = crate::creator::drafts::NewDraft { format_id: None, batch_id: None, topic_seed: "t", text: "Week one", model_used: "m", status: "draft", similarity: None };
             let id = crate::creator::drafts::insert(&self.conn, &self.profile, &new).unwrap().id;
             crate::creator::drafts::set_media(&self.conn, &self.profile, &id, &[file.to_path_buf()]).unwrap();
+            id
         }
     }
 
@@ -358,11 +359,11 @@ mod tests {
     #[test]
     fn a_draft_comes_without_its_files_and_the_import_names_them() {
         let old = Computer::with_settings(&[]);
-        old.draft_with_media(&old.dir.path().join("week-one.png"));
+        let id = old.draft_with_media(&old.dir.path().join("week-one.png"));
         let new = Computer::with_settings(&[]);
         let warnings = new.import(&old.export()).warnings;
         assert!(warnings.len() == 1 && warnings[0].contains("week-one.png"), "{warnings:?}");
-        let media = crate::creator::drafts::list_recent(&new.conn, &new.profile, 9).unwrap().remove(0).media_paths;
+        let media = crate::creator::drafts::get(&new.conn, &new.profile, &id).unwrap().unwrap().media_paths;
         assert_eq!(media, Vec::<String>::new(), "the app opens no file that an export names");
     }
 }

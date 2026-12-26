@@ -17,7 +17,8 @@ describe("bundles", () => {
 
 describe("text helpers", () => {
   it("counts code points and flags overflow", () => {
-    expect(charInfo("hi 👋")).toMatchObject({ count: 4, over: false });
+    expect(charInfo("hi 👋")).toMatchObject({ count: 5, over: false });
+    expect(charInfo(`${"x".repeat(156)} https://example.com/${"p".repeat(160)}`)).toMatchObject({ count: 180, over: false });
     expect(charInfo("x".repeat(281)).over).toBe(true);
     expect(charInfo("abc", 5).remaining).toBe(2);
   });

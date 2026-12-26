@@ -39,7 +39,7 @@ Build every screen from these. Do not hand-roll replacements.
 | `unsaved`, `useSetting` (`src/lib/unsaved.ts`) | Text that the user typed and did not save. It stays after a change of the tab or the page. Only the changed fields are kept, and of a list only the words that the user added or removed. Save reads the stored values, applies these changes and writes the result, so that a change from a different page stays. Save clears a change only when the user did not change the field again. |
 | `EmptyBlock` / `LoadingBlock` | Empty and loading states. |
 | `panel`, `list` | A section with a top rule, not a box. A list with rules between its rows: text on the left, one `btn` on the right. |
-| `Modal` | A native `dialog`: the focus stays inside, Escape closes it, the focus goes back. Put `data-autofocus` on the first control. The key press that opened it cannot select its button: a held Enter does nothing. |
+| `Modal` | A native `dialog`: the title and the buttons are always visible and only the part between them scrolls (`data-scrolls`, which `ignoreClicksAfterAMove` follows), the focus stays inside, Escape closes it, the focus goes back. Put `data-autofocus` on the first control. The key press that opened it cannot select its button: a held Enter does nothing. |
 | `btnPrimary`, `btn`, `btnGhost`, `btnDanger`, `input`, `field`, `link` | Controls. One `btnPrimary` per view. A tool is never a text link: `link` is only for places outside the page. |
 | `useLoaded` (`src/lib/useLoaded.ts`) | Reads data, reads it again after an event, and keeps the old value when a read fails. |
 
@@ -68,8 +68,13 @@ The sidebar has eight pages (`src/components/sections.ts`). `src/lib/place.ts` n
 | **Voice** | Teach the app how the user writes. | Your voice, Replies, Examples, Suggestions |
 | **Settings** | Connect and limit. | General, AI models, Activity, Advanced |
 
-- One text is in the composer at a time (`src/pages/write/compose.ts`). It leaves by Post, Queue or Save, and then the field is empty again. The text survives a change of the page and a restart.
-- Each draft has one owner: the field, the list of versions, the queue or Drafts. A page discards only a draft that is in no list (`discardLoose`). Clear empties the field and nothing else.
+- One text is in the composer at a time (`src/pages/write/compose.ts`). It leaves by Post, Queue or Save, and then the field is empty again. The text, the own texts of the list and Undo survive a change of the page and a restart (`src/pages/write/work.ts`).
+- A thread goes to the queue first and goes out from there, so the field is free while the thread waits between its parts. A thread that goes out is not in the list of the queue.
+- Text, parts and media change in the field only. The stored post changes with Post, Queue or Save. When a different text of the same post goes out, the text in the field stays.
+- A post is in one list: the queue or Drafts. A page discards only a draft that is in no list (`discardLoose`). Clear empties the field and nothing else.
+- An action that deletes the text of the user has `Undo` (Clear, Remove, Close) or a question (Delete in Drafts). Undo has one step for each action. The steps end when the text goes out, to the queue or to Drafts.
+- An import and `Delete all data` ask first, and then forget each text that is only in the page: Write (`forgetCompose`), forms and replies.
+- The length of a post is the length that X counts (`src/lib/postLength.ts`, `src-tauri/src/post_length.rs`). Both read the same rules (`src/lib/postLength.rules.json`) and the same cases.
 - A thread with a part on X stays in the queue until its last part is on X. Its `QueueItem` has the parts before it (`earlier_parts`), and the app always sends the complete thread.
 - Post always opens `PostDialog` with the exact text and media, and sends only these. A thread has one dialog for all parts. While a dialog is open, a dropped file does nothing.
 - A failure is one sentence and one button, at the post or field to which it belongs. Text that the user wrote stays.

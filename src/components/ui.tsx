@@ -72,11 +72,13 @@ export function Modal({ title, children, onClose, wide, actions }: { title: stri
         e.preventDefault();
         onClose();
       }}
-      className={`m-auto max-h-[90vh] w-[calc(100%-3rem)] overflow-y-auto rounded-2xl border border-zinc-200 bg-[var(--bg)] p-7 text-[var(--fg)] shadow-xl backdrop:bg-zinc-950/50 dark:border-zinc-800 ${wide ? "max-w-2xl" : "max-w-md"}`}
+      className={`m-auto max-h-[90vh] w-[calc(100%-3rem)] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-[var(--bg)] py-7 text-[var(--fg)] shadow-xl backdrop:bg-zinc-950/50 open:flex dark:border-zinc-800 ${wide ? "max-w-2xl" : "max-w-md"}`}
     >
-      <h2 className="mb-3 text-lg font-semibold">{title}</h2>
-      {children}
-      {actions && <div className="mt-5 flex justify-end gap-2">{actions}</div>}
+      <h2 className="mb-2 shrink-0 px-7 text-lg font-semibold">{title}</h2>
+      <div data-scrolls className="min-h-0 flex-1 overflow-y-auto px-7 py-1">
+        {children}
+      </div>
+      {actions && <div className="mt-4 flex shrink-0 justify-end gap-2 px-7">{actions}</div>}
     </dialog>
   );
 }

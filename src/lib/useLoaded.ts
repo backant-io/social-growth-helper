@@ -11,11 +11,13 @@ export interface Loaded<T> {
 
 const NO_EVENTS: readonly string[] = [];
 export const WINDOW_FOCUS = "window:focus";
-export const EACH_2_SECONDS = "timer:2000";
+const TIMER = "timer:";
+export const EACH_2_SECONDS = `${TIMER}2000`;
+export const EACH_30_SECONDS = `${TIMER}30000`;
 
 async function subscribe(name: string, handler: () => void): Promise<() => void> {
-  if (name === EACH_2_SECONDS) {
-    const timer = setInterval(handler, 2000);
+  if (name.startsWith(TIMER)) {
+    const timer = setInterval(handler, Number(name.slice(TIMER.length)));
     return () => clearInterval(timer);
   }
   if (name !== WINDOW_FOCUS) return listen(name, handler);

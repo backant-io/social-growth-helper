@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import https from "node:https";
+import { stripTypeScriptTypes } from "node:module";
 import { setTimeout as pause } from "node:timers/promises";
 import { ME, seed } from "./seed.mjs";
 
@@ -11,6 +12,8 @@ const LATENCY_MS = 120;
 const SENDING_MS = 250;
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const clientScript = readFileSync(new URL("./page.js", import.meta.url));
+const sharedRule = (name) => readFileSync(new URL(`../src/lib/${name}`, import.meta.url), "utf8");
+const lengthScript = stripTypeScriptTypes(sharedRule("postLength.ts")).replace(/^import rules .*$/m, () => `const rules = ${sharedRule("postLength.rules.json")};`);
 const badWorker = `
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(Promise.all([self.clients.claim(), fetch("/__test/bad-worker", { method: "POST", body: "{}" })])));
@@ -185,6 +188,7 @@ async function answer(req, res) {
   const json = (value) => send(200, "application/json", JSON.stringify(value));
   if (url.hostname.endsWith("twimg.com")) return send(200, "image/png", PIXEL, { "access-control-allow-origin": "*" });
   if (url.pathname === "/page.js") return send(200, "text/javascript", clientScript);
+  if (url.pathname === "/postLength.js") return send(200, "text/javascript", lengthScript);
   if (url.pathname === "/page.css") return send(200, "text/css", readFileSync(new URL("./page.css", import.meta.url)));
   if (url.pathname === "/sw.js") return send(200, "text/javascript", badWorker);
   if (url.pathname === "/favicon.ico") return send(200, "image/png", PIXEL);

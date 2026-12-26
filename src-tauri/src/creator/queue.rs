@@ -8,6 +8,7 @@
 //! by the user-set gap, and publishing a later part waits that gap after the previous part posted.
 
 use super::drafts::{self, OgcDraft};
+use super::saves;
 use crate::drafts::attempts::{self, Standing};
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
@@ -115,6 +116,7 @@ pub fn enqueue(conn: &Connection, profile_id: &str, draft_id: &str, scheduled_fo
     if draft.edited_text.trim().is_empty() {
         return Err(AppError::Validation("write something before adding it to the queue".into()));
     }
+    saves::remove_for_draft(conn, profile_id, draft_id)?;
     if let Some(existing) = find_by_draft(conn, profile_id, draft_id)? {
         return reschedule(conn, profile_id, &existing.id, scheduled_for);
     }
@@ -143,10 +145,8 @@ pub fn enqueue_thread(conn: &Connection, profile_id: &str, draft_ids: &[String],
     }
     let tx = conn.unchecked_transaction()?;
     for id in draft_ids {
-        conn.execute(
-            "DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2",
-            params![profile_id, id],
-        )?;
+        take_out(conn, profile_id, id)?;
+        saves::remove_for_draft(conn, profile_id, id)?;
     }
     let thread_id = new_id();
     let now = now_epoch_secs();
@@ -281,14 +281,8 @@ pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<QueueItem>> {
     Ok(out)
 }
 
-pub fn remove(conn: &Connection, profile_id: &str, queue_id: &str) -> AppResult<()> {
-    let n = conn.execute(
-        "DELETE FROM ogc_post_queue WHERE id = ?1 AND profile_id = ?2",
-        params![queue_id, profile_id],
-    )?;
-    if n == 0 {
-        return Err(AppError::Validation("queue item not found".into()));
-    }
+pub fn take_out(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2", params![profile_id, draft_id])?;
     Ok(())
 }
 
@@ -299,11 +293,7 @@ pub fn remove_for_draft(conn: &Connection, profile_id: &str, draft_id: &str) -> 
         }
         return Ok(());
     }
-    conn.execute(
-        "DELETE FROM ogc_post_queue WHERE profile_id = ?1 AND draft_id = ?2",
-        params![profile_id, draft_id],
-    )?;
-    Ok(())
+    take_out(conn, profile_id, draft_id)
 }
 
 pub fn reschedule(conn: &Connection, profile_id: &str, queue_id: &str, scheduled_for: Option<&str>) -> AppResult<QueueItem> {
@@ -481,7 +471,7 @@ mod tests {
         let item = enqueue(&conn, &pid, &d.id, None).unwrap();
         let moved = reschedule(&conn, &pid, &item.id, Some("2099-06-01T09:00:00Z")).unwrap();
         assert_eq!(moved.scheduled_for.as_deref(), Some("2099-06-01T09:00:00Z"));
-        remove(&conn, &pid, &item.id).unwrap();
+        take_out(&conn, &pid, &item.draft_id).unwrap();
         assert!(list(&conn, &pid).unwrap().is_empty());
 
         let empty = draft(&conn, &pid, "   ");

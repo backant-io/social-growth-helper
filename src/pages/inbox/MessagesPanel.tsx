@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { InlineModelGuard } from "../../components/InlineModelGuard";
 import { NotRead, ReadFailure } from "../../components/ReadFailure";
 import { btn, btnGhost, btnPrimary, danger, Disclosure, EmptyBlock, field, list, Modal, muted } from "../../components/ui";
@@ -7,6 +7,7 @@ import { autoDmApi } from "../../lib/autoDmApi";
 import { errorText, offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { ago } from "../../lib/growth";
 import type { Go } from "../../lib/place";
+import { unsaved, useUnsaved } from "../../lib/unsaved";
 import { useLoaded } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 
@@ -16,29 +17,39 @@ const loadCompletion = () => p3.completionStatus();
 
 type Writer = "ai" | "user";
 
+interface NewText {
+  handle: string;
+  question: string;
+  writer: Writer | null;
+  problem: { text: string; isOfTheAi: boolean } | null;
+}
+
+const EMPTY: NewText = { handle: "", question: "", writer: null, problem: null };
+const typedMessage = unsaved<NewText>();
+const change = (part: Partial<NewText>) => typedMessage.write({ ...EMPTY, ...typedMessage.read(), ...part });
+
 function NewMessage({ canDraft, onAdded }: { canDraft: boolean; onAdded: () => Promise<void> }) {
-  const [handle, setHandle] = useState("");
-  const [question, setQuestion] = useState("");
-  const [writer, setWriter] = useState<Writer | null>(null);
-  const [problem, setProblem] = useState<{ text: string; isOfTheAi: boolean } | null>(null);
+  const { handle, question, writer, problem } = useUnsaved(typedMessage) ?? EMPTY;
   const isBusy = writer !== null;
+  useEffect(
+    () =>
+      typedMessage.subscribe(() => {
+        if (!typedMessage.read()) void onAdded();
+      }),
+    [onAdded],
+  );
 
   const add = async (next: Writer) => {
     if (!HANDLE.test(handle.trim())) {
-      setProblem({ text: "Enter a valid @handle.", isOfTheAi: false });
+      change({ problem: { text: "Enter a valid @handle.", isOfTheAi: false } });
       return;
     }
-    setWriter(next);
-    setProblem(null);
+    change({ writer: next, problem: null });
     try {
       await autoDmApi().suggest({ recipient_handle: handle, trigger_kind: "prior_ask", trigger_note: question, text: next === "ai" ? null : "" });
-      setHandle("");
-      setQuestion("");
-      await onAdded();
+      typedMessage.write(null);
     } catch (e) {
-      setProblem({ text: errorText(e), isOfTheAi: next === "ai" });
-    } finally {
-      setWriter(null);
+      change({ writer: null, problem: { text: errorText(e), isOfTheAi: next === "ai" } });
     }
   };
   const submit = (e: FormEvent) => {
@@ -51,11 +62,11 @@ function NewMessage({ canDraft, onAdded }: { canDraft: boolean; onAdded: () => P
       <div className="flex flex-wrap items-end gap-3">
         <label className="min-w-40 flex-1 text-sm">
           <span className={`mb-1 block ${muted}`}>To</span>
-          <input className={field} value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@handle" disabled={isBusy} />
+          <input className={field} value={handle} onChange={(e) => change({ handle: e.target.value })} placeholder="@handle" disabled={isBusy} />
         </label>
         <label className="min-w-56 flex-[2] text-sm">
           <span className={`mb-1 block ${muted}`}>What did they ask?</span>
-          <input className={field} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="They asked for the checklist" disabled={isBusy} />
+          <input className={field} value={question} onChange={(e) => change({ question: e.target.value })} placeholder="They asked for the checklist" disabled={isBusy} />
         </label>
         <button type="submit" className={btn} disabled={isBusy || !handle.trim() || !question.trim()}>
           {writer === "ai" ? "Writing…" : canDraft ? "Draft a message" : "Write a message"}

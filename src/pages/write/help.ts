@@ -2,6 +2,7 @@ import { creatorApi } from "../../lib/creatorApi";
 import { researchApi, type ResearchRun } from "../../lib/researchApi";
 import type { AssistKind, FormatRecord } from "../../lib/types";
 import { compose, type StartFromPost } from "./compose";
+import type { Part } from "./parts";
 
 const PLAIN_POST = {
   name: "Plain post",
@@ -24,18 +25,19 @@ export async function bestFormatId(topic: string): Promise<string> {
   return (first ?? (await api.createFormat(PLAIN_POST))).id;
 }
 
-function ask(kind: AssistKind, label: string, topic: string, text: string | null) {
+function ask(kind: AssistKind, label: string, topic: string, text: string | null, place?: number) {
   void compose().begin({
     label,
     source: null,
     asThread: kind === "thread_outline",
+    place,
     make: async () => creatorApi().assist(await bestFormatId(topic), kind, topic, text),
   });
 }
 
-export const askForHooks = (topic: string) => ask("hooks", "Hook ideas", topic, null);
+export const askForHooks = ({ text, place }: Part) => ask("hooks", "Hook ideas", text, null, place);
 export const askForOutline = (topic: string) => ask("thread_outline", "Thread plans", topic, null);
-export const askForRewrite = (text: string) => ask("rewrite", "Better versions", "", text);
+export const askForRewrite = ({ text, place }: Part) => ask("rewrite", "Better versions", "", text, place);
 
 export function writeFromTemplate(format: Pick<FormatRecord, "id" | "name">, topic: string): void {
   void compose().begin({

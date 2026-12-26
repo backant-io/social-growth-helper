@@ -10,7 +10,6 @@ import {
   mediaKindFromPath,
   postConfirmMediaLine,
   percent,
-  postLength,
   readableSkeleton,
   templateBody,
   bestTimeHourLabel,
@@ -30,15 +29,6 @@ import {
 } from "./creator";
 import type { OgcDraft, PostQueueItem } from "./types";
 import { creatorApi } from "./creatorApi";
-
-describe("postLength", () => {
-  it("counts every link as 23 characters", () => {
-    expect(postLength("hi https://example.com/a/very/long/path?x=1 there")).toBe("hi  there".length + 23);
-  });
-  it("counts emoji as one character each", () => {
-    expect(postLength("a😀b")).toBe(3);
-  });
-});
 
 describe("skeletons", () => {
   it("lists unique slot keys in order", () => {

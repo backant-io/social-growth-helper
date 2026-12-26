@@ -8,7 +8,7 @@ use std::path::Path;
 
 const KEY: &str = "sk-ant-this-key-stays-here";
 const POSTED: &str = "Move your tools before you move your team.";
-const EVERYTHING: [&str; 27] = [
+const EVERYTHING: [&str; 26] = [
     "get_preferences",
     "get_notifications",
     "get_scout_visible_browser",
@@ -26,7 +26,6 @@ const EVERYTHING: [&str; 27] = [
     "formats_get_thresholds",
     "formats_watchlist",
     "creator_get_settings",
-    "creator_drafts",
     "creator_queue_list",
     "creator_saves_list",
     "growth_get_settings",
@@ -38,17 +37,18 @@ const EVERYTHING: [&str; 27] = [
     "needs_answer",
 ];
 
-async fn everything(d: &Desk) -> Vec<(&'static str, Value)> {
+async fn everything(d: &Desk, drafts: &[Value]) -> Vec<(&'static str, Value)> {
     let mut all = vec![];
     for command in EVERYTHING {
         all.push((command, d.call(command, json!({})).await));
     }
+    all.push(("creator_drafts", d.call("creator_drafts", json!({ "ids": drafts })).await));
     all.push(("today_summary", d.call("today_summary", json!({ "tzOffsetMinutes": 0 })).await));
     all.push(("learning_versions", d.call("learning_versions", json!({ "kind": "rubric" })).await));
     all
 }
 
-async fn change_each_setting(d: &Desk, picture: &Path) {
+async fn change_each_setting(d: &Desk, picture: &Path) -> [Value; 2] {
     std::fs::write(picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
     let queued = d.call("creator_create_blank", json!({ "formatId": null, "text": "This one waits in the queue." })).await["id"].clone();
     let saved = d.call("creator_create_blank", json!({ "formatId": null, "text": "This one has a picture." })).await["id"].clone();
@@ -75,7 +75,7 @@ async fn change_each_setting(d: &Desk, picture: &Path) {
         ("auto_dm_suggest", json!({ "input": { "recipient_handle": "cleo_ships", "trigger_kind": "prior_ask", "trigger_note": "asked for it", "text": "Here is the checklist." } })),
         ("style_save_guide_version", json!({ "input": { "free_text_guide": "Short sentences.", "banned_patterns": ["great point"], "note": null } })),
         ("style_upsert_example", json!({ "input": { "id": null, "kind": "reply", "source_context_text": null, "example_text": "We deleted it. Nobody asked.", "why_it_works": null, "source": null, "performance_score": null } })),
-        ("set_notifications", json!({ "settings": { "enabled": false, "scout_done": true, "publish_done": false, "publish_failed": true, "attention": false } })),
+        ("set_notifications", json!({ "settings": { "enabled": false, "scout_done": true, "publish_done": false, "publish_failed": true, "attention": false, "queue_due": false } })),
         ("formats_create", json!({ "blueprint": { "name": "Before and after", "archetype": "story", "hook_formula": "Say what changed", "structural_pattern": "Before, after, lesson", "skeleton": "We had {thing}. Now we have {other}.", "slots": [{ "key": "thing", "label": "The old way" }, { "key": "other", "label": "The new way" }] } })),
         ("growth_library_save", json!({ "item": { "post_id": "1900000000000000777", "handle": "eva_data", "text": "Measure one thing.", "metrics": { "likes": 610, "reposts": 40, "replies": 12, "bookmarks": 90, "views": 24_000 }, "source_query": "tools" } })),
         ("creator_queue_add", json!({ "draftId": queued, "scheduledFor": null })),
@@ -89,6 +89,7 @@ async fn change_each_setting(d: &Desk, picture: &Path) {
     for (command, args) in changes {
         d.call(command, args).await;
     }
+    [queued, saved]
 }
 
 fn text_of_archive(file: &Path) -> String {
@@ -102,12 +103,13 @@ fn text_of_archive(file: &Path) -> String {
 
 pub async fn move_to_a_new_computer(d: Desk) {
     d.log_in().await;
-    let empty = everything(&d).await;
+    let empty = everything(&d, &[]).await;
     scout(&d, "for_you", &[]).await;
     let posted = own_post(&d, POSTED).await;
     let picture = d.home.join("week-one.png");
-    change_each_setting(&d, &picture).await;
-    let before = everything(&d).await;
+    let [queued, saved] = change_each_setting(&d, &picture).await;
+    let drafts = [posted["id"].clone(), queued, saved];
+    let before = everything(&d, &drafts).await;
     let same: Vec<&str> = empty.iter().zip(&before).filter(|(a, b)| a == b).map(|((command, _), _)| *command).collect();
     assert_eq!(same, ["needs_answer", "learning_versions"], "the part must change what it moves");
 
@@ -130,7 +132,7 @@ pub async fn move_to_a_new_computer(d: Desk) {
     assert_eq!(done["exported_at"], manifest["created_at"]);
     let files = format!("Attach these files to your drafts again: {}", picture.display());
     assert_eq!(done["warnings"], json!([files, "1 provider account(s) need their API key entered again on this machine"]));
-    for ((command, old), (_, new)) in before.iter().zip(&everything(&d).await) {
+    for ((command, old), (_, new)) in before.iter().zip(&everything(&d, &drafts).await) {
         let old = old.to_string().replace(&json!([picture]).to_string(), "[]");
         assert_eq!(new.to_string(), old, "{command} is different after the import");
     }
@@ -138,8 +140,7 @@ pub async fn move_to_a_new_computer(d: Desk) {
     assert_eq!((&accounts[0]["label"], &accounts[0]["has_secret"]), (&json!("Work"), &json!(false)), "{accounts}");
     assert_ne!(d.call("browser_info", json!({})).await["override_path"], json!(chrome), "the path of the browser stays on the old computer");
 
-    let shown = d.call("creator_drafts", json!({})).await;
-    let shown = shown.as_array().expect("a list").iter().find(|x| x["id"] == posted["id"]).expect("the posted text").clone();
+    let shown = d.call("creator_drafts", json!({ "ids": [posted["id"]] })).await[0].clone();
     assert_eq!((&shown["status"], &shown["published_url"]), (&json!("published"), &link(&d.x.sent_one_time(POSTED).await)));
 }
 

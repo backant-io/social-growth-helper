@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as autoDmApiModule from "../../lib/autoDmApi";
 import { createMockAutoDm, resetMockAutoDm } from "../../lib/autoDmMock";
 import { p3 } from "../../phase3/api";
-import { clearElementsOnly, clearScreen, find, press, show, type } from "../../test/screen";
+import { clearElementsOnly, clearScreen, find, press, settle, show, type } from "../../test/screen";
 import { InboxPage } from "./InboxPage";
 
 const page = <InboxPage tab="messages" go={() => undefined} onChanged={() => undefined} />;
@@ -65,6 +65,50 @@ describe("messages", () => {
     await type(handle, "@dana");
     await press("button", "Draft a message");
     expect([handle.value, reason.value]).toEqual(["", ""]);
+  });
+
+  const fields = () => ["To", "What did they ask?"].map((name) => (find("textbox", name) as HTMLInputElement).value);
+  const typed = ["@dana", "They asked for the long checklist"];
+  const leaveAndComeBack = async () => {
+    await clearElementsOnly();
+    await show(<InboxPage tab="replies" go={() => undefined} onChanged={() => undefined} />);
+    await clearElementsOnly();
+    await show(page);
+  };
+
+  it("keep who gets a message and what they asked when the user opens a different tab or page", async () => {
+    await show(page);
+    await press("button", "Turn on messages");
+    await fill(typed[0], typed[1]);
+    await leaveAndComeBack();
+    expect(fields()).toEqual(typed);
+    await press("button", "Draft a message");
+    expect(fields()).toEqual(["", ""]);
+    await leaveAndComeBack();
+    expect(fields()).toEqual(["", ""]);
+    messageTo("dana");
+  });
+
+  it("show the draft that the AI wrote while the user was on a different page, and write it one time", async () => {
+    let write = () => {};
+    const isAsked = new Promise<void>((resolve) => (write = resolve));
+    const works = api.suggest;
+    const suggest = vi.spyOn(api, "suggest").mockImplementation(async (input) => {
+      await isAsked;
+      return works(input);
+    });
+    await show(page);
+    await press("button", "Turn on messages");
+    await fill(typed[0], typed[1]);
+    await press("button", "Draft a message");
+    await leaveAndComeBack();
+    expect(fields()).toEqual(typed);
+    expect(find("button", "Writing…").matches(":disabled")).toBe(true);
+    write();
+    await settle();
+    expect(fields()).toEqual(["", ""]);
+    messageTo("dana");
+    expect(suggest).toHaveBeenCalledTimes(1);
   });
 
   it("keeps an edited message when the user opens a different page", async () => {

@@ -3,6 +3,7 @@
 
 use crate::drafts::attempts::{unknown_result, UnknownResult};
 use crate::error::{AppError, AppResult};
+use crate::post_length::post_length;
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
@@ -106,12 +107,9 @@ pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<Og
         .transpose()
 }
 
-pub fn list_recent(conn: &Connection, profile_id: &str, limit: usize) -> AppResult<Vec<OgcDraft>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLS} FROM ogc_drafts WHERE profile_id=?1 AND status != 'discarded' ORDER BY created_at DESC, rowid DESC LIMIT ?2"
-    ))?;
-    let rows = stmt.query_map(params![profile_id, limit as i64], row)?;
-    rows.map(|d| with_unknown_result(conn, profile_id, d?)).collect()
+pub fn get_all(conn: &Connection, profile_id: &str, ids: &[String]) -> AppResult<Vec<OgcDraft>> {
+    let found = ids.iter().map(|id| get(conn, profile_id, id)).collect::<AppResult<Vec<_>>>()?;
+    Ok(found.into_iter().flatten().filter(|d| d.status != "discarded").collect())
 }
 
 fn with_unknown_result(conn: &Connection, profile_id: &str, mut d: OgcDraft) -> AppResult<OgcDraft> {
@@ -264,8 +262,9 @@ pub(crate) fn check_claim(d: &OgcDraft, expected_text: &str, expected_media: &[S
     if text.is_empty() {
         return Err(AppError::Validation("the post is empty".into()));
     }
-    if text.chars().count() > max_chars {
-        return Err(AppError::Validation(format!("the post is {} characters; the limit is {max_chars}", text.chars().count())));
+    let length = post_length(&text);
+    if length > max_chars {
+        return Err(AppError::Validation(format!("the post is {length} characters; the limit is {max_chars}")));
     }
     let media: Vec<PathBuf> = d.media_paths.iter().map(PathBuf::from).collect();
     validate_media(&media)?;
@@ -359,6 +358,10 @@ mod tests {
         assert!(claim(&conn, &pid, &empty.id, "   ", &[], 280).unwrap_err().to_string().contains("empty"));
         let long = update_text(&conn, &pid, &d.id, &"x".repeat(281), None).unwrap();
         assert!(claim(&conn, &pid, &long.id, &long.edited_text, &[], 280).unwrap_err().to_string().contains("281"));
+        let link = update_text(&conn, &pid, &d.id, &format!("Read https://example.com/{}", "p".repeat(400)), None).unwrap();
+        assert!(check_claim(&link, &link.edited_text, &[], 280).is_ok(), "X counts a link as 23");
+        let emoji = update_text(&conn, &pid, &d.id, &"\u{1f600}".repeat(141), None).unwrap();
+        assert!(check_claim(&emoji, &emoji.edited_text, &[], 280).unwrap_err().to_string().contains("282"), "X counts an emoji as 2");
         update_text(&conn, &pid, &d.id, "ok", None).unwrap();
         let a = claim(&conn, &pid, &d.id, "ok", &[], 280).unwrap();
         assert_eq!(a.text(), "ok");
@@ -366,6 +369,16 @@ mod tests {
         assert!(claim(&conn, &pid, &d.id, "ok", &[], 280).is_err(), "a second approval must not claim it again");
         assert!(update_text(&conn, &pid, &d.id, "edit while publishing", None).is_err());
         assert!(discard(&conn, &pid, &d.id).is_err());
+    }
+
+    #[test]
+    fn an_old_draft_is_found_and_a_discarded_one_is_not() {
+        let (conn, pid, _d) = db();
+        let (old, gone) = (draft(&conn, &pid, "old"), draft(&conn, &pid, "gone"));
+        (0..80).for_each(|i| drop(draft(&conn, &pid, &format!("newer {i}"))));
+        discard(&conn, &pid, &gone.id).unwrap();
+        let found = get_all(&conn, &pid, &[gone.id, old.id.clone(), "unknown".into()]).unwrap();
+        assert_eq!(found.iter().map(|d| &d.id).collect::<Vec<_>>(), [&old.id]);
     }
 
     #[test]

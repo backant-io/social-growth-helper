@@ -34,9 +34,10 @@ export function PostDialog({ drafts, similarityLimit, onBack, onPost }: Props) {
         </>
       }
     >
-      <ol className="space-y-3">
+      <ol className="space-y-3" tabIndex={0} aria-label="Text to post">
         {open.map((draft) => (
           <li key={draft.id}>
+            {drafts.length > 1 && <p className={`mb-1 text-xs ${muted}`}>{`Part ${drafts.indexOf(draft) + 1} of ${drafts.length}`}</p>}
             <blockquote className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm break-words whitespace-pre-wrap dark:border-zinc-800 dark:bg-zinc-900">{draft.edited_text}</blockquote>
             {draft.media_paths.length > 0 && <p className={`mt-1.5 text-xs ${muted}`}>{postConfirmMediaLine(draft.media_paths)}</p>}
             {postWarnings(draft, similarityLimit).map((warning) => (

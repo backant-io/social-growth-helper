@@ -81,8 +81,8 @@ pub async fn link_comes_later(d: Desk) {
     let loads = d.x.state().await["opened"].clone();
     let url = seen(|| async {
         reconfirm_now(d.handle()).await;
-        let drafts = d.call("creator_drafts", json!({})).await;
-        drafts.as_array()?.iter().find(|x| x["id"] == shown["id"]).map(|x| x["published_url"].clone()).filter(Value::is_string)
+        let drafts = d.call("creator_drafts", json!({ "ids": [shown["id"]] })).await;
+        Some(drafts[0]["published_url"].clone()).filter(Value::is_string)
     })
     .await;
     if url.is_none() && d.x.state().await["opened"] == loads {

@@ -23,7 +23,7 @@ export async function publishOwnPost(api: Publisher, drafts: OgcDraft[]): Promis
   try {
     return { drafts: await send(api, drafts), error: null };
   } catch (e) {
-    const stored = await api.drafts().catch((): OgcDraft[] => []);
+    const stored = await api.drafts(drafts.map(({ id }) => id)).catch((): OgcDraft[] => []);
     return { drafts: drafts.map((draft) => stored.find((other) => other.id === draft.id) ?? draft), error: errorText(e) };
   } finally {
     await refreshNeedsAnswer();

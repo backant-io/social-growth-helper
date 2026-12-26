@@ -26,7 +26,7 @@ const isSettling = ({ movedAt }: Control) => performance.now() - movedAt < DOUBL
 
 export function ignoreClicksAfterAMove(list: HTMLElement | null) {
   if (!list) return;
-  const page = list.closest("dialog, main") ?? document.documentElement;
+  const page = list.closest("[data-scrolls], main") ?? document.documentElement;
   const controls = new WeakMap<Element, Control>();
   let scrolled = page.scrollTop;
 

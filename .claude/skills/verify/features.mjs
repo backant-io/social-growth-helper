@@ -174,11 +174,26 @@ async function driveWrite(app) {
   await page.keyboard.type("x".repeat(281));
   await page.getByText("281/280").waitFor();
   assert.ok(await button(page, "Post").isDisabled(), "A text above the limit can be posted");
+  assert.ok(await button(page, "Save").isEnabled(), "A text above the limit cannot be saved");
+  await text.fill("One sentence of a long text that needs more than one post. ".repeat(8));
   await save("text-too-long");
+  await button(page, "Split into a thread").click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor();
+  assert.equal(await page.getByLabel("Wait between the parts").inputValue(), "60");
+  await save("split-into-a-thread");
+  await button(page, "Clear").click();
+  await button(page, "Undo").click();
+  await page.getByRole("textbox", { name: "Part 2" }).waitFor();
+  await button(page, "Clear").click();
 
   await text.fill(POST);
+  const emoji = page.getByRole("group", { name: "Emoji" });
   await button(page, "Emoji").click();
-  await page.getByRole("group", { name: "Emoji" }).getByRole("button").first().click();
+  await page.keyboard.press("Escape");
+  await emoji.waitFor({ state: "detached" });
+  await button(page, "Emoji").click();
+  await emoji.getByRole("button").first().click();
+  await page.keyboard.press("Escape");
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(page, "Media").click()]);
   await chooser.setFiles({ name: "chart.png", mimeType: "image/png", buffer: Buffer.from("png") });
   await page.getByText("Image · chart.png").waitFor();
@@ -203,8 +218,37 @@ async function driveWrite(app) {
   assert.equal(await text.inputValue(), "", "The field is not empty after Save");
   await button(page.getByRole("region", { name: "Hook ideas" }), "Close").click();
 
+  const menu = page.getByLabel("More for Contrarian take with a reason");
+  const archive = button(page, "Archive");
+  await menu.click();
+  await archive.waitFor();
+  await page.keyboard.press("Escape");
+  await archive.waitFor({ state: "hidden" });
+  await menu.click();
+  await heading(page, "Write").click();
+  await archive.waitFor({ state: "hidden" });
+
   await tab(page, "Queue (1)").click();
   await page.getByText("Best times for you").waitFor();
+  const time = page.getByLabel("Day and time");
+  const opensWithOneClick = async () => {
+    await button(page, "Post").click();
+    await thread.getByText(POST).waitFor();
+    await button(thread, "Back").click();
+  };
+  await button(page, "Set a time").click();
+  await time.waitFor();
+  await opensWithOneClick();
+  await page.getByRole("region", { name: "No time yet" }).waitFor();
+  await button(page, "Set a time").click();
+  await time.fill("2099-02-03T09:30");
+  await page.keyboard.press("Enter");
+  await page.getByRole("region", { name: "Tuesday, Feb 3" }).waitFor();
+  await time.fill("2099-02-04T09:30");
+  await opensWithOneClick();
+  await page.getByRole("region", { name: "Wednesday, Feb 4" }).waitFor();
+  await time.fill("");
+  await page.keyboard.press("Enter");
   await page.getByText("Thread, 2 parts").waitFor();
   await page.getByRole("button", { name: /^Best time: / }).click();
   await page.getByRole("region", { name: /Today|Tomorrow/ }).waitFor();
@@ -219,12 +263,43 @@ async function driveWrite(app) {
   await tab(page, "Queue (1)").click();
   await button(page, "Move to drafts").click();
   await page.getByText("The queue is empty").waitFor();
+  await page.getByText("Best times for you").waitFor();
 
   await tab(page, "Drafts (2)").click();
   await save("drafts");
+  await page.getByRole("listitem").filter({ hasText: "Unpopular opinion" }).getByRole("button", { name: "Delete" }).click();
+  await button(page.getByRole("dialog", { name: "Delete this draft?" }), "Delete").click();
+  await tab(page, "Drafts (1)").waitFor();
   await page.getByRole("listitem").filter({ hasText: "Thread, 2 parts" }).getByRole("button", { name: "Continue" }).click();
   await page.getByRole("textbox", { name: "Part 2" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Part 2" }).inputValue(), "The second part.");
+
+  await page.setViewportSize({ width: 1000, height: 700 });
+  for (let part = 3; part <= 9; part++) {
+    await button(page, "Add part").click();
+    await page.keyboard.type(`Part ${part}. ${"Some words that fill the line. ".repeat(8)}`);
+  }
+  await button(page, "Post").click();
+  const long = page.getByRole("dialog", { name: "Post these 9 parts to X?" });
+  for (const shown of [heading(long, "Post these 9 parts to X?"), long.getByText(POST), button(long, "Post"), button(long, "Back")]) {
+    const { y, height } = await shown.boundingBox();
+    assert.ok(y >= 0 && y + height <= 700, "The dialog of a long thread does not open at its start");
+  }
+  await save("confirmation-of-a-long-thread");
+  await button(long, "Back").click();
+
+  await button(page, "Remove part 9").click();
+  await button(page, "Clear").click();
+  await text.fill("My own long story.");
+  await button(page, "Improve my text").click();
+  await button(page, "Use version 2").click();
+  await page.reload();
+  await open("Write");
+  await page.getByRole("region", { name: "Your earlier text" }).getByText("My own long story.").waitFor();
+  await button(page, "Clear").click();
+  for (let step = 0; step < 3; step++) await button(page, "Undo").click();
+  await page.getByRole("textbox", { name: "Part 9" }).waitFor();
+  await save("after-a-restart");
 }
 
 async function driveInbox(app) {
@@ -261,6 +336,12 @@ async function driveInbox(app) {
   await page.getByLabel("To", { exact: true }).fill("@dana_demo");
   assert.ok(await button(page, "Write a message").isDisabled(), "A message without a question can be written");
   await page.getByLabel("What did they ask?").fill("They asked for the checklist");
+  await tab(page, "Replies").click();
+  await open("Write");
+  await open("Inbox");
+  await tab(page, "Messages").click();
+  assert.equal(await page.getByLabel("To", { exact: true }).inputValue(), "@dana_demo", "The handle is lost after a change of the page");
+  assert.equal(await page.getByLabel("What did they ask?").inputValue(), "They asked for the checklist", "The question is lost after a change of the page");
   await button(page, "Write a message").click();
   await page.getByRole("textbox", { name: "Message to @dana_demo" }).fill("Here is the checklist.");
   await button(page, "Send").click();

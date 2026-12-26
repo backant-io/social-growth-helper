@@ -5,6 +5,7 @@ use crate::completion::PromptSlots;
 use crate::formats::blueprint::extract_json_object;
 use crate::formats::llm::{JsonRequest, LlmError, StructuredLlm, TASK_OGC_GENERATION};
 use crate::formats::repo::FormatRecord;
+use crate::post_length::post_length;
 use crate::util::contains_phrase;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -128,7 +129,7 @@ pub fn parse_variants(raw: &str, max_chars: usize, banned: &[String]) -> Result<
     for v in reply.variants {
         let t = v.text.trim().to_string();
         let ok = !t.is_empty()
-            && t.chars().count() <= max_chars
+            && post_length(&t) <= max_chars
             && !banned.iter().any(|b| contains_phrase(&t, b))
             && !out.iter().any(|o| o.eq_ignore_ascii_case(&t));
         if ok {

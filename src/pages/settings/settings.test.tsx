@@ -74,15 +74,16 @@ describe("a save in Settings", () => {
     expect(growth.read()).toMatchObject({ follow_daily_cap: 12, first_hour_notifications: true });
   });
 
-  it("keeps two notifications that the user changes one after the other", async () => {
-    await p3.setNotifications({ enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true });
+  it("keeps the notifications that the user changes one after the other", async () => {
+    await p3.setNotifications({ enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true, queue_due: true });
     await open("advanced");
     await act(async () => {
       find("textbox", "Scout finished and found posts").click();
       find("textbox", "A post or a reply is on X").click();
+      find("textbox", "The time of a post in your queue has come").click();
     });
     await settle();
-    expect(await p3.notifications()).toMatchObject({ scout_done: false, publish_done: false, publish_failed: true });
+    expect(await p3.notifications()).toMatchObject({ scout_done: false, publish_done: false, publish_failed: true, queue_due: false });
   });
 
   it("does not turn messages off again with a limit that the user typed before", async () => {

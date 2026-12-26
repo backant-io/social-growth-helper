@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { btn, btnPrimary, field, Modal, muted } from "../../components/ui";
+import { btn, btnDanger, btnPrimary, field, Modal, muted } from "../../components/ui";
 import { blankBlueprint, syncSlots } from "../../lib/creator";
 import type { FormatBlueprint, FormatRecord } from "../../lib/types";
 
 /** Write or edit a template by hand. `{slot}` placeholders in the skeleton become fill-in slots. */
 export function FormatEditor({ format, onSave, onClose }: { format: FormatRecord | null; onSave: (bp: FormatBlueprint) => Promise<void>; onClose: () => void }) {
-  const [bp, setBp] = useState<FormatBlueprint>(() => (format ? { name: format.name, archetype: format.archetype, hook_formula: format.hook_formula, structural_pattern: format.structural_pattern, skeleton: format.skeleton, slots: format.slots, media_hint: format.media_hint } : blankBlueprint()));
+  const [stored] = useState<FormatBlueprint>(() => (format ? { name: format.name, archetype: format.archetype, hook_formula: format.hook_formula, structural_pattern: format.structural_pattern, skeleton: format.skeleton, slots: format.slots, media_hint: format.media_hint } : blankBlueprint()));
+  const [bp, setBp] = useState(stored);
+  const [isLeaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isChanged = bp.name !== stored.name || bp.hook_formula !== stored.hook_formula || bp.skeleton !== stored.skeleton;
+  const leave = () => (isChanged ? setLeaving(true) : onClose());
   const ready = bp.name.trim() && bp.skeleton.trim();
 
   const save = async () => {
@@ -27,16 +31,30 @@ export function FormatEditor({ format, onSave, onClose }: { format: FormatRecord
     <Modal
       title={format ? "Edit template" : "New template"}
       wide
-      onClose={onClose}
+      onClose={leave}
       actions={
-        <>
-          <button type="button" className={btn} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className={btnPrimary} disabled={busy || !ready} onClick={() => void save()}>
-            Save
-          </button>
-        </>
+        isLeaving ? (
+          <>
+            <p role="alert" className="mr-auto self-center text-sm">
+              Discard your changes?
+            </p>
+            <button type="button" className={btn} onClick={() => setLeaving(false)}>
+              Keep writing
+            </button>
+            <button type="button" className={btnDanger} onClick={onClose}>
+              Discard
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className={btn} onClick={leave}>
+              Cancel
+            </button>
+            <button type="button" className={btnPrimary} disabled={busy || !ready} onClick={() => void save()}>
+              Save
+            </button>
+          </>
+        )
       }
     >
       <div className="space-y-3 text-sm">

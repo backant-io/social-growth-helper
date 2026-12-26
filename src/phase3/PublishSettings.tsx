@@ -24,6 +24,7 @@ const NOTICES: Array<[keyof Omit<NotificationSettings, "enabled">, string]> = [
   ["publish_done", "A post or a reply is on X"],
   ["publish_failed", "A post or a reply did not go out"],
   ["attention", "X needs you, for example for a login"],
+  ["queue_due", "The time of a post in your queue has come"],
 ];
 
 const typedLimits = unsaved<Edits<PacingConfig>>();

@@ -92,16 +92,21 @@ pub fn creator_create_blank(state: State<'_, AppState>, format_id: Option<String
 }
 
 #[tauri::command]
-pub fn creator_drafts(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<Vec<OgcDraft>> {
+pub fn creator_drafts(state: State<'_, AppState>, p3: State<'_, Phase3>, ids: Vec<String>) -> AppResult<Vec<OgcDraft>> {
     let db = state.db.lock().unwrap();
     p3.publish.close_dead_jobs(&db);
-    drafts::list_recent(&db, &state.profile_id, 60)
+    drafts::get_all(&db, &state.profile_id, &ids)
 }
 
 #[tauri::command]
 pub fn creator_edit(state: State<'_, AppState>, id: String, text: String) -> AppResult<OgcDraft> {
     let db = state.db.lock().unwrap();
     super::edit_draft(&db, &state.profile_id, &id, &text)
+}
+
+#[tauri::command]
+pub fn creator_check_media(paths: Vec<PathBuf>) -> AppResult<()> {
+    drafts::validate_media(&paths)
 }
 
 #[tauri::command]
@@ -199,12 +204,6 @@ pub fn creator_queue_add_thread(state: State<'_, AppState>, draft_ids: Vec<Strin
 }
 
 #[tauri::command]
-pub fn creator_queue_remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    let db = state.db.lock().unwrap();
-    queue::remove(&db, &state.profile_id, &id)
-}
-
-#[tauri::command]
 pub fn creator_queue_reschedule(state: State<'_, AppState>, id: String, scheduled_for: Option<String>) -> AppResult<QueueItem> {
     let db = state.db.lock().unwrap();
     queue::reschedule(&db, &state.profile_id, &id, scheduled_for.as_deref())
@@ -252,6 +251,7 @@ pub async fn creator_publish_thread<R: Runtime>(app: AppHandle<R>, state: State<
     let seen = expected_texts.into_iter().zip(expected_media).map(|(text, media)| gate::ConfirmedPost { text, media, repeat_ok });
     let parts: Vec<_> = ids.iter().cloned().zip(seen).collect();
     let thread = p3.threads.start(&ids)?;
+    thread.tell_open_pages(&app, &state.db.lock().unwrap(), &state.profile_id);
     let sender = ThreadSender { app: &app, state: &state, p3: &p3, thread: &thread };
     {
         let _turn = sender.turn_for_part(0, Duration::ZERO).await;

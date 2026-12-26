@@ -3,7 +3,6 @@ import { ReadFailure } from "../../components/ReadFailure";
 import { btn, btnPrimary, danger, EmptyBlock, input, list, LoadingBlock, Modal, muted, Page, PageHeader } from "../../components/ui";
 import { learningApi } from "../../learning/api";
 import { api } from "../../lib/api";
-import { creatorApi } from "../../lib/creatorApi";
 import { queueIsDue } from "../../lib/creator";
 import { checkModel } from "../../lib/checkModel";
 import { errorText } from "../../lib/errors";
@@ -11,20 +10,22 @@ import { growthApi } from "../../lib/growthApi";
 import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
 import type { Go } from "../../lib/place";
 import { ignoreClicksAfterAMove } from "../../lib/steadyClicks";
+import { THREAD_EVENT } from "../../lib/threadProgress";
 import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
-import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
+import { EACH_30_SECONDS, useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { waitsForReply } from "../../phase3/logic";
 import { ReplyBox } from "../../phase3/ReplyBox";
+import { loadQueueToPost, ThreadsOnTheWay, useThreads } from "../write/ThreadsOnTheWay";
 import { doneLine, nextActions, type NextAction } from "./nextActions";
 import { Progress } from "./Progress";
 
 const EVENTS = ["publish:update", "scout:finished", "growth:first_hour", "inbox:updated", "analytics:updated", WINDOW_FOCUS];
+const QUEUE_EVENTS = [...EVENTS, THREAD_EVENT, EACH_30_SECONDS];
 const SETUP_EVENTS = [WINDOW_FOCUS];
 
 const loadSummary = () => todayApi().summary();
 const loadInbox = () => inboxApi().list();
-const loadQueue = () => creatorApi().queueList();
 const loadScout = () => p3.scoutQueue();
 const loadSession = () => p3.scoutStatus();
 const loadCompletion = () => p3.completionStatus();
@@ -117,7 +118,8 @@ function FollowUpDialog({ followUp, canDraft, onClose }: { followUp: FollowUp; c
 export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: boolean; onSetup: () => void }) {
   const summary = useLoaded(loadSummary, EVENTS);
   const inbox = useLoaded(loadInbox, EVENTS);
-  const queue = useLoaded(loadQueue, EVENTS);
+  const queue = useLoaded(loadQueueToPost, QUEUE_EVENTS);
+  const threads = useThreads();
   const scout = useLoaded(loadScout, EVENTS);
   const session = useLoaded(loadSession, EVENTS);
   const completion = useLoaded(loadCompletion, SETUP_EVENTS);
@@ -130,7 +132,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
   const [busyActions, setBusyActions] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const reads = [summary, inbox, queue, scout, session, completion, browser, worked, suggestions, followUp];
+  const reads = [summary, inbox, queue, threads, scout, session, completion, browser, worked, suggestions, followUp];
   const isLoading = [inbox, queue, scout, session, completion].some(({ value, error: failure }) => value === null && failure === null);
   const readError = reads.find(({ error: failure }) => failure)?.error;
   const readAgain = () => reads.forEach(({ reload }) => void reload());
@@ -200,6 +202,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     <Page>
       <PageHeader title="Today" />
       <Progress summary={summary.value} onEditGoals={() => setEditingGoals(true)} />
+      <ThreadsOnTheWay threads={threads} />
       <section aria-labelledby="next" className="space-y-3">
         <h2 id="next" className="text-lg font-semibold">
           Next

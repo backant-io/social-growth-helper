@@ -1,3 +1,5 @@
+import { postLength } from "/postLength.js";
+
 const { lang, me, faults } = window.world;
 const NUMBER = new Intl.NumberFormat(lang);
 const SHORT = new Intl.NumberFormat(lang, { notation: "compact", maximumFractionDigits: 1 });
@@ -162,7 +164,7 @@ function composer({ reply_to = null, quote = null, inline = false, text = "", do
   let busy = 0;
   const attachments = h("div", {});
   const boxes = h("div", {});
-  const ready = () => busy === 0 && parts.every((p) => p.innerText.trim() !== "" && p.innerText.trim().length <= 280);
+  const ready = () => busy === 0 && parts.every((p) => p.innerText.trim() !== "" && postLength(p.innerText) <= 280);
   const update = () => {
     send.setAttribute("aria-disabled", String(!ready()));
     look();

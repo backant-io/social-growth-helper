@@ -90,6 +90,7 @@ pub fn notification_section(kind: &str) -> &'static str {
     match kind {
         "scout_done" => "scout",
         "first_hour" => "inbox",
+        crate::creator::reminder::NOTICE_KIND => "queue",
         _ => "activity",
     }
 }
@@ -157,17 +158,19 @@ pub fn load_kill_state(conn: &rusqlite::Connection) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct NotificationSettings {
     pub enabled: bool,
     pub scout_done: bool,
     pub publish_done: bool,
     pub publish_failed: bool,
     pub attention: bool,
+    pub queue_due: bool,
 }
 
 impl Default for NotificationSettings {
     fn default() -> Self {
-        Self { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true }
+        Self { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true, queue_due: true }
     }
 }
 
@@ -184,6 +187,7 @@ pub fn should_notify(s: &NotificationSettings, kind: &str) -> bool {
             "publish_done" => s.publish_done,
             "publish_failed" => s.publish_failed,
             "attention" => s.attention,
+            crate::creator::reminder::NOTICE_KIND => s.queue_due,
             // Off unless the user turned on First hour notifications in Growth settings.
             "first_hour" => true,
             _ => false,
@@ -398,6 +402,7 @@ mod tests {
         assert_eq!(notification_section("publish_done"), "activity");
         assert_eq!(notification_section("attention"), "activity");
         assert_eq!(notification_section("first_hour"), "inbox");
+        assert_eq!(notification_section("queue_due"), "queue");
         let p3 = Phase3::new(false);
         assert_eq!(p3.clicked_section(None), "scout", "no notification shown yet");
         let a = p3.track_notification("scout_done");
@@ -418,6 +423,14 @@ mod tests {
         assert!(!should_notify(&s, "unknown"));
         s.enabled = false;
         assert!(!should_notify(&s, "scout_done"));
+    }
+
+    #[test]
+    fn a_new_kind_of_notification_keeps_the_choices_that_the_user_made_before_it() {
+        let (conn, _) = crate::drafts::repo::testutil::db();
+        set_setting(&conn, NOTIFY_KEY, r#"{"enabled":true,"scout_done":false,"publish_done":true,"publish_failed":true,"attention":true}"#).unwrap();
+        let s = get_notification_settings(&conn).unwrap();
+        assert!(!should_notify(&s, "scout_done") && should_notify(&s, "queue_due"));
     }
 
     #[test]
