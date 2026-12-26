@@ -3,6 +3,7 @@ pub mod commands;
 use crate::browser::health::BrowserState;
 use crate::browser::service::BrowserService;
 use crate::control::KillSwitch;
+use crate::drafts::skip::close_open_replies;
 use crate::error::{AppError, AppResult};
 use crate::learning::outcomes::parse_ts;
 use crate::scout::model::{parse_metrics_label, FeedRead, ScrapedPost};
@@ -90,11 +91,14 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Inbo
 }
 
 pub fn dismiss(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
-    let n = conn.execute("UPDATE inbox_items SET dismissed = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?
-        + conn.execute("UPDATE first_hour_replies SET skipped = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?;
+    let tx = conn.unchecked_transaction()?;
+    close_open_replies(&tx, id)?;
+    let n = tx.execute("UPDATE inbox_items SET dismissed = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?
+        + tx.execute("UPDATE first_hour_replies SET skipped = 1 WHERE profile_id = ?1 AND observed_post_id = ?2", [profile_id, id])?;
     if n == 0 {
         return Err(AppError::Validation("That message is not in the Inbox.".into()));
     }
+    tx.commit()?;
     Ok(())
 }
 

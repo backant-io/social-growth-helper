@@ -2,6 +2,7 @@ import { p3 } from "../phase3/api";
 import type { DraftView, QueueItem } from "../phase3/types";
 import { inTauri } from "./api";
 import { growthApi } from "./growthApi";
+import { refreshNeedsAnswer } from "./needsAnswer";
 
 export interface InboxItem {
   id: string;
@@ -31,8 +32,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const tauriInbox: InboxApi = {
   list: () => call("inbox_list"),
   check: () => call("inbox_check"),
-  dismiss: (id) => call("inbox_dismiss", { id }),
-  openDraft: (item) => (item.draft_id ? p3.draftGet(item.draft_id) : growthApi().openReplyDraft(item.id)),
+  dismiss: (id) => call<void>("inbox_dismiss", { id }).finally(refreshNeedsAnswer),
+  openDraft: (item) => growthApi().openReplyDraft(item.id),
 };
 
 export interface PlainPost {
@@ -68,6 +69,7 @@ export function postAsQueueItem(post: PlainPost): QueueItem {
     draft_status: null,
     draft_error: null,
     draft_published_url: null,
+    reposted: false,
     created_at: post.postedAt ?? "",
   };
 }

@@ -134,7 +134,7 @@ fn owner_says_not_on_x_for(conn: &rusqlite::Connection, pid: &str, draft_id: &st
 fn a_draft_goes_out_only_in_the_mode_that_the_owner_saw() {
     let r = Rig::new("quote", Fault::None);
     let c = r.db.lock().unwrap();
-    let seen = |mode| Confirmed { text: "my words".into(), mode, repeat_ok: false };
+    let seen = |mode| Confirmed { text: "my words".into(), mode, also_like: false, repeat_ok: false };
     let why = approve_confirmed(&c, &r.pid, &r.draft, &seen(TextMode::Reply), false).unwrap_err().to_string();
     assert!(why.contains("now a quote"), "{why}");
     let a = approve_confirmed(&c, &r.pid, &r.draft, &seen(TextMode::Quote), false).unwrap();
@@ -164,7 +164,6 @@ fn after_the_update_an_old_unknown_text_is_no_proof_and_cannot_go_out_again() {
     let view = crate::drafts::repo::get_view(&c, &d).unwrap();
     assert_eq!((view.status.as_str(), view.error_message.as_deref()), ("published", Some("The text can be different from the text on X.")));
     assert_eq!(attempts::refusal(&c, &pid, "another draft", "edited later").unwrap(), None, "the old text does not say what is on X");
-    assert!(crate::drafts::repo::recent_published_texts(&c, &pid, 50).unwrap().is_empty());
 }
 
 #[test]

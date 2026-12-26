@@ -6,6 +6,7 @@ Start state of each feature: empty browser profile, no X account, no AI model, p
 |---|---|
 | `onboarding` | [First start, rules and setup](onboarding.md) |
 | `today` | [Progress and next actions](today.md) |
+| `scout` | [Reply to a post that Scout found](scout.md) |
 | `write` | [Write, queue and keep a post](write.md) |
 | `inbox` | [Answer replies and messages](inbox.md) |
 | `discover` | [Start a post from a good post](discover.md) |
@@ -14,4 +15,4 @@ Start state of each feature: empty browser profile, no X account, no AI model, p
 | `design` | [Light, dark, two sizes and the Tab key](design.md) |
 | `keyboard` | [Use the app without a mouse](keyboard.md) |
 
-Scout is driven in `design` and `keyboard` only: a session needs X.
+`scout` uses the two posts of the preview: a session needs X.

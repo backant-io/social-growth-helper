@@ -24,7 +24,7 @@ describe("quote publishes as a quote, not a reply", () => {
     await p3.draftSetMode(d.id, "quote");
     const back = await p3.draftSetMode(d.id, "reply");
     expect(back.kind).toBe("reply");
-    expect(back.actions).toEqual(["like", "reply"]);
+    expect(back.actions).toEqual(["reply"]);
   });
 
   it("Repost is the plain engage action and carries no text", async () => {

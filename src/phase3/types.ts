@@ -50,6 +50,7 @@ export interface QueueItem {
   draft_status: string | null;
   draft_error: string | null;
   draft_published_url: string | null;
+  reposted: boolean;
   created_at: string;
 }
 

@@ -76,13 +76,6 @@ impl TextMode {
             TextMode::Quote => "quote",
         }
     }
-
-    pub fn actions(self) -> &'static [&'static str] {
-        match self {
-            TextMode::Reply => &["like", "reply"],
-            TextMode::Quote => &["quote"],
-        }
-    }
 }
 
 pub fn draft_kind(actions: &[ActionKind]) -> &'static str {
@@ -108,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn default_bundle_is_like_and_reply() {
+    fn a_like_goes_before_the_reply() {
         let b = normalize(&s(&["reply", "like"])).unwrap();
         assert_eq!(b, vec![ActionKind::Like, ActionKind::Reply]);
         assert_eq!(draft_kind(&b), "reply");

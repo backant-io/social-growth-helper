@@ -52,8 +52,9 @@ pub fn growth_first_hour_unwatch(state: State<'_, AppState>, id: String) -> AppR
 }
 
 #[tauri::command]
-pub fn growth_first_hour_open_draft(state: State<'_, AppState>, observed_id: String) -> AppResult<DraftView> {
+pub fn growth_first_hour_open_draft(state: State<'_, AppState>, p3: State<'_, Phase3>, observed_id: String) -> AppResult<DraftView> {
     let db = state.db.lock().unwrap();
+    p3.publish.close_dead_jobs(&db);
     let id = first_hour::open_draft(&db, &state.profile_id, &observed_id)?;
     drepo::get_view(&db, &id)
 }

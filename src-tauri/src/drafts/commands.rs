@@ -1,5 +1,5 @@
-use super::bundle::{self, ActionKind, TextMode};
-use super::edit::{pre_publish_problems, DEFAULT_MAX_CHARS};
+use super::bundle::TextMode;
+use super::edit::DEFAULT_MAX_CHARS;
 use super::generate::{generate, GenRequest, Instruction};
 use super::links::is_status_id;
 use super::repo::{self, DraftView};
@@ -50,17 +50,6 @@ pub fn draft_set_mode(state: State<'_, AppState>, draft_id: String, mode: TextMo
 pub fn draft_discard(app: AppHandle, state: State<'_, AppState>, draft_id: String, reason: Option<String>) -> AppResult<()> {
     repo::discard(&state.db.lock().unwrap(), &draft_id, reason.as_deref())?;
     app.emit("publish:update", serde_json::json!({ "draft_id": draft_id })).map_err(|e| AppError::Other(e.to_string()))
-}
-
-/// Problems that would block Publish right now, for inline display.
-#[tauri::command]
-pub fn draft_check(state: State<'_, AppState>, draft_id: String) -> AppResult<Vec<String>> {
-    let db = state.db.lock().unwrap();
-    let v = repo::get_view(&db, &draft_id)?;
-    let style = repo::load_style(&db, &state.profile_id)?;
-    let recent = repo::recent_published_texts(&db, &state.profile_id, 50)?;
-    let actions: Vec<ActionKind> = bundle::normalize(&v.actions)?;
-    Ok(pre_publish_problems(&v.edited_text, &actions, DEFAULT_MAX_CHARS, &style.banned, &recent))
 }
 
 fn stored_thumbnail(data_dir: &std::path::Path, post_id: &str) -> Option<String> {
@@ -129,7 +118,7 @@ pub async fn draft_generate(state: State<'_, AppState>, p3: State<'_, Phase3>, d
     let ids = repo::add_variants(&db, &draft_id, &generated.variants, &generated.model)?;
     if instr != Instruction::Fresh {
         if let Some(first) = ids.first() {
-            repo::select_variant(&db, &draft_id, first)?;
+            repo::replace_unchanged_text(&db, &draft_id, first, &view.edited_text)?;
         }
     }
     repo::get_view(&db, &draft_id)

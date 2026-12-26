@@ -5,6 +5,8 @@ import { XPostCard } from "../../components/XPostCard";
 import { errorText } from "../../lib/errors";
 import { inboxApi, inboxAsQueueItem, type InboxItem } from "../../lib/inboxApi";
 import type { Go } from "../../lib/place";
+import { ignoreClicksAfterAMove } from "../../lib/steadyClicks";
+import { useSteadyOrder } from "../../lib/useSteadyOrder";
 import { useLoaded } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
 import { ReplyBox } from "../../phase3/ReplyBox";
@@ -12,6 +14,7 @@ import { ReplyBox } from "../../phase3/ReplyBox";
 const EVENTS = ["publish:update", "growth:first_hour", "inbox:updated"];
 const loadItems = () => inboxApi().list();
 const loadCompletion = () => p3.completionStatus();
+const idOf = (item: InboxItem) => item.id;
 
 function WaitingCard({ item, canDraft, onChanged, onDismiss }: { item: InboxItem; canDraft: boolean; onChanged: () => void; onDismiss: () => void }) {
   return (
@@ -45,14 +48,17 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
   const [error, setError] = useState<string | null>(null);
   const canDraft = completion.value?.drafting ?? false;
 
+  const waiting = useSteadyOrder(items.value?.filter((item) => item.status === "waiting") ?? [], idOf);
+
   if (!items.value) return items.error ? <p className={`text-sm ${danger}`}>{items.error}</p> : <LoadingBlock label="Loading replies" />;
-  const waiting = items.value.filter((item) => item.status === "waiting");
   const answered = items.value.filter((item) => item.status === "replied");
-  const dismiss = (item: InboxItem) =>
+  const dismiss = (item: InboxItem) => {
+    setError(null);
     void inboxApi()
       .dismiss(item.id)
       .then(reload)
       .catch((e) => setError(errorText(e)));
+  };
   const problem = error ?? items.error ?? checked.error;
 
   return (
@@ -75,7 +81,7 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
           Mentions and replies to your posts show up here.
         </EmptyBlock>
       ) : (
-        <ul aria-label="Waiting" className={list}>
+        <ul ref={ignoreClicksAfterAMove} aria-label="Waiting" className={list}>
           {waiting.map((item) => (
             <WaitingCard key={item.id} item={item} canDraft={canDraft} onChanged={() => void reload()} onDismiss={() => dismiss(item)} />
           ))}

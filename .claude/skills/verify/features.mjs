@@ -17,6 +17,7 @@ const PAGES = {
 };
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 const tab = (page, name) => page.getByRole("tab", { name, exact: true });
+const readTheList = (page) => page.waitForTimeout(600);
 const heading = (page, name) => page.getByRole("heading", { name, exact: true });
 
 async function finishSetup({ page, save }, isRecorded = false) {
@@ -216,6 +217,7 @@ async function driveInbox(app) {
   await page.waitForFunction(() => document.querySelector("main textarea")?.value !== "");
   assert.notEqual(await reply.inputValue(), "", "The reply has no draft");
   await save("replies-with-drafts");
+  await readTheList(page);
   await button(waiting.locator("article").first(), "Reply").click();
   await waiting.getByText("Sara Kim").waitFor({ state: "hidden" });
   await page.getByRole("navigation", { name: "Main" }).getByLabel("1 waiting").waitFor();
@@ -233,6 +235,77 @@ async function driveInbox(app) {
   await dialog.getByText("Here is the checklist.").waitFor();
   await save("message-confirmation");
   await button(dialog, "Back").click();
+}
+
+async function clickAfterABarMovedThePage(element) {
+  const before = element.getBoundingClientRect().top;
+  Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+  window.dispatchEvent(new Event("offline"));
+  await new Promise((done) => requestAnimationFrame(done));
+  const { x, y, width, height } = element.getBoundingClientRect();
+  element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: x + width / 2, clientY: y + height / 2 }));
+  return y - before;
+}
+
+async function driveScout(app) {
+  const { page, save, open } = app;
+  await finishSetup(app);
+  await page.getByRole("listitem").filter({ hasText: "from Scout" }).getByRole("button", { name: "Reply" }).dblclick();
+  const cards = page.getByRole("main").getByRole("article");
+  const card = cards.filter({ hasText: "Naval" });
+  const reply = card.getByRole("textbox", { name: "Your reply" });
+  const like = card.getByRole("switch", { name: "Like the post too" });
+  await page.waitForFunction(() => document.querySelector("main textarea")?.value !== "");
+  assert.ok(await like.isChecked(), "The like is off at the first start");
+  await readTheList(page);
+  assert.equal(await cards.count(), 2, "A double click on Today sent a reply that the user did not read");
+  await save("replies-with-the-like-switch");
+
+  await reply.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("I my own words.");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type(" typed");
+  await page.keyboard.press("ControlOrMeta+1");
+  await heading(page, "Today").waitFor();
+  await page.keyboard.press("ControlOrMeta+2");
+  await heading(page, "Scout").waitFor();
+  assert.equal(await reply.inputValue(), "I typed my own words.", "The typed text is lost after a change of the page");
+  await readTheList(page);
+  await button(card, "Skip this post").click();
+  const question = page.getByRole("dialog", { name: "Skip this post?" });
+  await save("question-before-own-text-is-deleted");
+  await readTheList(page);
+  await button(question, "Back").click();
+
+  await button(card, "Repost options").click();
+  await page.getByRole("menuitem", { name: "Repost" }).click();
+  await button(card, "Reposted. Repost options").waitFor();
+  await like.click();
+  await open("Today");
+  await open("Scout");
+  await readTheList(page);
+  await button(card, "Reposted. Repost options").click();
+  await page.getByRole("menuitem", { name: "Undo repost" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await like.isChecked(), false, "The last choice for the like is lost");
+  await save("after-a-change-of-the-page");
+
+  assert.equal(await cards.count(), 2);
+  const moved = await button(card, "Reply").evaluate(clickAfterABarMovedThePage);
+  assert.ok(moved > 0, "The bar did not move the posts");
+  await save("nothing-goes-out-after-a-bar-moved-the-posts");
+  assert.equal(await cards.count(), 2, "A click sent the reply that a bar moved under the pointer");
+  await page.evaluate(() => {
+    delete navigator.onLine;
+    window.dispatchEvent(new Event("online"));
+  });
+  await readTheList(page);
+  await button(card, "Reply").dblclick();
+  await card.waitFor({ state: "hidden" });
+  await save("one-reply-after-a-double-click");
+  assert.equal(await cards.count(), 1, "A double click sent the next reply also");
 }
 
 async function driveDiscover(app) {
@@ -516,6 +589,7 @@ async function driveKeyboard(app) {
 export const FEATURES = {
   onboarding: { drive: driveOnboarding, rust: ["onboarding::", "storage::repo::"] },
   today: { drive: driveToday, rust: [] },
+  scout: { drive: driveScout, rust: ["scout::skip_tests::", "scout::repo::", "drafts::", "publish::gate::"] },
   write: { drive: driveWrite, rust: ["creator::drafts::", "creator::queue::", "creator::saves::"] },
   inbox: { drive: driveInbox, rust: ["growth::first_hour::", "auto_dm::"] },
   discover: { drive: driveDiscover, rust: ["formats::", "growth::"] },

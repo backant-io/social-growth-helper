@@ -172,6 +172,7 @@ export interface KeyLike {
   metaKey?: boolean;
   ctrlKey?: boolean;
   shiftKey?: boolean;
+  repeat?: boolean;
   target?: EventTarget | { tagName?: string; isContentEditable?: boolean } | null;
 }
 
@@ -205,7 +206,7 @@ export function matchShortcut(e: KeyLike): ShortcutAction | null {
   if (mod || typing(e.target)) return null;
   if (k === "j") return "next";
   if (k === "k") return "prev";
-  if (k === "d") return "dismiss";
+  if (k === "d") return e.repeat ? null : "dismiss";
   if (e.key === "Enter") return isControl(e.target) ? null : "open";
   if (e.key === "?") return "help";
   return null;

@@ -127,6 +127,7 @@ fn refuse_a_repeat(conn: &Connection, profile_id: &str, draft_id: &str, text: &s
 pub struct Confirmed {
     pub text: String,
     pub mode: TextMode,
+    pub also_like: bool,
     pub repeat_ok: bool,
 }
 
@@ -140,6 +141,13 @@ fn ask_before_a_repeat(conn: &Connection, profile_id: &str, draft_id: &str, text
     }
 }
 
+impl Confirmed {
+    fn actions(&self) -> Vec<String> {
+        let like = (self.also_like && self.mode == TextMode::Reply).then_some("like");
+        like.into_iter().chain([self.mode.as_str()]).map(str::to_string).collect()
+    }
+}
+
 pub fn approve_confirmed(conn: &Connection, profile_id: &str, draft_id: &str, seen: &Confirmed, kill_engaged: bool) -> AppResult<Approval> {
     let stored = crate::drafts::bundle::draft_kind(&repo::bundle_of(conn, draft_id)?);
     if stored != seen.mode.as_str() {
@@ -148,6 +156,7 @@ pub fn approve_confirmed(conn: &Connection, profile_id: &str, draft_id: &str, se
     if text_action(&repo::bundle_of(conn, draft_id)?).is_some() {
         ask_before_a_repeat(conn, profile_id, draft_id, &seen.text, seen.repeat_ok)?;
     }
+    repo::set_actions(conn, draft_id, &seen.actions())?;
     approve_bundle(conn, profile_id, draft_id, &seen.text, kill_engaged)
 }
 
@@ -434,13 +443,29 @@ mod tests {
     }
 
     #[test]
+    fn a_like_goes_out_only_when_the_user_saw_the_switch_on() {
+        for (mode, also_like, stored, wanted) in [
+            (TextMode::Reply, true, "reply", vec![ActionKind::Like, ActionKind::Reply]),
+            (TextMode::Reply, false, "reply", vec![ActionKind::Reply]),
+            (TextMode::Quote, true, "quote", vec![ActionKind::Quote]),
+        ] {
+            let (conn, profile, _, d) = ready();
+            repo::set_actions(&conn, &d, &["like".into(), "follow".into(), stored.into()]).unwrap();
+            let seen = Confirmed { text: "my reply".into(), mode, also_like, repeat_ok: false };
+            let approval = approve_confirmed(&conn, &profile, &d, &seen, false).unwrap();
+            assert_eq!(approval.bundle(), wanted, "{stored} with also_like={also_like}");
+            assert_eq!(repo::bundle_of(&conn, &d).unwrap(), wanted, "a retry does the same");
+        }
+    }
+
+    #[test]
     fn an_own_post_goes_out_as_a_reply_or_quote_only_after_the_same_question() {
         for (mode, action) in [(TextMode::Reply, "reply"), (TextMode::Quote, "quote")] {
             let (conn, profile, _, d) = ready();
             let own = variant(&conn, &profile, "my reply");
             ogc::mark_published(&conn, &profile, &own, None).unwrap();
             repo::set_actions(&conn, &d, &[action.into()]).unwrap();
-            let seen = |repeat_ok| Confirmed { text: "my reply".into(), mode, repeat_ok };
+            let seen = |repeat_ok| Confirmed { text: "my reply".into(), mode, also_like: false, repeat_ok };
             assert!(matches!(approve_confirmed(&conn, &profile, &d, &seen(false), false), Err(AppError::AskBeforeRepeat(_))));
             assert!(approve_confirmed(&conn, &profile, &d, &seen(true), false).is_ok());
         }

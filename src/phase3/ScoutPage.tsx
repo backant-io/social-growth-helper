@@ -8,10 +8,13 @@ import { p3 } from "./api";
 import { useShortcuts } from "./hooks";
 import { KeywordField } from "./KeywordField";
 import { DEFAULT_TARGET, DEFAULT_THRESHOLD, replyInFlight, sameKeywords, scoreLine, sessionCounts, sessionParams, toScoutFeed, type RepostChoice, type ScoutFeed } from "./logic";
+import { skipReply } from "./replies";
 import { ReplyBox } from "./ReplyBox";
 import { emptySessionHelp, modelHelp, type HelpStep } from "./scoutHelp";
 import { ScoutHelpNotice } from "./ScoutHelpNotice";
 import type { Go } from "../lib/place";
+import { ignoreClicksAfterAMove } from "../lib/steadyClicks";
+import { useSteadyOrder } from "../lib/useSteadyOrder";
 import type { CompletionStatus, EmptyReason, ModelProblem, QueueItem, ScoutProgress, SessionView } from "./types";
 import { btn, btnGhost, btnPrimary, input, muted, Notice } from "./ui";
 
@@ -19,6 +22,30 @@ interface Props {
   startOpen: boolean;
   go: Go;
 }
+
+interface Problem {
+  text: string;
+  tryAgain: () => void;
+}
+
+function ProblemNotice({ problem }: { problem: Problem | null | undefined }) {
+  if (!problem) return null;
+  return (
+    <div className="mb-2">
+      <Notice tone="error">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span>{problem.text}</span>
+          <button type="button" className={btn} onClick={problem.tryAgain}>
+            Try again
+          </button>
+        </div>
+      </Notice>
+    </div>
+  );
+}
+
+const isOpen = ({ draft_status }: QueueItem) => draft_status !== "published" && !replyInFlight(draft_status);
+const idOf = (item: QueueItem) => item.evaluation_id;
 
 export function ScoutPage({ startOpen, go }: Props) {
   const [feed, setFeed] = useState<ScoutFeed>("for_you");
@@ -34,7 +61,8 @@ export function ScoutPage({ startOpen, go }: Props) {
   const [progress, setProgress] = useState<ScoutProgress | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(0);
+  const [readProblem, setReadProblem] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
   const [busy, setBusy] = useState(false);
   const [setup, setSetup] = useState(startOpen);
   const [startError, setStartError] = useState<string | null>(null);
@@ -44,7 +72,7 @@ export function ScoutPage({ startOpen, go }: Props) {
   const [helping, setHelping] = useState(false);
   const [draftRound, setDraftRound] = useState(0);
   const [quoteTurns, setQuoteTurns] = useState<Record<string, number>>({});
-  const [reposted, setReposted] = useState<Record<string, boolean>>({});
+  const [cardProblems, setCardProblems] = useState<Record<string, Problem | null>>({});
   const [repostBusy, setRepostBusy] = useState<Record<string, boolean>>({});
   const remembered = useRef(false);
   const stoppingRef = useRef(false);
@@ -55,12 +83,18 @@ export function ScoutPage({ startOpen, go }: Props) {
   const refreshQueue = useCallback(() => void p3.scoutQueue().then(setQueue).catch(() => undefined), []);
   const refreshCompletion = useCallback(() => void p3.completionStatus().then(setCompletion).catch(() => undefined), []);
   const showModelProblem = useCallback((problem: ModelProblem) => setCompletion((c) => ({ ...c, drafting_problem: problem })), []);
-  const visible = queue.filter((item) => item.draft_status !== "published" && !replyInFlight(item.draft_status));
+  const visible = useSteadyOrder(queue.filter(isOpen), idOf);
+  const place = visible.findIndex((item) => idOf(item) === selection.id);
+  const selected = place >= 0 ? place : Math.max(0, Math.min(selection.index, visible.length - 1));
+  const selectedId = visible.length > 0 ? idOf(visible[selected]) : null;
+  if (selectedId !== selection.id || selected !== selection.index) setSelection({ id: selectedId, index: selected });
 
-  const reload = useCallback(async () => {
+  const read = useCallback(async () => {
     const seq = ++reloadSeq.current;
-    const [status, q, comp] = await Promise.all([p3.scoutStatus(), p3.scoutQueue(), p3.completionStatus()]);
+    const [status, q, comp, preferences] = await Promise.all([p3.scoutStatus(), p3.scoutQueue(), p3.completionStatus(), api.getPreferences()]);
     if (seq !== reloadSeq.current) return;
+    setNiches(preferences.niche_topics);
+    setReadProblem(null);
     setRunning(status.running);
     setSessionId(status.running ? status.session_id : null);
     if (status.running) {
@@ -83,15 +117,11 @@ export function ScoutPage({ startOpen, go }: Props) {
     }
     setQueue(q);
     setLoaded(true);
-    setSelected((i) => Math.min(i, Math.max(0, q.filter((item) => item.draft_status !== "published" && !replyInFlight(item.draft_status)).length - 1)));
   }, []);
+  const reload = useCallback(() => read().catch((e) => setReadProblem(errorText(e))), [read]);
 
   useEffect(() => {
-    void reload().catch((e) => setError(errorText(e)));
-    void api
-      .getPreferences()
-      .then((p) => setNiches(p.niche_topics))
-      .catch((e) => setError(errorText(e)));
+    void reload();
     const offs = [
       listen<ScoutProgress>("scout:progress", (p) => {
         if (stoppingRef.current) return;
@@ -182,51 +212,52 @@ export function ScoutPage({ startOpen, go }: Props) {
     }
   };
 
-  const dismiss = useCallback(async (item: QueueItem, reason: string) => {
-    await p3.scoutDismiss(item.evaluation_id, reason);
-    setQueue((q) => q.filter((x) => x.evaluation_id !== item.evaluation_id));
-  }, []);
-
-  const quoteInstead = async (id: string) => {
-    setError(null);
+  const doOnCard = async (id: string, failure: string, work: () => Promise<void>): Promise<void> => {
+    setCardProblems((problems) => ({ ...problems, [id]: null }));
     try {
+      await work();
+    } catch (e) {
+      const problem = { text: `${failure}: ${errorText(e)}`, tryAgain: () => void doOnCard(id, failure, work) };
+      setCardProblems((problems) => ({ ...problems, [id]: problem }));
+    }
+  };
+
+  const dismiss = (id: string) =>
+    doOnCard(id, "Not skipped", async () => {
+      await p3.scoutDismiss(id, "other");
+      setQueue((q) => q.filter((item) => idOf(item) !== id));
+    });
+
+  const quoteInstead = (id: string) =>
+    doOnCard(id, "Didn't change to a quote", async () => {
       const draft = await p3.draftOpen(id);
       await p3.draftSetMode(draft.id, "quote");
       setQuoteTurns((turns) => ({ ...turns, [id]: (turns[id] ?? 0) + 1 }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
+    });
 
-  const chooseRepost = async (item: QueueItem, choice: RepostChoice) => {
-    const id = item.evaluation_id;
-    if (choice === "quote") {
-      await quoteInstead(id);
-      return;
-    }
-    const undo = Boolean(reposted[id]);
-    setError(null);
-    setRepostBusy((b) => ({ ...b, [id]: true }));
-    try {
-      const r = await p3.engage(item.post.observed_id, "repost", undo);
-      if (!r.ok) throw new Error("Didn't repost");
-      setReposted((m) => ({ ...m, [id]: !undo }));
-    } catch (e) {
-      setError(e instanceof Error && e.message === "Didn't repost" ? e.message : "Didn't repost");
-    } finally {
-      setRepostBusy((b) => ({ ...b, [id]: false }));
-    }
-  };
+  const repost = (item: QueueItem) =>
+    doOnCard(idOf(item), item.reposted ? "Didn't undo the repost" : "Didn't repost", async () => {
+      setRepostBusy((busyCards) => ({ ...busyCards, [idOf(item)]: true }));
+      try {
+        const { ok, message } = await p3.engage(item.post.observed_id, "repost", item.reposted);
+        if (!ok) throw new Error((message ?? "X did not answer.").replace(/^repost failed: /, ""));
+        refreshQueue();
+      } finally {
+        setRepostBusy((busyCards) => ({ ...busyCards, [idOf(item)]: false }));
+      }
+    });
+
+  const chooseRepost = (item: QueueItem, choice: RepostChoice) => (choice === "quote" ? quoteInstead(idOf(item)) : repost(item));
 
   const focusCard = (i: number) => {
-    setSelected(i);
+    if (visible[i]) setSelection({ id: idOf(visible[i]), index: i });
     document.getElementById(`scout-card-${i}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
   };
 
   useShortcuts((a) => {
     if (a === "next") focusCard(Math.min(visible.length - 1, selected + 1));
     else if (a === "prev") focusCard(Math.max(0, selected - 1));
-    else if (a === "dismiss" && visible[selected]) void dismiss(visible[selected], "other");
+    else if (a === "dismiss" && selectedId) skipReply(selectedId, visible[selected].draft_text, () => void dismiss(selectedId));
     else if (a === "open" && visible[selected]) document.querySelector<HTMLElement>(`#scout-card-${selected} textarea`)?.focus();
     else return false;
   });
@@ -282,6 +313,7 @@ export function ScoutPage({ startOpen, go }: Props) {
       />
 
       {error && <Notice tone="error">{error}</Notice>}
+      <ProblemNotice problem={readProblem === null ? null : { text: readProblem, tryAgain: () => void reload() }} />
       {paused && <Notice tone="info">Paused while you use the X window. It resumes a few seconds after you stop.</Notice>}
       {loaded && help && !guardHasTheSameFix && <ScoutHelpNotice help={help} busy={helping} onStep={() => void takeStep(help.step)} />}
       {!completion.drafting && <InlineModelGuard taskType="reply_drafting" onAssigned={reload} onGoToSettings={openModels} compact />}
@@ -296,7 +328,7 @@ export function ScoutPage({ startOpen, go }: Props) {
         </p>
       )}
 
-      {setup && (loaded || error) && (
+      {setup && (loaded || readProblem) && (
         <Modal
           title="Start scouting"
           onClose={() => !busy && setSetup(false)}
@@ -346,11 +378,11 @@ export function ScoutPage({ startOpen, go }: Props) {
       )}
 
       {!loaded ? (
-        <LoadingBlock label="Loading the queue" />
+        !readProblem && <LoadingBlock label="Loading the queue" />
       ) : visible.length === 0 ? (
         <EmptyBlock title={running ? "Looking for posts" : "No posts to answer"}>{running ? "Good posts show up here while Scout reads." : "Start Scout. It reads X for you and shows the posts worth an answer."}</EmptyBlock>
       ) : (
-        <ul className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+        <ul ref={ignoreClicksAfterAMove} className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
           {visible.map((item, i) => (
             <li key={item.evaluation_id} id={`scout-card-${i}`}>
               <XPostCard
@@ -366,18 +398,19 @@ export function ScoutPage({ startOpen, go }: Props) {
                 signal={scoreLine(item.score, item.breakout_flags ?? [])}
                 signalTitle={[item.angle && `Angle: ${item.angle}`, item.reasoning].filter(Boolean).join("\n") || undefined}
                 selected={i === selected}
-                onSelect={() => setSelected(i)}
+                onSelect={() => setSelection({ id: idOf(item), index: i })}
                 onRepostChoice={(choice) => void chooseRepost(item, choice)}
-                reposted={Boolean(reposted[item.evaluation_id])}
+                reposted={item.reposted}
                 repostBusy={Boolean(repostBusy[item.evaluation_id])}
               >
+                <ProblemNotice problem={cardProblems[idOf(item)]} />
                 <ReplyBox
                   key={`${quoteTurns[item.evaluation_id] ?? 0}-${draftRound}`}
                   item={item}
                   canDraft={completion.drafting}
                   autoDraft={!completion.drafting_problem}
                   onModelProblem={showModelProblem}
-                  onDismiss={(reason) => void dismiss(item, reason)}
+                  onDismiss={() => void dismiss(idOf(item))}
                   onChanged={refreshQueue}
                 />
               </XPostCard>
