@@ -29,7 +29,7 @@ fn shows_posted(shown: &Value, post: &Value) {
 
 pub async fn own_post(d: &Desk, text: &str) -> Value {
     let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
-    d.call("creator_publish", json!({ "id": id, "expectedText": text })).await
+    d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await
 }
 
 pub async fn reply_from_scout(d: Desk) {
@@ -63,7 +63,10 @@ pub async fn post_with_media(d: Desk) {
     std::fs::write(&picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
     let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
     d.call("creator_set_media", json!({ "id": id, "paths": [picture] })).await;
-    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text })).await;
+    let refused = d.try_call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await;
+    assert!(refused.as_ref().is_err_and(|why| why.contains("media")), "the user did not confirm the picture: {refused:?}");
+    assert!(d.x.posts_and_clicks(text).await.0.is_empty(), "nothing goes out without the picture in the confirmation");
+    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [picture] })).await;
     assert_eq!(shown["status"], "published", "{shown}");
     let post = d.x.sent_one_time(text).await;
     assert_eq!(post["media"].as_array().map(Vec::len), Some(1));
@@ -81,7 +84,7 @@ async fn thread_drafts(d: &Desk) -> Value {
     for text in PARTS {
         ids.push(d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone());
     }
-    json!({ "ids": ids, "expectedTexts": PARTS })
+    json!({ "ids": ids, "expectedTexts": PARTS, "expectedMedia": PARTS.map(|_| [""; 0]) })
 }
 
 async fn is_one_thread(d: &Desk) -> Vec<Value> {

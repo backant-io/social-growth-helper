@@ -290,6 +290,8 @@ pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
             publish::commands::publish_is_not_on_x,
             creator::commands::creator_publish,
             creator::commands::creator_publish_thread,
+            creator::commands::creator_thread_progress,
+            creator::commands::creator_stop_thread,
             creator::commands::creator_best_time,
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,

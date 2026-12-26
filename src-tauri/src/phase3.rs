@@ -7,6 +7,7 @@ use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::error::{AppError, AppResult};
 use crate::llm::fallback::ModelProblem;
 use crate::publish::queue::PublishQueue;
+use crate::publish::thread::Threads;
 use crate::state::AppState;
 use crate::storage::repo::{get_setting, set_setting};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ pub struct Phase3 {
     completion: RwLock<Arc<dyn CompletionProvider>>,
     pub scout: Mutex<Option<RunningScout>>,
     pub publish: PublishQueue,
+    pub threads: Threads,
     publish_start: tokio::sync::Mutex<()>,
     clicks_waiting: tokio::sync::watch::Sender<usize>,
     notify_targets: Mutex<NotifyTargets>,
@@ -55,6 +57,21 @@ impl SearchTurn<'_> {
             _ = clicks_waiting.wait_for(|n| *n > 0) => None,
             found = look => Some(found),
         }
+    }
+}
+
+struct WaitingClick<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl<'a> WaitingClick<'a> {
+    fn start(clicks: &'a tokio::sync::watch::Sender<usize>) -> Self {
+        clicks.send_modify(|n| *n += 1);
+        Self(clicks)
+    }
+}
+
+impl Drop for WaitingClick<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
     }
 }
 
@@ -83,6 +100,7 @@ impl Phase3 {
             completion: RwLock::new(Arc::new(UnconfiguredProvider)),
             scout: Mutex::new(None),
             publish: PublishQueue::new(),
+            threads: Threads::default(),
             publish_start: tokio::sync::Mutex::new(()),
             clicks_waiting: tokio::sync::watch::Sender::new(0),
             notify_targets: Mutex::new(NotifyTargets::default()),
@@ -91,9 +109,9 @@ impl Phase3 {
     }
 
     pub async fn wait_for_publish_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.clicks_waiting.send_modify(|n| *n += 1);
+        let waiting = WaitingClick::start(&self.clicks_waiting);
         let turn = self.publish_start.lock().await;
-        self.clicks_waiting.send_modify(|n| *n -= 1);
+        drop(waiting);
         self.publish.wait_idle().await;
         turn
     }

@@ -318,6 +318,8 @@ impl BrowserDriver for FakeX {
             } else {
                 Value::Null
             }
+        } else if js == crate::publish::shown::reply_field_js() {
+            if s.composer_open && !s.hide_composer_probe { json!(s.composer_text) } else { Value::Null }
         } else if js.contains("composeWindow.querySelectorAll") {
             if s.composer_open && s.quoting && !s.composer_text.is_empty() { json!({ "x": 17.0, "y": 5.0 }) } else { Value::Null }
         } else if js.contains("menuitem") && js.contains("map(e =>") {

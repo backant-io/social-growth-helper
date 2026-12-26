@@ -239,9 +239,9 @@ impl ClaimedOgc {
 /// Records the user's approval and claims the draft for publishing in one atomic update, so two clicks can never
 /// publish twice. `expected_text` is what the user was looking at; if it differs from what is stored the
 /// approval is refused rather than publishing something they did not see.
-pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text: &str, max_chars: usize) -> AppResult<ClaimedOgc> {
+pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text: &str, expected_media: &[String], max_chars: usize) -> AppResult<ClaimedOgc> {
     let d = must_get(conn, profile_id, id)?;
-    let (text, media) = check_claim(&d, expected_text, max_chars)?;
+    let (text, media) = check_claim(&d, expected_text, expected_media, max_chars)?;
     let claimed = conn.execute(
         "UPDATE ogc_drafts SET status='publishing', user_approved_at=?1, error_message=NULL \
          WHERE id=?2 AND profile_id=?3 AND status IN ('variant','draft','failed')",
@@ -253,9 +253,12 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
     Ok(ClaimedOgc { draft_id: id.to_string(), text, media })
 }
 
-pub(crate) fn check_claim(d: &OgcDraft, expected_text: &str, max_chars: usize) -> AppResult<(String, Vec<PathBuf>)> {
+pub(crate) fn check_claim(d: &OgcDraft, expected_text: &str, expected_media: &[String], max_chars: usize) -> AppResult<(String, Vec<PathBuf>)> {
     if d.edited_text != expected_text {
         return Err(AppError::Validation("the draft changed since you last looked at it; review it and publish again".into()));
+    }
+    if d.media_paths != expected_media {
+        return Err(AppError::Validation("the media changed since you last looked at the post; review it and publish again".into()));
     }
     let text = d.edited_text.trim().to_string();
     if text.is_empty() {
@@ -351,16 +354,16 @@ mod tests {
     fn approval_refuses_stale_empty_overlong_and_duplicate_publishes() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        assert!(claim(&conn, &pid, &d.id, "something else", 280).unwrap_err().to_string().contains("changed"));
+        assert!(claim(&conn, &pid, &d.id, "something else", &[], 280).unwrap_err().to_string().contains("changed"));
         let empty = update_text(&conn, &pid, &d.id, "   ", None).unwrap();
-        assert!(claim(&conn, &pid, &empty.id, "   ", 280).unwrap_err().to_string().contains("empty"));
+        assert!(claim(&conn, &pid, &empty.id, "   ", &[], 280).unwrap_err().to_string().contains("empty"));
         let long = update_text(&conn, &pid, &d.id, &"x".repeat(281), None).unwrap();
-        assert!(claim(&conn, &pid, &long.id, &long.edited_text, 280).unwrap_err().to_string().contains("281"));
+        assert!(claim(&conn, &pid, &long.id, &long.edited_text, &[], 280).unwrap_err().to_string().contains("281"));
         update_text(&conn, &pid, &d.id, "ok", None).unwrap();
-        let a = claim(&conn, &pid, &d.id, "ok", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "ok", &[], 280).unwrap();
         assert_eq!(a.text(), "ok");
         assert_eq!(get(&conn, &pid, &d.id).unwrap().unwrap().status, "publishing");
-        assert!(claim(&conn, &pid, &d.id, "ok", 280).is_err(), "a second approval must not claim it again");
+        assert!(claim(&conn, &pid, &d.id, "ok", &[], 280).is_err(), "a second approval must not claim it again");
         assert!(update_text(&conn, &pid, &d.id, "edit while publishing", None).is_err());
         assert!(discard(&conn, &pid, &d.id).is_err());
     }
@@ -369,26 +372,26 @@ mod tests {
     fn unconfirmed_is_never_retried_until_the_owner_decides() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         mark_failed(&conn, &pid, a.draft_id(), "unsure", true).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).is_err());
+        assert!(claim(&conn, &pid, &d.id, "hello", &[], 280).is_err());
         conn.execute("UPDATE ogc_drafts SET status = 'draft' WHERE id = ?1", [&d.id]).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).is_ok());
+        assert!(claim(&conn, &pid, &d.id, "hello", &[], 280).is_ok());
     }
 
     #[test]
     fn failed_drafts_can_be_retried_and_published_ones_cannot() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         mark_failed(&conn, &pid, a.draft_id(), "composer never appeared", false).unwrap();
-        let a2 = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
+        let a2 = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         mark_published(&conn, &pid, a2.draft_id(), Some("https://x.com/a/status/12345?s=20")).unwrap();
         let post_id: Option<String> = conn
             .query_row("SELECT published_post_id FROM ogc_drafts WHERE id=?1", [&d.id], |r| r.get(0))
             .unwrap();
         assert_eq!(post_id.as_deref(), Some("12345"));
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).is_err());
+        assert!(claim(&conn, &pid, &d.id, "hello", &[], 280).is_err());
         assert!(discard(&conn, &pid, &d.id).is_err());
     }
 
@@ -396,7 +399,7 @@ mod tests {
     fn audit_row_carries_the_approval_reference() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         write_audit(&conn, &pid, a.draft_id(), "ref-1", true, Some("/a.png"), None).unwrap();
         let (kind, appr, ok): (String, String, i64) = conn
             .query_row("SELECT target_kind, approval_ref, success FROM publish_audit_log", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -427,7 +430,7 @@ mod tests {
         let d = set_media(&conn, &pid, &d.id, std::slice::from_ref(&img)).unwrap();
         assert_eq!(d.media_paths, vec![img.display().to_string()]);
         std::fs::remove_file(&img).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).unwrap_err().to_string().contains("does not exist"));
+        assert!(claim(&conn, &pid, &d.id, "hello", &d.media_paths, 280).unwrap_err().to_string().contains("does not exist"));
         assert_eq!(get(&conn, &pid, &d.id).unwrap().unwrap().status, "variant", "a refused approval claims nothing");
     }
 }
