@@ -112,6 +112,10 @@ pub async fn move_to_a_new_computer(d: Desk) {
     let same: Vec<&str> = empty.iter().zip(&before).filter(|(a, b)| a == b).map(|((command, _), _)| *command).collect();
     assert_eq!(same, ["needs_answer", "learning_versions"], "the part must change what it moves");
 
+    for (command, path) in [("data_export", "~/export.zip"), ("data_inspect_export", "~/export.zip"), ("data_import", "export.zip")] {
+        let refused = d.try_call(command, json!({ "path": path })).await;
+        assert!(refused.as_ref().is_err_and(|why| why.contains("not a full path")), "{command} {path}: {refused:?}");
+    }
     let file = d.home.join("export.zip");
     d.call("data_export", json!({ "path": file })).await;
     let content = text_of_archive(&file);
