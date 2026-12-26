@@ -124,3 +124,38 @@ async fn a_stop_while_a_part_goes_out_keeps_only_the_later_parts_back() {
     assert_eq!(statuses(&shown), ["published", "published", "draft"]);
     assert_eq!(a.on_x(), chain(&PARTS[..2]));
 }
+
+#[tokio::test]
+async fn a_stop_ends_the_thread_at_once_while_a_different_post_goes_out() {
+    for (sent, gap) in [(0, 0), (1, 0), (1, 3600)] {
+        let a = app(&PARTS);
+        let (st, p3) = (a.app.state::<AppState>(), a.app.state::<Phase3>());
+        set_thread_gap(&st.db.lock().unwrap(), gap);
+        a.working(async {
+            let mut different_post = p3.wait_for_publish_turn().await;
+            let user = async {
+                while a.on_x().len() < sent {
+                    drop(different_post);
+                    tokio::task::yield_now().await;
+                    different_post = p3.wait_for_publish_turn().await;
+                }
+                while a.progress().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                (a.stop().unwrap(), different_post)
+            };
+            let (shown, (stopped, different_post)) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(a.publish(&PARTS), user) }).await.expect("the thread ends with the stop");
+            assert_eq!(statuses(&shown.unwrap()).iter().filter(|s| **s == "published").count(), sent);
+            assert_eq!(states(&stopped).iter().filter(|s| **s == PartState::NotSent).count(), PARTS.len() - sent);
+            assert_eq!(a.progress(), []);
+            assert_eq!(a.queued(), PARTS[sent..], "the parts stay in the queue");
+            drop(different_post);
+            assert!(!p3.try_search_turn().unwrap().is_wanted_by_a_click(), "no click waits now");
+
+            set_thread_gap(&st.db.lock().unwrap(), 0);
+            assert_eq!(statuses(&a.publish(&PARTS).await.unwrap()), ["published"; 3], "the thread can go on");
+        })
+        .await;
+        assert_eq!(a.on_x(), chain(&PARTS));
+    }
+}

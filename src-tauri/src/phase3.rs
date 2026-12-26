@@ -59,6 +59,21 @@ impl SearchTurn<'_> {
     }
 }
 
+struct WaitingClick<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl<'a> WaitingClick<'a> {
+    fn start(clicks: &'a tokio::sync::watch::Sender<usize>) -> Self {
+        clicks.send_modify(|n| *n += 1);
+        Self(clicks)
+    }
+}
+
+impl Drop for WaitingClick<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
 /// Which app section each shown OS notification points at, so a click can open the relevant one.
 #[derive(Default)]
 struct NotifyTargets {
@@ -93,9 +108,9 @@ impl Phase3 {
     }
 
     pub async fn wait_for_publish_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.clicks_waiting.send_modify(|n| *n += 1);
+        let waiting = WaitingClick::start(&self.clicks_waiting);
         let turn = self.publish_start.lock().await;
-        self.clicks_waiting.send_modify(|n| *n -= 1);
+        drop(waiting);
         self.publish.wait_idle().await;
         turn
     }

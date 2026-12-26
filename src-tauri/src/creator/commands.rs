@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tauri::{AppHandle, Runtime, State};
+use tokio::sync::MutexGuard;
 
 #[derive(Serialize)]
 pub struct SimilarityView {
@@ -251,15 +252,15 @@ pub async fn creator_publish_thread<R: Runtime>(app: AppHandle<R>, state: State<
     let seen = expected_texts.into_iter().zip(expected_media).map(|(text, media)| gate::ConfirmedPost { text, media, repeat_ok });
     let parts: Vec<_> = ids.iter().cloned().zip(seen).collect();
     let thread = p3.threads.start(&ids)?;
+    let sender = ThreadSender { app: &app, state: &state, p3: &p3, thread: &thread };
     {
-        let _turn = p3.wait_for_publish_turn().await;
+        let _turn = sender.turn_for_part(0, Duration::ZERO).await;
         let db = state.db.lock().unwrap();
         let settings = super::get_settings(&db)?;
         gate::check_thread(&db, &state.profile_id, &parts, settings.max_chars, p3.kill.is_engaged())?;
         queue::keep_as_thread(&db, &state.profile_id, &ids)?;
         thread.tell_open_pages(&app, &db, &state.profile_id);
     }
-    let sender = ThreadSender { app: &app, state: &state, p3: &p3, thread: &thread };
     let sent = sender.send_parts(&parts).await;
     thread.stop();
     let db = state.db.lock().unwrap();
@@ -294,12 +295,7 @@ impl<R: Runtime> ThreadSender<'_, R> {
     async fn send_parts(&self, parts: &[(String, gate::ConfirmedPost)]) -> AppResult<()> {
         let mut before = None;
         for (i, (id, seen)) in parts.iter().enumerate() {
-            let (wait, never) = (self.time_before_part(id)?, AtomicBool::new(false));
-            tokio::select! {
-                _ = self.p3.kill.sleep(wait, &never) => {}
-                _ = self.thread.is_stopped_before(i) => {}
-            }
-            let _turn = self.p3.wait_for_publish_turn().await;
+            let Some(_turn) = self.turn_for_part(i, self.time_before_part(id)?).await else { break };
             if !self.send_part(i, before, id, seen).await? {
                 break;
             }
@@ -307,6 +303,18 @@ impl<R: Runtime> ThreadSender<'_, R> {
             before = Some(id.as_str());
         }
         Ok(())
+    }
+
+    async fn turn_for_part(&self, part: usize, wait: Duration) -> Option<MutexGuard<'_, ()>> {
+        let never = AtomicBool::new(false);
+        let turn = async {
+            self.p3.kill.sleep(wait, &never).await;
+            self.p3.wait_for_publish_turn().await
+        };
+        tokio::select! {
+            turn = turn => Some(turn),
+            _ = self.thread.is_stopped_before(part) => None,
+        }
     }
 
     fn time_before_part(&self, id: &str) -> AppResult<Duration> {
