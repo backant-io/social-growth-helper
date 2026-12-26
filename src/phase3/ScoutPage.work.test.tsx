@@ -1,17 +1,14 @@
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import * as events from "../lib/api";
+import { fakeEvents } from "../test/fakeEvents";
 import { fakeScout, held, scoutPost } from "../test/fakeScout";
 import { clearElementsOnly, clearScreen, find, key, press, settle, show, type } from "../test/screen";
 import { p3 } from "./api";
 import { forgetAllReplies } from "./replies";
 import { ScoutPage } from "./ScoutPage";
+import type { DraftView } from "./types";
 
-const listeners = new Map<string, Set<(payload: never) => void>>();
-const emit = async (name: string, payload: unknown) => {
-  await act(async () => listeners.get(name)?.forEach((tell) => tell(payload as never)));
-  await settle();
-};
+let emit: ReturnType<typeof fakeEvents>;
 const open = () => show(<ScoutPage startOpen={false} go={() => undefined} />);
 const cards = () => [...document.querySelectorAll("article")];
 const names = () => cards().map((card) => card.querySelector(".font-bold")?.textContent);
@@ -30,12 +27,7 @@ beforeEach(async () => {
   await clearScreen();
   forgetAllReplies();
   Element.prototype.scrollIntoView = () => undefined;
-  listeners.clear();
-  vi.spyOn(events, "listen").mockImplementation(async (name, tell) => {
-    const all = listeners.get(name) ?? new Set();
-    listeners.set(name, all.add(tell));
-    return () => void all.delete(tell);
-  });
+  emit = fakeEvents();
 });
 
 describe("the list while the user works in it", () => {
@@ -81,6 +73,20 @@ describe("the list while the user works in it", () => {
     expect(rust.dismiss).not.toHaveBeenCalled();
     first.resolve();
     await settle();
+  });
+
+  it("asks before it skips a post with a text that the app did not read yet", async () => {
+    const rust = fakeScout([{ ...scoutPost(1), draft_text: "My reply from yesterday." }, scoutPost(2)]);
+    const slow = held<DraftView>();
+    vi.spyOn(p3, "draftOpen").mockImplementation(() => slow.promise);
+    await open();
+    expect(card(1).querySelector("textarea")?.value).toBe("My reply from yesterday.");
+    await key(document.body, { key: "d" });
+    await press("button", "Back", find("dialog", "Skip this post?"));
+    expect(rust.dismiss).not.toHaveBeenCalled();
+    await key(document.body, { key: "j" });
+    await key(document.body, { key: "d" });
+    expect(rust.dismiss.mock.calls.map(([id]) => id)).toEqual(["e2"]);
   });
 
   it("skips one post when the user holds D", async () => {

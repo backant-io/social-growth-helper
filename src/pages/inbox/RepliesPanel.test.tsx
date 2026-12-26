@@ -22,6 +22,17 @@ describe("replies to the user", () => {
     expect((await api.list()).find((item) => item.id === "in-1")?.status).toBe("dismissed");
   });
 
+  it("says why a skip failed until the next skip works", async () => {
+    const works = api.dismiss;
+    api = { ...api, dismiss: () => Promise.reject(new Error("The database is locked.")) };
+    await open();
+    await press("button", "Skip this post");
+    expect(document.body.textContent).toContain("The database is locked.");
+    api.dismiss = works;
+    await press("button", "Skip this post");
+    expect(document.body.textContent).not.toContain("The database is locked.");
+  });
+
   it("shows who waits with the own post, and a draft that goes out with one click", async () => {
     await open();
     expect(document.body.textContent).toContain("On your post: Big launch days are a vanity metric.");

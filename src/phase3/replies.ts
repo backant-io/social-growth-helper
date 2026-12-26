@@ -16,6 +16,7 @@ export interface Reply {
   isSending: boolean;
   isAskingToSkip: boolean;
   error: string | null;
+  saveProblem: string | null;
 }
 
 export interface Confirmed {
@@ -26,7 +27,7 @@ export interface Confirmed {
 
 type OpenDraft = () => Promise<DraftView>;
 
-const NEW: Reply = { draft: null, typed: null, earlier: [], changes: 0, writingFrom: null, isSending: false, isAskingToSkip: false, error: null };
+const NEW: Reply = { draft: null, typed: null, earlier: [], changes: 0, writingFrom: null, isSending: false, isAskingToSkip: false, error: null, saveProblem: null };
 const replies = new Map<string, Reply>();
 const readers = new Set<() => void>();
 const saving = new Map<string, Promise<void>>();
@@ -47,13 +48,21 @@ export function forgetAllReplies(): void {
   tellReaders();
 }
 
-const withDraft = (draft: DraftView): Partial<Reply> => (draft.status === "published" ? { draft, typed: null, earlier: [] } : { draft });
+function withDraft(reply: Reply, draft: DraftView): Partial<Reply> {
+  if (draft.status === "published") return { draft, typed: null, earlier: [], saveProblem: null };
+  const isDiscarded = draft.status === "discarded";
+  if (!isDiscarded && (reply.draft?.id ?? draft.id) === draft.id) return { draft };
+  const text = textOf(reply, null);
+  return { draft: isDiscarded ? null : draft, typed: null, earlier: text.trim() ? [text, ...reply.earlier] : reply.earlier, saveProblem: null };
+}
 
 function follow(id: string, reader: () => void): () => void {
   readers.add(reader);
   const refresh = async () => {
     const draftId = replyOf(id).draft?.id;
-    if (draftId) changeReply(id, withDraft(await p3.draftGet(draftId)));
+    if (!draftId) return;
+    const draft = await p3.draftGet(draftId);
+    if (replyOf(id).draft?.id === draftId) changeReply(id, withDraft(replyOf(id), draft));
   };
   const listening = listen<{ draft_id: string }>("publish:update", (payload) => {
     if (payload.draft_id === replyOf(id).draft?.id) refresh().catch((e) => changeReply(id, { error: errorText(e) }));
@@ -74,51 +83,60 @@ function unsavedText(id: string, saved: string | null) {
   return draft && !isSending && typed !== null && typed !== saved ? { draftId: draft.id, text: typed } : null;
 }
 
-async function storeTyped(id: string): Promise<void> {
+async function storeTyped(id: string, open: OpenDraft): Promise<void> {
   try {
+    const { draft: opened, typed } = replyOf(id);
+    if (!opened && typed !== null) changeReply(id, { draft: await open() });
     let next = unsavedText(id, replyOf(id).draft?.edited_text ?? null);
     while (next) {
       const draft = await p3.draftSaveEdit(next.draftId, next.text);
       changeReply(id, { draft });
       next = unsavedText(id, next.text);
     }
+    changeReply(id, { saveProblem: null });
   } catch (e) {
-    changeReply(id, { error: `Your text is not saved: ${errorText(e)}` });
+    changeReply(id, { saveProblem: `Your text is not saved: ${errorText(e)}` });
   }
 }
 
-function saveTyped(id: string): Promise<void> {
+function saveTyped(id: string, open: OpenDraft): Promise<void> {
   const running = saving.get(id);
   if (running) return running;
-  const save = storeTyped(id).finally(() => saving.delete(id));
+  const save = storeTyped(id, open).finally(() => saving.delete(id));
   saving.set(id, save);
   return save;
 }
 
-export function typeReply(id: string, text: string): void {
+export function typeReply(id: string, text: string, open: OpenDraft): void {
   changeReply(id, { typed: text, changes: replyOf(id).changes + 1, error: null });
-  void saveTyped(id);
+  void saveTyped(id, open);
 }
 
-export function showEarlierText(id: string, shown: string): void {
+export function showEarlierText(id: string, shown: string, open: OpenDraft): void {
   const [last, ...older] = replyOf(id).earlier;
   if (last === undefined) return;
   changeReply(id, { earlier: [...older, shown].filter((text) => text.trim()) });
-  typeReply(id, last);
+  typeReply(id, last, open);
 }
 
-export async function writeReply(id: string, shown: string, instruction: "regenerate" | null, onModelProblem?: (problem: ModelProblem) => void): Promise<void> {
+interface Writing {
+  shown: string;
+  instruction: "regenerate" | null;
+  onModelProblem?: (problem: ModelProblem) => void;
+}
+
+export async function writeReply(id: string, open: OpenDraft, { shown, instruction, onModelProblem }: Writing): Promise<void> {
   const { draft, changes, writingFrom } = replyOf(id);
   if (!draft || writingFrom !== null) return;
   const isUntouched = () => replyOf(id).changes === changes;
   changeReply(id, { writingFrom: changes, error: null });
   try {
-    await saveTyped(id);
+    await saveTyped(id, open);
     const written = await enqueueGeneration(async () => (isUntouched() ? p3.draftGenerate(draft.id, instruction, null) : null));
-    if (!written) return;
+    if (!written || replyOf(id).draft?.id !== draft.id) return;
     const earlier = shown.trim() ? [shown, ...replyOf(id).earlier] : replyOf(id).earlier;
     changeReply(id, isUntouched() ? { draft: written, typed: null, earlier } : { draft: written });
-    await saveTyped(id);
+    await saveTyped(id, open);
   } catch (e) {
     const problem = await p3.completionStatus().then((c) => c.drafting_problem, () => null);
     if (problem && onModelProblem) onModelProblem(problem);
@@ -135,14 +153,16 @@ interface FirstText {
 }
 
 export async function openReply(id: string, open: OpenDraft, { shown, canWrite, onModelProblem }: FirstText): Promise<void> {
+  const { changes } = replyOf(id);
   try {
     const draft = await open();
-    changeReply(id, { ...withDraft(draft), error: replyOf(id).draft ? replyOf(id).error : null });
+    const reply = replyOf(id);
+    changeReply(id, { ...(reply.changes === changes ? withDraft(reply, draft) : { draft }), error: reply.draft ? reply.error : null });
     const { typed, writingFrom } = replyOf(id);
-    if (typed !== null) return await saveTyped(id);
+    if (typed !== null) return await saveTyped(id, open);
     if (writingFrom !== null || textOf(replyOf(id), shown).trim()) return;
     if (draft.variants.length > 0) changeReply(id, { draft: await p3.draftSelectVariant(draft.id, draft.variants[0].id) });
-    else if (canWrite) await writeReply(id, "", null, onModelProblem);
+    else if (canWrite) await writeReply(id, open, { shown: "", instruction: null, onModelProblem });
   } catch (e) {
     changeReply(id, { error: errorText(e) });
   }
@@ -153,13 +173,14 @@ export async function sendReply(id: string, { text, mode, alsoLike }: Confirmed,
   changeReply(id, { isSending: true, typed: text, error: null });
   try {
     const { id: draftId } = replyOf(id).draft ?? (await open());
-    changeReply(id, { draft: await p3.draftSaveEdit(draftId, text) });
+    changeReply(id, { draft: await p3.draftSaveEdit(draftId, text), saveProblem: null });
     await enqueueSend(async () => {
       await p3.publishDraft(draftId, text, mode, alsoLike);
       onChanged();
       await waitUntilDraftSettles(draftId, () => p3.draftGet(draftId));
     });
-    changeReply(id, { ...withDraft(await p3.draftGet(draftId)), isSending: false });
+    const draft = await p3.draftGet(draftId);
+    changeReply(id, { ...withDraft(replyOf(id), draft), isSending: false });
     onChanged();
   } catch (e) {
     changeReply(id, { isSending: false, error: errorText(e) });
@@ -170,15 +191,15 @@ function isGoingOut({ isSending, draft }: Reply): boolean {
   return isSending || replyInFlight(draft?.status);
 }
 
-function hasOwnText({ typed, draft }: Reply): boolean {
-  const text = (typed ?? draft?.edited_text ?? "").trim();
-  const given = draft ? [draft.initial_text, ...draft.variants.map((variant) => variant.text)] : [];
-  return text !== "" && !given.some((idea) => idea.trim() === text);
+function hasOwnText(reply: Reply, first: string | null): boolean {
+  const { draft, earlier } = reply;
+  const given = draft ? [draft.initial_text, ...draft.variants.map((variant) => variant.text)].map((idea) => idea.trim()) : [];
+  return [textOf(reply, first), ...earlier].map((text) => text.trim()).some((text) => text !== "" && !given.includes(text));
 }
 
-export function skipReply(id: string, skip: () => void): void {
+export function skipReply(id: string, first: string | null, skip: () => void): void {
   const reply = replyOf(id);
   if (isGoingOut(reply)) return;
-  if (hasOwnText(reply) && reply.draft?.status !== "unconfirmed") changeReply(id, { isAskingToSkip: true });
+  if (hasOwnText(reply, first) && reply.draft?.status !== "unconfirmed") changeReply(id, { isAskingToSkip: true });
   else skip();
 }

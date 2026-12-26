@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeEvents } from "../test/fakeEvents";
 import { fakeScout, held, scoutPost } from "../test/fakeScout";
 import { clearElementsOnly, clearScreen, find, key, press, settle, show, type } from "../test/screen";
 import { p3 } from "./api";
@@ -79,6 +80,19 @@ describe("text that the user typed", () => {
     await settle();
     expect(box(1).textContent).toContain("Your text is not saved: The database is locked.");
     expect(field(1).value).toBe("Keep this");
+    await press("button", "Try again", box(1));
+    expect([box(1).querySelector('[role="alert"]'), rust.text(1)]).toEqual([null, "Keep this"]);
+  });
+
+  it("shows no message about a text that is saved after the page was away", async () => {
+    const rust = fakeScout([scoutPost(1)]);
+    await show(boxes([1]));
+    rust.save.mockRejectedValueOnce(new Error("The database is locked."));
+    await type(field(1), "Keep this");
+    await settle();
+    await clearElementsOnly();
+    await show(boxes([1]));
+    expect([box(1).querySelector('[role="alert"]'), rust.text(1), field(1).value]).toEqual([null, "Keep this", "Keep this"]);
   });
 
   it("comes back with Undo after each new draft, also with Cmd+Z", async () => {
@@ -111,6 +125,75 @@ describe("text that the user typed", () => {
     await press("button", "Skip this post", box(1));
     await press("button", "Skip", find("dialog", "Skip this post?"));
     expect(onDismiss).toHaveBeenCalledTimes(2);
+  });
+
+  it("is deleted by Skip only after a question, also when it is behind Undo", async () => {
+    fakeScout([scoutPost(1)]);
+    await show(boxes([1]));
+    await press("button", "Write a new reply", box(1));
+    await press("button", "Skip this post", box(1));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    await type(field(1), "My own words.");
+    await press("button", "Write a new reply", box(1));
+    await press("button", "Skip this post", box(1));
+    find("dialog", "Skip this post?");
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a failed reply that the user discarded in the bar", () => {
+  const discardFailed = async (rust: ReturnType<typeof fakeScout>, emit: ReturnType<typeof fakeEvents>) => {
+    rust.setStatus(1, "failed");
+    await emit("publish:update", { draft_id: "d-e1" });
+    rust.setStatus(1, "discarded");
+    await emit("publish:update", { draft_id: "d-e1" });
+  };
+
+  it("leaves an empty field in which a new answer is saved and goes out", async () => {
+    const rust = fakeScout([scoutPost(1)]);
+    const emit = fakeEvents();
+    await show(boxes([1]));
+    rust.save.mockRejectedValueOnce(new Error("The database is locked."));
+    await type(field(1), "The first answer.");
+    await discardFailed(rust, emit);
+    expect([field(1).value, box(1).querySelector('[role="alert"]')]).toEqual(["", null]);
+    await press("button", "Undo", box(1));
+    expect(field(1).value).toBe("The first answer.");
+    await type(field(1), "A new answer.");
+    await settle();
+    expect((await p3.draftOpen("e1")).edited_text).toBe("A new answer.");
+    await press("button", "Reply", box(1));
+    expect(rust.publish.mock.calls.map(([id, text]) => [id, text])).toEqual([["d-e1-again", "A new answer."]]);
+    expect(box(1).textContent).toContain("Posted");
+  });
+
+  it("does not put the discarded text into the new draft when the user comes back", async () => {
+    const rust = fakeScout([scoutPost(1)]);
+    const emit = fakeEvents();
+    await show(boxes([1]));
+    await type(field(1), "The first answer.");
+    await clearElementsOnly();
+    await discardFailed(rust, emit);
+    await show(boxes([1]));
+    expect(field(1).value).toBe("Idea 1 for @person_1");
+    await press("button", "Undo", box(1));
+    expect(field(1).value).toBe("The first answer.");
+  });
+
+  it("does not take a draft of the AI that arrives after the discard", async () => {
+    const rust = fakeScout([scoutPost(1)]);
+    const emit = fakeEvents();
+    await show(boxes([1]));
+    const late = held<DraftView>();
+    rust.generate.mockImplementationOnce(() => late.promise);
+    await press("button", "Write a new reply", box(1));
+    await discardFailed(rust, emit);
+    late.resolve({ ...(await p3.draftGet("d-e1")), edited_text: "Too late", initial_text: "Too late" });
+    await settle();
+    expect(field(1).value).toBe("");
+    await type(field(1), "A new answer.");
+    await settle();
+    expect(box(1).querySelector('[role="alert"]')).toBeNull();
   });
 });
 

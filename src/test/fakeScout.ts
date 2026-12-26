@@ -54,9 +54,11 @@ export function fakeScout(posts: QueueItem[]) {
   const get = (id: string) => ({ ...drafts.get(id)! });
   const open = (evaluationId: string) => {
     const { post } = items.find((item) => item.evaluation_id === evaluationId)!;
-    const id = `d-${evaluationId}`;
-    return drafts.has(id)
-      ? get(id)
+    const old = [...drafts.values()].filter((draft) => draft.evaluation_id === evaluationId);
+    const live = old.find((draft) => draft.status !== "discarded");
+    const id = `d-${evaluationId}${"-again".repeat(old.length)}`;
+    return live
+      ? get(live.id)
       : put({ id, evaluation_id: evaluationId, post, angle: null, reasoning: null, score: null, outlier_score: null, breakout_flags: [], author_followers: null, kind: "reply", initial_text: "", edited_text: "", edit_distance: 0, tone_tag: null, model_used: "", actions: ["reply"], status: "draft", error_message: null, published_url: null, variants: [], steps: [], created_at: "" });
   };
   vi.spyOn(p3, "completionStatus").mockResolvedValue({ scoring: true, drafting: true, browser_navigation: true, drafting_problem: null, scoring_problem: null });

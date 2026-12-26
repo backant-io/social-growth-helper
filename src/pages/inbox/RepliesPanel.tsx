@@ -52,11 +52,13 @@ export function RepliesPanel({ go, onChanged }: { go: Go; onChanged: () => void 
 
   if (!items.value) return items.error ? <p className={`text-sm ${danger}`}>{items.error}</p> : <LoadingBlock label="Loading replies" />;
   const answered = items.value.filter((item) => item.status === "replied");
-  const dismiss = (item: InboxItem) =>
+  const dismiss = (item: InboxItem) => {
+    setError(null);
     void inboxApi()
       .dismiss(item.id)
       .then(reload)
       .catch((e) => setError(errorText(e)));
+  };
   const problem = error ?? items.error ?? checked.error;
 
   return (

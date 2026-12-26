@@ -12,7 +12,9 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => undefined }) }));
+import { forgetAllReplies } from "./phase3/replies";
 import { ReplyBox } from "./phase3/ReplyBox";
+import { RepliesPanel } from "./pages/inbox/RepliesPanel";
 import { resetCompose } from "./pages/write/compose";
 import { WritePage } from "./pages/write/WritePage";
 import { NeedsAnswerStrip } from "./components/NeedsAnswerStrip";
@@ -176,3 +178,54 @@ for (const [answer, calls] of [["Post again", [false, true]], ["Do not post", [f
     expect(el.textContent?.includes("Not posted. The same text is already on X.")).toBe(answer === "Do not post");
   });
 }
+
+function inboxWithAFailedReply() {
+  const drafts = [{ id: "d1", evaluation_id: null, status: "failed", actions: ["reply"], kind: "reply", initial_text: "", edited_text: "The first answer.", variants: [], steps: [], error_message: "The X window is not open.", published_url: null, unknown_result: null }];
+  const live = () => drafts.find((d) => d.status !== "discarded");
+  let status = "waiting";
+  invoke.mockImplementation(async (cmd: string, a: Record<string, string>) => {
+    const draft = drafts.find((d) => d.id === a?.draftId);
+    if (cmd === "inbox_list") return [{ id: "in-7", draft_id: live()?.id ?? null, handle: "sara_demo", author_name: null, avatar_url: null, text: "Which one?", posted_at: null, url: "https://example.invalid", your_text: null, status }];
+    if (cmd === "inbox_check") return 0;
+    if (cmd === "inbox_dismiss") return void ((status = "dismissed"), live()!.status = "discarded");
+    if (cmd === "needs_answer") return drafts.filter((d) => d.status === "failed").map((d) => waiting({ draft_id: d.id, kind: "reply", handle: "sara_demo", text: d.edited_text }));
+    if (cmd === "completion_status") return { scoring: false, drafting: false, browser_navigation: true, drafting_problem: null, scoring_problem: null };
+    if (cmd === "growth_first_hour_open_draft") return { ...(live() ?? drafts[drafts.push({ ...drafts[0], id: `d${drafts.length + 1}`, status: "draft", edited_text: "" }) - 1]) };
+    if (cmd === "draft_discard") return void (draft!.status = "discarded");
+    if (cmd === "draft_save_edit" && draft!.status === "discarded") throw "this draft is discarded and can no longer be changed";
+    if (cmd === "draft_save_edit") draft!.edited_text = a.text;
+    return draft ? { ...draft } : [];
+  });
+  return drafts;
+}
+const showInbox = () => show(<><NeedsAnswerStrip /><RepliesPanel go={() => undefined} onChanged={() => undefined} /></>);
+
+it("Skip in the Inbox closes the failed reply and its bar", async () => {
+  forgetAllReplies();
+  inboxWithAFailedReply();
+  const el = await showInbox();
+  expect(el.textContent).toContain("1 post needs your answer");
+  await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Skip this post"]')!.click());
+  await press(el.querySelector('dialog[aria-label="Skip this post?"]')!, "Skip");
+  expect(el.textContent).toContain("Nobody waits for you");
+  expect(el.textContent).not.toContain("needs your answer");
+});
+
+it("an answer in the Inbox is saved after the user discarded the failed one in the bar", async () => {
+  forgetAllReplies();
+  const drafts = inboxWithAFailedReply();
+  const el = await showInbox();
+  await press(el, "Open");
+  await press(el, "Discard");
+  await emit("publish:update", { draft_id: "d1" });
+  await press(el, "Close");
+  const field = el.querySelector("textarea")!;
+  expect(field.value).toBe("");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "A new answer.");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle();
+  expect(drafts.map((d) => [d.id, d.status, d.edited_text])).toEqual([["d1", "discarded", "The first answer."], ["d2", "draft", "A new answer."]]);
+  expect(el.textContent).not.toContain("not saved");
+});

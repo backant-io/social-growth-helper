@@ -34,7 +34,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
   openRef.current = openDraft;
   const open = useCallback(() => (openRef.current ? openRef.current() : p3.draftOpen(evalId)), [evalId]);
   const reply = useReply(evalId);
-  const { draft, error } = reply;
+  const { draft, error, saveProblem } = reply;
   const text = textOf(reply, item.draft_text);
   const alsoLike = useAlsoLike();
   const [near, setNear] = useState(false);
@@ -68,7 +68,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
     }
   };
 
-  const regenerate = () => (draft ? writeReply(evalId, text, "regenerate", onModelProblem) : openReply(evalId, open, { shown: item.draft_text, canWrite: true, onModelProblem }));
+  const regenerate = () => (draft ? writeReply(evalId, open, { shown: text, instruction: "regenerate", onModelProblem }) : openReply(evalId, open, { shown: item.draft_text, canWrite: true, onModelProblem }));
 
   const send = () => sendReply(evalId, { text: text.trim(), mode: quoting ? "quote" : "reply", alsoLike: canLike && alsoLike }, open, onChanged);
 
@@ -108,16 +108,16 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
           value={text}
           disabled={busy || sent || undecided}
           placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Write your ${noun}`}
-          onChange={(e) => typeReply(evalId, e.target.value)}
+          onChange={(e) => typeReply(evalId, e.target.value, open)}
           onKeyDown={(e) => {
             if (!(e.metaKey || e.ctrlKey)) return;
             if (e.key === "Enter") {
               e.preventDefault();
               if (canSend) void send();
             }
-            if (e.key === "z" && canUndo && text === draft?.initial_text) {
+            if (e.key === "z" && canUndo && text === (draft?.initial_text ?? "")) {
               e.preventDefault();
-              showEarlierText(evalId, text);
+              showEarlierText(evalId, text, open);
             }
           }}
           className="block w-full resize-none bg-transparent text-[15px] leading-[1.35] outline-none placeholder:text-zinc-500 disabled:opacity-70"
@@ -141,7 +141,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
               </button>
             )}
             {canUndo && (
-              <button type="button" onClick={() => showEarlierText(evalId, text)} title="Show the text before this one" className={quiet}>
+              <button type="button" onClick={() => showEarlierText(evalId, text, open)} title="Show the text before this one" className={quiet}>
                 Undo
               </button>
             )}
@@ -153,7 +153,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
             {!sent && (
               <button
                 type="button"
-                onClick={() => skipReply(evalId, () => onDismiss("other"))}
+                onClick={() => skipReply(evalId, item.draft_text, () => onDismiss("other"))}
                 disabled={busy}
                 aria-label="Skip this post"
                 title={busy ? "Your reply goes out now" : "Skip this post"}
@@ -181,6 +181,16 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
       </div>
 
       {error && <Notice tone="error">{error}</Notice>}
+      {saveProblem && !error && (
+        <Notice tone="error">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{saveProblem}</span>
+            <button type="button" className={btn} onClick={() => typeReply(evalId, text, open)}>
+              Try again
+            </button>
+          </div>
+        </Notice>
+      )}
       {line && line.action && !error && (
         <div className="flex items-center gap-3 text-sm">
           <span className={muted}>{line.reason ? `${line.text}: ${line.reason}` : line.text}</span>

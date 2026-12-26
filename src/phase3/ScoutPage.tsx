@@ -257,7 +257,7 @@ export function ScoutPage({ startOpen, go }: Props) {
   useShortcuts((a) => {
     if (a === "next") focusCard(Math.min(visible.length - 1, selected + 1));
     else if (a === "prev") focusCard(Math.max(0, selected - 1));
-    else if (a === "dismiss" && selectedId) skipReply(selectedId, () => void dismiss(selectedId));
+    else if (a === "dismiss" && selectedId) skipReply(selectedId, visible[selected].draft_text, () => void dismiss(selectedId));
     else if (a === "open" && visible[selected]) document.querySelector<HTMLElement>(`#scout-card-${selected} textarea`)?.focus();
     else return false;
   });

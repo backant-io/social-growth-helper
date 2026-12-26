@@ -1,5 +1,6 @@
 use super::model::{MediaItem, Metrics, ScrapedPost};
 use crate::drafts::repo::{post_url, PostView};
+use crate::drafts::skip::close_open_replies;
 use crate::error::{AppError, AppResult};
 use crate::storage::repo::{get_setting, set_setting};
 use crate::util::{format_unix, new_id, now_rfc3339};
@@ -381,15 +382,13 @@ pub fn dismiss(conn: &Connection, evaluation_id: &str, reason: &str) -> AppResul
     if !DISMISS_REASONS.contains(&reason) {
         return Err(AppError::Validation(format!("unknown dismiss reason \"{reason}\"")));
     }
-    let goes_out: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM reply_drafts WHERE evaluation_id = ?1 AND status IN ('queued_for_publish', 'publishing'))", [evaluation_id], |r| r.get(0))?;
-    if goes_out {
-        return Err(AppError::Validation("Your reply to this post goes out now.".into()));
-    }
-    let n = conn.execute("UPDATE scout_evaluations SET status = 'dismissed', dismiss_reason = ?2 WHERE id = ?1 AND status IN ('queued', 'drafted')", params![evaluation_id, reason])?;
+    let tx = conn.unchecked_transaction()?;
+    close_open_replies(&tx, evaluation_id)?;
+    let n = tx.execute("UPDATE scout_evaluations SET status = 'dismissed', dismiss_reason = ?2 WHERE id = ?1 AND status IN ('queued', 'drafted')", params![evaluation_id, reason])?;
     if n == 0 {
         return Err(AppError::Validation("that queue entry is already handled".into()));
     }
-    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status IN ('draft', 'failed')", [evaluation_id])?;
+    tx.commit()?;
     Ok(())
 }
 

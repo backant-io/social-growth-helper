@@ -4,6 +4,7 @@ use crate::browser::{BrowserDriver, ChromeLaunchConfig};
 use crate::drafts::repo as drepo;
 use crate::drafts::repo::testutil::{db, post};
 use crate::growth::first_hour;
+use crate::publish::needs_answer;
 use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -70,6 +71,31 @@ fn replies_under_own_posts_are_in_the_inbox_and_a_mention_of_the_same_post_is_no
     assert_eq!(items[0].your_text.as_deref(), Some("My post about tests"));
     dismiss(&conn, &profile, &items[0].id).unwrap();
     assert_eq!(list(&conn, &profile, NOW).unwrap()[0].status, InboxStatus::Dismissed);
+}
+
+#[test]
+fn skip_closes_a_failed_reply_so_that_nothing_asks_for_an_answer() {
+    let (conn, profile) = db();
+    store(&conn, &profile, Some("me"), &[mention("101", "sara", "@me which numbers?", Some("me"), 30)], NOW).unwrap();
+    let id = list(&conn, &profile, NOW).unwrap().remove(0).id;
+    let draft = first_hour::open_draft(&conn, &profile, &id).unwrap();
+    let state = || (needs_answer::list(&conn, &profile).unwrap().len(), drepo::get_view(&conn, &draft).unwrap().status, list(&conn, &profile, NOW).unwrap()[0].status);
+    drepo::set_status(&conn, &draft, "publishing", None).unwrap();
+    assert!(dismiss(&conn, &profile, &id).unwrap_err().to_string().contains("goes out now"));
+    assert_eq!(state(), (0, "publishing".to_string(), InboxStatus::Waiting), "it stays until the reply is out");
+    drepo::set_status(&conn, &draft, "failed", Some("The X window is not open.")).unwrap();
+    assert_eq!(state().0, 1);
+    dismiss(&conn, &profile, &id).unwrap();
+    assert_eq!(state(), (0, "discarded".to_string(), InboxStatus::Dismissed));
+}
+
+#[test]
+fn a_post_that_is_not_in_the_inbox_keeps_its_reply() {
+    let (conn, profile) = db();
+    let observed = post(&conn, &profile, "102", "marc", "their post");
+    let draft = drepo::create(&conn, &profile, &observed, None).unwrap();
+    assert!(dismiss(&conn, &profile, &observed).is_err());
+    assert_eq!(drepo::get_view(&conn, &draft).unwrap().status, "draft");
 }
 
 fn feed(posts: Vec<ScrapedPost>) -> AppResult<FeedRead> {

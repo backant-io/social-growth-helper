@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { learningApi } from "../../learning/api";
+import { api as appApi } from "../../lib/api";
 import * as inboxApiModule from "../../lib/inboxApi";
 import { createMockInbox } from "../../lib/inboxApi";
 import type { Place } from "../../lib/place";
@@ -74,6 +76,21 @@ describe("Today", () => {
     const summary = await api.summary();
     api = { ...api, summary: async () => ({ ...summary, replies_today: 10, posts_today: 1 }) };
   }
+
+  it("does not say that the day is done when a list cannot be read", async () => {
+    await reachGoals();
+    api = { ...api, followUp: async () => null, summary: async () => ({ ...(await createMockToday().summary()), replies_today: 2, posts_today: 1 }) };
+    vi.spyOn(learningApi, "proposedCount").mockResolvedValue(0);
+    vi.spyOn(p3, "completionStatus").mockResolvedValue({ scoring: true, drafting: true, browser_navigation: true, drafting_problem: null, scoring_problem: null });
+    vi.spyOn(appApi, "browserInfo").mockResolvedValue({ ...(await appApi.browserInfo()), x_logged_in: true });
+    vi.spyOn(p3, "scoutQueue").mockRejectedValueOnce(new Error("The database is locked."));
+    await open();
+    expect(document.body.textContent).toContain("The database is locked.");
+    expect([...document.querySelectorAll("ol > li")].map((row) => row.textContent)).toEqual([]);
+    expect(document.body.textContent).not.toContain("Done for today");
+    await press("button", "Try again");
+    expect(find("region", /^Next/).textContent).toMatch(/Reply to \d+ posts? from Scout/);
+  });
 
   it("does not offer the reply again after the user skipped it", async () => {
     await reachGoals();

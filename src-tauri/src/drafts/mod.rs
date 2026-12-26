@@ -9,6 +9,7 @@ pub mod edit;
 pub mod generate;
 pub mod links;
 pub mod repo;
+pub mod skip;
 
 #[cfg(test)]
 mod answer_tests;

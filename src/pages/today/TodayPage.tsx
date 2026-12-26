@@ -219,9 +219,8 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
             )}
           </p>
         )}
-        {actions.length === 0 ? (
-          <EmptyBlock title="Done for today">{doneLine(summary.value)}</EmptyBlock>
-        ) : (
+        {actions.length === 0 && !readProblem && <EmptyBlock title="Done for today">{doneLine(summary.value)}</EmptyBlock>}
+        {actions.length > 0 && (
           <ol className={list}>
             {actions.map((action, index) => (
               <li key={action.id} className="flex items-center justify-between gap-6 py-4">
