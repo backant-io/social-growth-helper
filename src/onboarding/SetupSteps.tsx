@@ -5,23 +5,20 @@ import { useOnlineStatus } from "../lib/errors";
 import type { BrowserInfo, ProviderAccountView, StyleGuide, TaskModelRoute } from "../lib/types";
 import { BrowserPanel } from "../pages/SettingsPage";
 import { ModelsPanel } from "../pages/ModelsPanel";
-import { browserHint, providerHint, SETUP_STEP_COPY, type SetupHint } from "./tourSteps";
-
-type SetupKind = keyof typeof SETUP_STEP_COPY;
+import { browserHint, providerHint, SETUP_STEP_COPY, type SetupHint, type SetupKind } from "./tourSteps";
 
 interface Props {
   kind: SetupKind;
   rulesAcknowledged: boolean;
   onBack: () => void;
   onNext: () => void;
-  finish?: boolean;
 }
 
-function Frame({ kind, hint, onBack, onNext, finish, children }: { kind: SetupKind; hint: SetupHint | null; onBack: () => void; onNext: () => void; finish?: boolean; children: ReactNode }) {
+function Frame({ kind, hint, onBack, onNext, children }: { kind: SetupKind; hint: SetupHint | null; onBack: () => void; onNext: () => void; children: ReactNode }) {
   const copy = SETUP_STEP_COPY[kind];
   return (
     <div className="flex h-full flex-col">
-      <h2 className="mb-2 text-xl font-semibold">{copy.title}</h2>
+      <h2 className="mb-2 text-[1.75rem] leading-tight font-semibold">{copy.title}</h2>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
         <p className="text-sm text-zinc-600 dark:text-zinc-400">{copy.intro}</p>
         {hint && (
@@ -36,7 +33,7 @@ function Frame({ kind, hint, onBack, onNext, finish, children }: { kind: SetupKi
           Back
         </button>
         <button type="button" onClick={onNext} className={btnPrimary}>
-          {finish ? "Finish setup" : hint?.done ? "Next" : "Skip for now"}
+          {hint?.done ? "Next" : "Skip for now"}
         </button>
       </div>
     </div>
@@ -82,9 +79,8 @@ function StyleGuideForm({ onSaved }: { onSaved: (g: StyleGuide) => void }) {
   return (
     <div className="space-y-2">
       <label className="block text-sm font-medium">
-        Style guide
+        How you write
         <textarea
-          aria-label="Style guide"
           rows={6}
           className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
           value={prose}
@@ -98,13 +94,13 @@ function StyleGuideForm({ onSaved }: { onSaved: (g: StyleGuide) => void }) {
         disabled={busy || !guide || !prose.trim()}
         className={btn}
       >
-        Save style guide
+        Save
       </button>
     </div>
   );
 }
 
-export function SetupStep({ kind, rulesAcknowledged, onBack, onNext, finish }: Props) {
+export function SetupStep({ kind, rulesAcknowledged, onBack, onNext }: Props) {
   const offline = !useOnlineStatus();
   const [providers, setProviders] = useState<ProviderAccountView[]>([]);
   const [routes, setRoutes] = useState<TaskModelRoute[]>([]);
@@ -128,22 +124,22 @@ export function SetupStep({ kind, rulesAcknowledged, onBack, onNext, finish }: P
 
   if (kind === "browser") {
     return (
-      <Frame kind={kind} hint={browserHint(info, rulesAcknowledged)} onBack={onBack} onNext={onNext} finish={finish}>
+      <Frame kind={kind} hint={browserHint(info, rulesAcknowledged)} onBack={onBack} onNext={onNext}>
         <BrowserPanel rulesAcknowledged={rulesAcknowledged} />
       </Frame>
     );
   }
   if (kind === "providers") {
     return (
-      <Frame kind={kind} hint={providerHint(providers)} onBack={onBack} onNext={onNext} finish={finish}>
+      <Frame kind={kind} hint={providerHint(providers)} onBack={onBack} onNext={onNext}>
         <ModelsPanel compact providers={providers} routes={routes} offline={offline} onChanged={loadLlm} />
       </Frame>
     );
   }
   if (kind === "style") {
-    const hint = styleSaved ? { done: true, text: `Saved style guide v${styleSaved.version}.` } : null;
+    const hint = styleSaved ? { done: true, text: "Saved." } : null;
     return (
-      <Frame kind={kind} hint={hint} onBack={onBack} onNext={onNext} finish={finish}>
+      <Frame kind={kind} hint={hint} onBack={onBack} onNext={onNext}>
         <StyleGuideForm onSaved={setStyleSaved} />
       </Frame>
     );

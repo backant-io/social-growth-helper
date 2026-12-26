@@ -1,3 +1,4 @@
+import { fieldLabel, sentenceCase, valueLabel } from "../labels";
 import type { WidgetQueryResult, WidgetSpec } from "../types";
 
 const SERIES_COLORS = [
@@ -27,19 +28,6 @@ export function formatCompact(num: number): string {
   if (abs >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
   if (Number.isInteger(num)) return num.toLocaleString();
   return num.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function humanize(name: string): string {
-  return name.replace(/^avg_/, "").replace(/_/g, " ");
-}
-
-function sentenceCase(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function kindLabel(kind: string): string {
-  if (kind === "ogc") return "Post";
-  return sentenceCase(kind);
 }
 
 function asNumber(v: unknown): number {
@@ -88,6 +76,7 @@ function LineChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }
   const seriesNames = seriesField
     ? Array.from(new Set(data.rows.map((r) => String(r[seriesField] ?? "All"))))
     : ["Value"];
+  const seriesLabel = (series: string) => (seriesField ? valueLabel(seriesField, series) : series);
 
   const lookup = new Map<string, number>();
   let maxVal = 0;
@@ -154,7 +143,7 @@ function LineChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }
                   <g key={x}>
                     {isLast && <circle cx={xPos(i)} cy={yPos(val)} r={2.5} fill={color} />}
                     <circle cx={xPos(i)} cy={yPos(val)} r={8} fill="transparent">
-                      <title>{`${series} • ${x}: ${formatMetricValue(val, spec.options.format)}`}</title>
+                      <title>{`${seriesLabel(series)} • ${x}: ${formatMetricValue(val, spec.options.format)}`}</title>
                     </circle>
                   </g>
                 );
@@ -179,7 +168,7 @@ function LineChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }
           {seriesNames.map((s, i) => (
             <span key={s} className="inline-flex items-center gap-1.5">
               <span className="h-0.5 w-3" style={{ backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }} />
-              {s}
+              {seriesLabel(s)}
             </span>
           ))}
         </div>
@@ -195,7 +184,7 @@ function BarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult })
   const extraMetrics = data.columns.filter((c) => c !== xField && c !== yField).slice(0, 3);
 
   const items = data.rows.map((r) => ({
-    label: String(r[xField] ?? "Unknown"),
+    label: valueLabel(xField, r[xField] ?? "Unknown"),
     value: asNumber(r[yField]),
     raw: r,
   }));
@@ -205,7 +194,7 @@ function BarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult })
     <ul className="space-y-4">
       {items.map((item, idx) => {
         const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
-        const extras = extraMetrics.map((m) => `${humanize(m)} ${formatCompact(asNumber(item.raw[m]))}`);
+        const extras = extraMetrics.map((m) => `${fieldLabel(m)} ${formatCompact(asNumber(item.raw[m]))}`);
         return (
           <li key={`${item.label}-${idx}`} className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-3 text-sm">
@@ -252,7 +241,7 @@ function StackedBarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryRe
         {stacks.map((stack) => (
           <div key={stack.x} className="space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-zinc-700 dark:text-zinc-300">{stack.x}</span>
+              <span className="text-zinc-700 dark:text-zinc-300">{valueLabel(xField, stack.x)}</span>
               <span className="font-mono text-zinc-500">{formatMetricValue(stack.total, spec.options.format)}</span>
             </div>
             <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
@@ -263,7 +252,7 @@ function StackedBarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryRe
                   <div
                     key={p.series}
                     style={{ width: `${widthPct}%`, backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }}
-                    title={`${stack.x} • ${p.series}: ${formatMetricValue(p.value, spec.options.format)}`}
+                    title={`${valueLabel(xField, stack.x)} • ${valueLabel(seriesField, p.series)}: ${formatMetricValue(p.value, spec.options.format)}`}
                   />
                 );
               })}
@@ -275,7 +264,7 @@ function StackedBarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryRe
         {seriesNames.map((s, idx) => (
           <span key={s} className="inline-flex items-center gap-1.5">
             <span className="h-0.5 w-3" style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
-            {s}
+            {valueLabel(seriesField, s)}
           </span>
         ))}
       </div>
@@ -319,10 +308,10 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
       <table className="w-full border-separate border-spacing-1 text-xs">
         <thead>
           <tr>
-            <th className="text-left font-normal text-zinc-400 px-1.5 py-1">{yField.replace(/_/g, " ")}</th>
+            <th className="text-left font-normal text-zinc-400 px-1.5 py-1">{sentenceCase(fieldLabel(yField))}</th>
             {xs.map((x) => (
               <th key={x} className="font-medium text-zinc-600 dark:text-zinc-300 px-1.5 py-1 text-center">
-                {x}
+                {valueLabel(xField, x)}
               </th>
             ))}
           </tr>
@@ -330,7 +319,7 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
         <tbody>
           {ys.map((y) => (
             <tr key={y}>
-              <td className="font-medium text-zinc-600 dark:text-zinc-300 px-1.5 py-1 whitespace-nowrap">{y}</td>
+              <td className="font-medium text-zinc-600 dark:text-zinc-300 px-1.5 py-1 whitespace-nowrap">{valueLabel(yField, y)}</td>
               {xs.map((x) => {
                 const cell = grid.get(`${y}\0${x}`);
                 const ratio = cell && maxVal > 0 ? cell.value / maxVal : 0;
@@ -347,7 +336,7 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
                           }
                         : undefined
                     }
-                    title={cell ? `${y} × ${x}: ${formatCompact(cell.value)}${cell.posts ? ` (${cell.posts} posts)` : ""}` : "No posts"}
+                    title={cell ? `${valueLabel(yField, y)} × ${valueLabel(xField, x)}: ${formatCompact(cell.value)}${cell.posts ? ` (${cell.posts} posts)` : ""}` : "No posts"}
                   >
                     {cell ? (
                       cell.value === 0 && (cell.posts ?? 0) > 0 ? (
@@ -356,7 +345,7 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
                         formatCompact(cell.value)
                       )
                     ) : (
-                      <span className="text-zinc-300 dark:text-zinc-700">—</span>
+                      <span className="text-zinc-500">—</span>
                     )}
                   </td>
                 );
@@ -405,7 +394,7 @@ function ScatterChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
           0
         </text>
         <text x={width - padR} y={height - 6} textAnchor="end" className="fill-zinc-400 text-[10px]">
-          {xField}: {formatCompact(maxX)}
+          {fieldLabel(xField)}: {formatCompact(maxX)}
         </text>
         {data.rows.map((r, idx) => {
           const xVal = asNumber(r[xField]);
@@ -416,7 +405,7 @@ function ScatterChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
           const cy = padT + plotH - (yVal / maxY) * plotH;
           return (
             <circle key={idx} cx={cx} cy={cy} r={4.5} fill={color} fillOpacity={0.82}>
-              <title>{`${series} • ${xField}=${formatCompact(xVal)}, ${yField}=${formatCompact(yVal)}`}</title>
+              <title>{`${seriesField ? valueLabel(seriesField, series) : series} • ${fieldLabel(xField)} ${formatCompact(xVal)}, ${fieldLabel(yField)} ${formatCompact(yVal)}`}</title>
             </circle>
           );
         })}
@@ -426,7 +415,7 @@ function ScatterChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
           {seriesNames.map((s, idx) => (
             <span key={s} className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
-              {s}
+              {seriesField ? valueLabel(seriesField, s) : s}
             </span>
           ))}
         </div>
@@ -440,7 +429,7 @@ function FunnelChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult
   const xField = pickField(spec.options.x_field, data.columns, 0);
   const valueField = pickField(spec.options.value_field ?? spec.options.y_field, data.columns, 1);
   const items = data.rows.map((r) => ({
-    label: String(r[xField] ?? "Stage"),
+    label: valueLabel(xField, r[xField] ?? "Unknown"),
     value: asNumber(r[valueField]),
   }));
   const top = Math.max(1, items[0]?.value ?? 1);
@@ -478,8 +467,8 @@ function WinnersFlopsGallery({ data }: { data: WidgetQueryResult }) {
     const visits = row.profile_visits == null || row.profile_visits === "" ? null : asNumber(row.profile_visits);
     const clicks = row.link_clicks == null || row.link_clicks === "" ? null : asNumber(row.link_clicks);
     const meta = [
-      isExternal ? "External" : kindLabel(String(row.draft_kind ?? "post")),
-      String(row.model_family ?? ""),
+      valueLabel("draft_kind", isExternal ? "external" : row.draft_kind),
+      isExternal ? null : String(row.model_family ?? ""),
       `${formatCompact(asNumber(row.impressions))} impressions`,
       visits != null && visits > 0 ? `${formatCompact(visits)} profile visits` : null,
       clicks != null && clicks > 0 ? `${formatCompact(clicks)} link clicks` : null,
@@ -533,7 +522,7 @@ function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult 
           <tr className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
             {data.columns.map((c) => (
               <th key={c} className="py-2 pr-4 font-normal whitespace-nowrap">
-                {sentenceCase(humanize(c))}
+                {sentenceCase(fieldLabel(c))}
               </th>
             ))}
           </tr>
@@ -552,11 +541,11 @@ function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult 
                     }`}
                   >
                     {c === "is_external" ? (
-                      Number(v) === 1 ? "External" : "—"
+                      Number(v) === 1 ? "Yes" : "—"
                     ) : isNum ? (
                       formatCompact(v)
                     ) : (
-                      String(v ?? "—")
+                      valueLabel(c, v)
                     )}
                   </td>
                 );

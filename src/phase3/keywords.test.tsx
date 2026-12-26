@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { KeywordField } from "./KeywordField";
-import { addKeywords, MAX_KEYWORDS, sameKeywords, sessionParams, toScoutFeed } from "./logic";
+import { addKeywords, firstSession, MAX_KEYWORDS, sameKeywords, sessionParams, toScoutFeed } from "./logic";
 
 describe("Scout keyword session helpers", () => {
   it("offers For You, Following and Keywords and reopens older sources as For You", () => {
@@ -23,8 +23,13 @@ describe("Scout keyword session helpers", () => {
   });
 
   it("sends keywords only with a keyword session", () => {
-    expect(sessionParams("keywords", 20, 72, ["rust"], 3600, 400)).toEqual({ feed_source: "keywords", max_duration_sec: 3600, max_posts: 400, stop_after_queued: 20, threshold: 72, keywords: ["rust"] });
-    expect(sessionParams("for_you", 20, 72, ["rust"], 3600, 400)).not.toHaveProperty("keywords");
+    expect(sessionParams("keywords", 20, 72, ["rust"])).toEqual({ feed_source: "keywords", max_duration_sec: 3600, max_posts: 400, stop_after_queued: 20, threshold: 72, keywords: ["rust"] });
+    expect(sessionParams("for_you", 20, 72, ["rust"])).not.toHaveProperty("keywords");
+  });
+
+  it("uses the topics of the user in the first session, or the home feed without topics", () => {
+    expect(firstSession(["rust"])).toMatchObject({ feed_source: "keywords", keywords: ["rust"], stop_after_queued: 20 });
+    expect(firstSession([])).toMatchObject({ feed_source: "for_you" });
   });
 });
 

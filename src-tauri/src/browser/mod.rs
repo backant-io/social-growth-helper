@@ -88,6 +88,8 @@ pub enum BrowserError {
     Io(#[from] std::io::Error),
     #[error("browser not connected")]
     Disconnected,
+    #[error("page session closed while Chrome worked on {0}")]
+    PageSessionLost(String),
     #[error("browser is already running")]
     AlreadyRunning,
     #[error("Chrome exited immediately ({0}). A leftover Social Growth Helper Chrome may still hold the managed profile — close that managed window (your personal Chrome is separate) and try again")]

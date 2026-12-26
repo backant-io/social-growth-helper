@@ -115,7 +115,7 @@ export function Spotlight({ target, title, body, index, total, onNext, onBack, o
       >
         <div className="mb-3 flex items-center justify-between">
           <span className="eyebrow">
-            Tour {index + 1} / {total}
+            {index + 1} of {total}
           </span>
           <span aria-hidden="true" className="flex gap-1">
             {Array.from({ length: total }, (_, i) => (
@@ -125,7 +125,7 @@ export function Spotlight({ target, title, body, index, total, onNext, onBack, o
         </div>
         <h2 className="mb-1.5 text-lg leading-snug font-semibold">{title}</h2>
         <p className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">{body}</p>
-        <p className="mt-3 text-xs text-zinc-500">{box ? "Click the highlighted area, or press Enter. Nothing real happens during the tour." : "Nothing real happens during the tour."}</p>
+        <p className="mt-3 text-xs text-zinc-500">Press Enter to continue.</p>
         <div className="mt-4 flex items-center justify-between border-t border-zinc-200 pt-4 dark:border-zinc-800">
           <div className="flex gap-1">
             <button type="button" onClick={onBack} disabled={index === 0} className={btnGhost}>

@@ -5,6 +5,8 @@
 //! Layer 2: Read-only DOM extraction via `data-testid`, ARIA labels, and semantic links.
 //! Layer 3: Non-Premium fallback via profile header + public tweet counters / view counts.
 
+use super::numbers::{extract_labeled_metric, find_int_by_keys, find_number_by_keys, parse_compact_count, parse_percent};
+pub use super::post_metrics::{compute_engagement_rate, parse_post_metrics, PostMetrics, POST_ANALYTICS_DOM_JS};
 use crate::browser::CapturedNetworkResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,24 +37,6 @@ pub struct AccountMetrics {
     pub bookmarks: Option<i64>,
     pub is_premium_upsell: bool,
     pub is_logged_out: bool,
-    pub source: String,
-    pub raw_json: Value,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct PostMetrics {
-    pub platform_post_id: String,
-    pub text: Option<String>,
-    pub posted_at: Option<String>,
-    pub is_reply: bool,
-    pub impressions: Option<i64>,
-    pub likes: Option<i64>,
-    pub replies: Option<i64>,
-    pub reposts: Option<i64>,
-    pub bookmarks: Option<i64>,
-    pub profile_visits: Option<i64>,
-    pub link_clicks: Option<i64>,
-    pub engagement_rate: Option<f64>,
     pub source: String,
     pub raw_json: Value,
 }
@@ -200,52 +184,13 @@ pub const ACCOUNT_ANALYTICS_DOM_JS: &str = r#"(() => {
   };
 })()"#;
 
-/// Read-only DOM probe for `<post_url>/analytics` or status page fallback (ANL-03, ANL-04, ANL-06).
-pub const POST_ANALYTICS_DOM_JS: &str = r#"(() => {
-  const url = location.href || '';
-  const bodyText = (document.body?.innerText || '').slice(0, 4000);
-  const lowerBody = bodyText.toLowerCase();
-  let state = 'ok';
-  if (/\/i\/(flow\/login|jf\/onboarding\/web)|\/login\b/i.test(url)) state = 'logged_out';
-  else if (/\/account\/access|arkose|challenge/i.test(url) || /verify your identity|confirm you('|’)re human|unusual login/i.test(lowerBody)) state = 'challenge';
-  else if (/account is locked/i.test(lowerBody)) state = 'locked';
-  else if (/account is suspended/i.test(lowerBody)) state = 'suspended';
-  const grab = (sel) => document.querySelector(sel)?.innerText?.trim() || null;
-  const ariaCount = (sel) => {
-    const el = document.querySelector(sel);
-    return el ? (el.getAttribute('aria-label') || el.innerText || '').trim() : null;
-  };
-  const viewLink = document.querySelector('a[href*="/analytics"]');
-  const hasArticle = !!document.querySelector('article[data-testid="tweet"]');
-  const hasAnalytics = /(impressions|profile visits|engagements|link clicks)/i.test(bodyText)
-    || !!document.querySelector('[data-testid="impressions"], [data-testid="engagements"]');
-  const gone = !hasArticle && !hasAnalytics
-    && /(this post doesn.t exist|page doesn.t exist|this post was deleted|account (?:no longer exists|doesn.t exist))/i.test(bodyText);
-  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.innerText || '';
-  const handleMatch = switcher.match(/@([A-Za-z0-9_]{1,15})/);
-  return {
-    url,
-    state,
-    found: hasArticle || hasAnalytics,
-    gone,
-    handle: handleMatch ? handleMatch[1] : null,
-    impressions: grab('[data-testid="impressions"]') || (viewLink?.getAttribute('aria-label') || viewLink?.innerText || null),
-    engagements: grab('[data-testid="engagements"]'),
-    likes: ariaCount('[data-testid="like"], [data-testid="unlike"]'),
-    replies: ariaCount('[data-testid="reply"]'),
-    reposts: ariaCount('[data-testid="retweet"], [data-testid="unretweet"]'),
-    bookmarks: ariaCount('[data-testid="bookmark"], [data-testid="removeBookmark"]'),
-    tweetText: grab('[data-testid="tweetText"]'),
-    postedAt: document.querySelector('article[data-testid="tweet"] time')?.getAttribute('datetime') || null,
-    bodySnippet: bodyText.slice(0, 2500)
-  };
-})()"#;
-
 /// Read-only DOM probe for profile Posts / Replies tabs (ANL-06 non-Premium fallback, ANL-16 backfill, ANL-17 external matching).
 pub const PROFILE_TIMELINE_DOM_JS: &str = r#"(() => {
   const url = location.href || '';
-  const followerLink = document.querySelector('a[href$="/verified_followers"], a[href$="/followers"]');
-  const followersText = followerLink ? (followerLink.innerText || followerLink.getAttribute('title') || '').trim() : null;
+  const followerTexts = ['a[href$="/followers"]', 'a[href$="/verified_followers"]']
+    .flatMap((sel) => Array.from(document.querySelectorAll(sel)))
+    .map((el) => (el.innerText || el.getAttribute('title') || '').trim());
+  const followersText = followerTexts.find((t) => /\d/.test(t) && !/verifi/i.test(t)) || null;
   const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.innerText || '';
   const handleMatch = switcher.match(/@([A-Za-z0-9_]{1,15})/);
   const posts = [];
@@ -278,156 +223,6 @@ pub const PROFILE_TIMELINE_DOM_JS: &str = r#"(() => {
     posts
   };
 })()"#;
-
-/// Parses X shorthand counters (`"1.2K"`, `"3.4M"`, `"1,234 Views"`, `"42 Likes"`), skipping percentage deltas (`"+18%"`).
-pub fn parse_compact_count(raw: &str) -> Option<i64> {
-    let cleaned = raw.replace(',', "");
-    for token in cleaned.split_whitespace() {
-        if token.contains('%') {
-            continue;
-        }
-        let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
-        if t.is_empty() {
-            continue;
-        }
-        let lower = t.to_lowercase();
-        let (num_part, mult) = if let Some(n) = lower.strip_suffix('k') {
-            (n, 1_000.0)
-        } else if let Some(n) = lower.strip_suffix('m') {
-            (n, 1_000_000.0)
-        } else if let Some(n) = lower.strip_suffix('b') {
-            (n, 1_000_000_000.0)
-        } else {
-            (lower.as_str(), 1.0)
-        };
-        if let Ok(v) = num_part.parse::<f64>() {
-            return Some((v * mult).round() as i64);
-        }
-    }
-    None
-}
-
-/// Parses a signed shorthand counter (`"+127"`, `"-14"`, `"+1.2K"`), skipping percentage tokens.
-pub fn parse_signed_compact_count(raw: &str) -> Option<i64> {
-    let cleaned = raw.replace(',', "");
-    for token in cleaned.split_whitespace() {
-        if token.contains('%') {
-            continue;
-        }
-        let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '+');
-        if t.is_empty() {
-            continue;
-        }
-        let lower = t.to_lowercase();
-        let (num_part, mult) = if let Some(n) = lower.strip_suffix('k') {
-            (n, 1_000.0)
-        } else if let Some(n) = lower.strip_suffix('m') {
-            (n, 1_000_000.0)
-        } else if let Some(n) = lower.strip_suffix('b') {
-            (n, 1_000_000_000.0)
-        } else {
-            (lower.as_str(), 1.0)
-        };
-        if let Ok(v) = num_part.parse::<f64>() {
-            return Some((v * mult).round() as i64);
-        }
-    }
-    None
-}
-
-/// Parses a percentage string like `"4.25%"` or `"4.25"`, preferring unsigned rate values over delta badges (`"+0.5%"`).
-pub fn parse_percent(raw: &str) -> Option<f64> {
-    let mut fallback: Option<f64> = None;
-    for token in raw.split_whitespace() {
-        let stripped = token.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+' && c != '%');
-        if stripped.is_empty() {
-            continue;
-        }
-        let is_signed_delta = stripped.starts_with('+') || stripped.starts_with('-');
-        let num = stripped.trim_end_matches('%');
-        if let Ok(v) = num.parse::<f64>() {
-            let rounded = (v * 100.0).round() / 100.0;
-            if !is_signed_delta {
-                return Some(rounded);
-            }
-            if fallback.is_none() {
-                fallback = Some(rounded);
-            }
-        }
-    }
-    fallback
-}
-
-fn find_number_by_keys(val: &Value, keys: &[&str]) -> Option<f64> {
-    match val {
-        Value::Object(map) => {
-            for k in keys {
-                if let Some(v) = map.get(*k) {
-                    if let Some(n) = v.as_f64() {
-                        return Some(n);
-                    }
-                    if let Some(s) = v.as_str() {
-                        if let Some(p) = parse_percent(s) {
-                            return Some(p);
-                        }
-                        if let Some(c) = parse_compact_count(s) {
-                            return Some(c as f64);
-                        }
-                    }
-                }
-            }
-            for v in map.values() {
-                if let Some(found) = find_number_by_keys(v, keys) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Value::Array(arr) => {
-            for v in arr {
-                if let Some(found) = find_number_by_keys(v, keys) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-fn find_int_by_keys(val: &Value, keys: &[&str]) -> Option<i64> {
-    find_number_by_keys(val, keys).map(|f| f.round() as i64)
-}
-
-fn extract_labeled_metric(text: &str, label: &str) -> Option<String> {
-    let want = label.to_lowercase();
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    // Prefer an exact line match (e.g. "Engagements" does not match "Engagement rate").
-    for (idx, line) in lines.iter().enumerate() {
-        if line.to_lowercase() == want {
-            let collected: Vec<&str> = lines
-                .iter()
-                .skip(idx + 1)
-                .take(3)
-                .copied()
-                .filter(|l| l.chars().any(|c| c.is_ascii_digit()))
-                .collect();
-            if !collected.is_empty() {
-                return Some(collected.join(" "));
-            }
-        }
-    }
-    let lower = text.to_lowercase();
-    let idx = lower.find(&want)?;
-    let after = &text[idx + label.len()..];
-    for line in after.lines().take(3) {
-        let trimmed = line.trim();
-        if trimmed.chars().any(|c| c.is_ascii_digit()) {
-            return Some(trimmed.to_string());
-        }
-    }
-    None
-}
 
 /// Parses account overview metrics using passive GraphQL responses first, falling back to DOM (ANL-02, ANL-04, ANL-06).
 pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) -> AccountMetrics {
@@ -537,6 +332,7 @@ pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) 
         for (k, v) in map {
             let kl = k.to_lowercase();
             let text = v.as_str().unwrap_or_default();
+            let is_verified_count = kl.contains("verif") || text.to_lowercase().contains("verif");
             if kl.contains("impression") && out.impressions.is_none() {
                 out.impressions = parse_compact_count(text);
             } else if kl.contains("engagement_rate") || (kl.contains("engagement") && text.contains('%')) {
@@ -551,7 +347,7 @@ pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) 
                 out.new_follows = parse_compact_count(text);
             } else if kl.contains("unfollow") && out.unfollows.is_none() {
                 out.unfollows = parse_compact_count(text);
-            } else if kl.contains("follow") && !kl.contains("verified") && out.followers_total.is_none() {
+            } else if kl.contains("follow") && !is_verified_count && out.followers_total.is_none() {
                 out.followers_total = parse_compact_count(text);
             } else if kl.contains("like") && out.likes.is_none() {
                 out.likes = parse_compact_count(text);
@@ -600,7 +396,7 @@ pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) 
     }
     if out.follower_delta.is_none() {
         out.follower_delta = extract_labeled_metric(snippet, "Net follows")
-            .and_then(|s| parse_signed_compact_count(&s))
+            .and_then(|s| parse_compact_count(&s))
             .or_else(|| match (out.new_follows, out.unfollows) {
                 (Some(n), Some(u)) => Some(n - u),
                 (Some(n), None) => Some(n),
@@ -634,106 +430,6 @@ pub fn parse_account_overview(network: &[CapturedNetworkResponse], dom: &Value) 
     }
 
     out
-}
-
-/// Parses per-post metrics using passive `TweetActivityQuery` first, falling back to DOM / public counters (ANL-03, ANL-04, ANL-06).
-pub fn parse_post_metrics(
-    platform_post_id: &str,
-    network: &[CapturedNetworkResponse],
-    dom: &Value,
-) -> PostMetrics {
-    let mut out = PostMetrics {
-        platform_post_id: platform_post_id.to_string(),
-        text: dom.get("tweetText").and_then(Value::as_str).map(ToString::to_string),
-        posted_at: dom.get("postedAt").and_then(Value::as_str).map(ToString::to_string),
-        raw_json: dom.clone(),
-        ..Default::default()
-    };
-
-    // Layer 1: GraphQL passive capture (`TweetActivityQuery`)
-    for resp in network {
-        if resp.status != 200 {
-            continue;
-        }
-        let lower_url = resp.url.to_lowercase();
-        if !lower_url.contains("tweetactivity") && !lower_url.contains("tweetdetail") && !lower_url.contains("analytics") {
-            continue;
-        }
-        let Ok(parsed) = serde_json::from_str::<Value>(&resp.body) else { continue };
-        let imp = find_int_by_keys(&parsed, &["Impressions", "impressions", "impression_count", "views"]);
-        let likes = find_int_by_keys(&parsed, &["Likes", "likes", "favorite_count"]);
-        let replies = find_int_by_keys(&parsed, &["Replies", "replies", "reply_count"]);
-        let reposts = find_int_by_keys(&parsed, &["Retweets", "Reposts", "reposts", "retweet_count"]);
-        let bookmarks = find_int_by_keys(&parsed, &["Bookmarks", "bookmarks", "bookmark_count"]);
-        let visits = find_int_by_keys(&parsed, &["ProfileVisits", "profile_visits", "user_profile_clicks"]);
-        let clicks = find_int_by_keys(&parsed, &["LinkClicks", "link_clicks", "url_link_clicks"]);
-        let engagements = find_int_by_keys(&parsed, &["Engagements", "engagements"]);
-
-        if imp.is_some() || likes.is_some() || engagements.is_some() {
-            out.impressions = imp;
-            out.likes = likes;
-            out.replies = replies;
-            out.reposts = reposts;
-            out.bookmarks = bookmarks;
-            out.profile_visits = visits;
-            out.link_clicks = clicks;
-            out.engagement_rate = compute_engagement_rate(imp, engagements, likes, replies, reposts, bookmarks);
-            out.source = "graphql".into();
-            out.raw_json = parsed;
-            return out;
-        }
-    }
-
-    // Layer 2: DOM fallback / public counters
-    let str_field = |k: &str| dom.get(k).and_then(Value::as_str);
-    out.impressions = str_field("impressions").and_then(parse_compact_count);
-    out.likes = str_field("likes").and_then(parse_compact_count);
-    out.replies = str_field("replies").and_then(parse_compact_count);
-    out.reposts = str_field("reposts").and_then(parse_compact_count);
-    out.bookmarks = str_field("bookmarks").and_then(parse_compact_count);
-    let dom_eng = str_field("engagements").and_then(parse_compact_count);
-
-    let snippet = str_field("bodySnippet").unwrap_or_default();
-    if out.impressions.is_none() {
-        out.impressions = extract_labeled_metric(snippet, "Impressions").and_then(|s| parse_compact_count(&s));
-    }
-    if out.profile_visits.is_none() {
-        out.profile_visits = extract_labeled_metric(snippet, "Profile visits").and_then(|s| parse_compact_count(&s));
-    }
-    if out.link_clicks.is_none() {
-        out.link_clicks = extract_labeled_metric(snippet, "Link clicks").and_then(|s| parse_compact_count(&s));
-    }
-
-    out.engagement_rate = compute_engagement_rate(out.impressions, dom_eng, out.likes, out.replies, out.reposts, out.bookmarks);
-    out.source = if out.impressions.is_some()
-        || out.likes.is_some()
-        || out.replies.is_some()
-        || out.profile_visits.is_some()
-        || out.link_clicks.is_some()
-    {
-        "dom_fallback".into()
-    } else {
-        "empty".into()
-    };
-    out
-}
-
-pub fn compute_engagement_rate(
-    impressions: Option<i64>,
-    explicit_engagements: Option<i64>,
-    likes: Option<i64>,
-    replies: Option<i64>,
-    reposts: Option<i64>,
-    bookmarks: Option<i64>,
-) -> Option<f64> {
-    let imp = impressions?;
-    if imp <= 0 {
-        return Some(0.0);
-    }
-    let eng = explicit_engagements.unwrap_or_else(|| {
-        likes.unwrap_or(0) + replies.unwrap_or(0) + reposts.unwrap_or(0) + bookmarks.unwrap_or(0)
-    });
-    Some(((eng as f64 / imp as f64) * 10000.0).round() / 100.0)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -793,18 +489,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parses_compact_counts_and_percentages() {
-        assert_eq!(parse_compact_count("1.2K Views"), Some(1200));
-        assert_eq!(parse_compact_count("3.4M"), Some(3_400_000));
-        assert_eq!(parse_compact_count("1,234 Likes"), Some(1234));
-        assert_eq!(parse_compact_count("+18% 142.3K"), Some(142_300));
-        assert_eq!(parse_signed_compact_count("+127"), Some(127));
-        assert_eq!(parse_signed_compact_count("-14"), Some(-14));
-        assert_eq!(parse_percent("4.25%"), Some(4.25));
-        assert_eq!(parse_percent("+0.5% 4.25%"), Some(4.25));
-    }
-
-    #[test]
     fn parses_creator_analytics_labeled_cards_and_computes_follower_delta() {
         let dom = json!({
             "state": "ok",
@@ -841,6 +525,18 @@ mod tests {
         assert_eq!(m.replies, Some(180));
         assert_eq!(m.reposts, Some(65));
         assert_eq!(m.bookmarks, Some(140));
+    }
+
+    #[test]
+    fn verified_followers_are_never_stored_as_the_follower_count() {
+        let dom = json!({
+            "state": "ok",
+            "selectedRangeDays": 7,
+            "labeledMetrics": { "impressions": "49.6K" },
+            "metricCards": { "followers-card": "Verified followers\n527" },
+            "bodySnippet": "Verified followers\n527\nImpressions\n49.6K"
+        });
+        assert_eq!(parse_account_overview(&[], &dom).followers_total, None);
     }
 
     #[test]
@@ -898,54 +594,5 @@ mod tests {
                 assert!(!script.contains(banned), "analytics script must not contain {banned}");
             }
         }
-    }
-
-    #[test]
-    fn parses_post_activity_graphql_visits_and_clicks() {
-        let gql = vec![CapturedNetworkResponse {
-            url: "https://x.com/i/api/graphql/abc/TweetActivityQuery".into(),
-            status: 200,
-            body: json!({
-                "data": {
-                    "tweetResult": {
-                        "result": {
-                            "impressions": 4200,
-                            "likes": 88,
-                            "replies": 12,
-                            "retweets": 9,
-                            "bookmarks": 21,
-                            "ProfileVisits": 64,
-                            "LinkClicks": 17,
-                            "Engagements": 147
-                        }
-                    }
-                }
-            })
-            .to_string(),
-        }];
-        let m = parse_post_metrics("9001", &gql, &json!({}));
-        assert_eq!(m.source, "graphql");
-        assert_eq!(m.impressions, Some(4200));
-        assert_eq!(m.profile_visits, Some(64));
-        assert_eq!(m.link_clicks, Some(17));
-        assert_eq!(m.engagement_rate, Some(3.5));
-    }
-
-    #[test]
-    fn parses_post_analytics_dom_labeled_visits_and_clicks() {
-        let dom = json!({
-            "state": "ok",
-            "found": true,
-            "gone": false,
-            "impressions": "4.2K",
-            "likes": "88 Likes",
-            "replies": "12",
-            "bodySnippet": "Impressions\n4.2K\nProfile visits\n64\nLink clicks\n17\nEngagements\n147"
-        });
-        let m = parse_post_metrics("9001", &[], &dom);
-        assert_eq!(m.source, "dom_fallback");
-        assert_eq!(m.impressions, Some(4200));
-        assert_eq!(m.profile_visits, Some(64));
-        assert_eq!(m.link_clicks, Some(17));
     }
 }

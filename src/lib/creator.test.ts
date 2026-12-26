@@ -3,32 +3,32 @@ import {
   xPostUrl,
   candidateInsights,
   canEdit,
-  canQueue,
-  canSave,
-  DEFAULT_THREAD_DELAY_SEC,
-  formatThreadDelay,
   statusLabel,
   fillSkeleton,
   fileName,
   mediaChipLabel,
   mediaKindFromPath,
-  parsePaths,
   postConfirmMediaLine,
   percent,
   postLength,
   readableSkeleton,
   templateBody,
   bestTimeHourLabel,
-  bestTimeSummary,
-  queueWhenLabel,
+  nextBestTime,
+  outlineParts,
+  queueDays,
+  queueIsDue,
+  savedEntries,
   scheduleFromLocalInput,
   scheduleToLocalInput,
   similarityNote,
   slotKeys,
   spacedThreadSchedules,
   syncSlots,
+  threadTopic,
   threadWaitRemaining,
 } from "./creator";
+import type { OgcDraft, PostQueueItem } from "./types";
 import { creatorApi } from "./creatorApi";
 
 describe("postLength", () => {
@@ -62,10 +62,7 @@ describe("skeletons", () => {
   });
 });
 
-describe("parsePaths", () => {
-  it("accepts quoted paths, file urls and duplicates", () => {
-    expect(parsePaths(`"/a/b.png"\nfile:///c/d%20e.jpg\n/a/b.png\n\n`)).toEqual(["/a/b.png", "/c/d e.jpg"]);
-  });
+describe("fileName", () => {
   it("takes the last segment as the file name", () => {
     expect(fileName("/a/b/c.png")).toBe("c.png");
     expect(fileName("C:\\a\\c.png")).toBe("c.png");
@@ -134,20 +131,38 @@ describe("statusLabel", () => {
 });
 
 describe("post queue helpers", () => {
-  it("only queues drafts that are still editable", () => {
-    expect(["variant", "draft", "failed"].every((s) => canQueue(s as never))).toBe(true);
-    expect(["publishing", "published", "unconfirmed", "discarded"].some((s) => canQueue(s as never))).toBe(false);
+  const now = new Date(2026, 11, 20, 12, 0);
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
+  const queued = (id: string, scheduled_for: string | null, thread: [string, number] | null = null): PostQueueItem => ({ id, draft_id: `d-${id}`, scheduled_for, position: 1, created_at: "", thread_id: thread?.[0] ?? null, thread_index: thread?.[1] ?? null, earlier_parts: [], draft: { edited_text: id } as OgcDraft });
+
+  it("groups the queue by day and keeps a thread as one entry in its order", () => {
+    const days = queueDays([queued("none", null), queued("late", at(20, 9)), queued("b", at(20, 18), ["t", 1]), queued("a", at(20, 18), ["t", 0]), queued("next", at(21, 10)), queued("far", at(25, 10))], now);
+    expect(days.map(({ label }) => label)).toEqual(["No time yet", "Ready now", "Today", "Tomorrow", "Friday, Dec 25"]);
+    expect(days[2].entries.map(({ items }) => items.map(({ id }) => id))).toEqual([["a", "b"]]);
   });
 
-  it("only saves drafts that are still editable", () => {
-    expect(["variant", "draft", "failed"].every((s) => canSave(s as never))).toBe(true);
-    expect(["publishing", "published", "unconfirmed", "discarded"].some((s) => canSave(s as never))).toBe(false);
+  it("is due without a time or after its time", () => {
+    expect(queueIsDue([queued("a", at(20, 9))], now.getTime())).toBe(true);
+    expect(queueIsDue([queued("a", null)], now.getTime())).toBe(true);
+    expect(queueIsDue([queued("a", at(20, 13))], now.getTime())).toBe(false);
   });
 
-  it("labels next vs a local time without auto-send language", () => {
-    expect(queueWhenLabel(null)).toBe("Next");
-    const noon = new Date("2099-06-15T12:00:00Z");
-    expect(queueWhenLabel("2099-06-15T12:00:00Z", noon)).toMatch(/12|1|noon|PM|AM|\d/i);
+  it("takes the next best hour that is free", () => {
+    const hours = [{ hour: 18 }, { hour: 10 }];
+    expect(nextBestTime(hours, [], now)).toEqual(new Date(2026, 11, 20, 18));
+    expect(nextBestTime(hours, [at(20, 18)], now)).toEqual(new Date(2026, 11, 21, 10));
+    expect(nextBestTime([], [], now)).toBeNull();
+  });
+
+  it("keeps the parts of a saved thread in one entry", () => {
+    const save = (id: string, topic: string) => ({ id, draft_id: id, format_id: null, topic, updated_at: "", created_at: "", draft: {} as OgcDraft });
+    const entries = savedEntries([save("two", threadTopic("t1", 1)), save("alone", "pricing"), save("one", threadTopic("t1", 0))]);
+    expect(entries.map((entry) => entry.map(({ id }) => id))).toEqual([["one", "two"], ["alone"]]);
+  });
+
+  it("makes parts from a numbered plan only", () => {
+    expect(outlineParts("1. Open\n2) One example\n3. Close")).toEqual(["Open", "One example", "Close"]);
+    expect(outlineParts("A post about 2. grade maths")).toEqual(["A post about 2. grade maths"]);
   });
 
   it("round-trips a local datetime for reschedule", () => {
@@ -162,8 +177,6 @@ describe("post queue helpers", () => {
     expect(bestTimeHourLabel(12)).toBe("noon");
     expect(bestTimeHourLabel(9)).toBe("9 am");
     expect(bestTimeHourLabel(18)).toBe("6 pm");
-    expect(bestTimeSummary([])).toBeNull();
-    expect(bestTimeSummary([{ hour: 10 }, { hour: 18 }])).toBe("Around 10 am and 6 pm");
   });
 });
 
@@ -175,8 +188,6 @@ describe("thread delay", () => {
     expect(slots[1]).toBe("2023-11-14T22:14:50Z");
     expect(slots[2]).toBe("2023-11-14T22:16:20Z");
     expect(spacedThreadSchedules(3, 0, now).every((s) => s === null)).toBe(true);
-    expect(formatThreadDelay(DEFAULT_THREAD_DELAY_SEC)).toBe("1 min");
-    expect(formatThreadDelay(90)).toBe("90 sec");
   });
 
   it("waits between consecutive thread parts until the gap elapses", () => {

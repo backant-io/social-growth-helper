@@ -1,7 +1,7 @@
 //! Tauri commands for Creator > Growth hacking. Opening a view reads SQLite only; browser reads and the Follow
 //! action happen on explicit clicks (or in the paced background worker).
 
-use super::{first_hour, get_settings, library, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
+use super::{first_hour, follow_up, get_settings, library, library_picks, now_unix, profiles, save_settings, what_worked, worker, GrowthSettings};
 use crate::drafts::repo::{self as drepo, DraftView};
 use crate::error::{AppError, AppResult};
 use crate::phase3::Phase3;
@@ -237,8 +237,14 @@ pub async fn growth_library_search(
     let vision = p3.completion();
     match super::library_read::search_posts(&app, &state, &p3.kill, Some(&*vision), &kind).await {
         Ok(posts) => {
+            {
+                let db = state.db.lock().unwrap();
+                super::library_recover::heal_saved(&db, &state.profile_id)?;
+                let thresholds = crate::formats::repo::get_thresholds(&db)?;
+                crate::formats::find::consider_scanned(&db, &state.profile_id, &posts, crate::formats::pipeline::PostSource::Manual, &thresholds)?;
+            }
+            crate::formats::find::prepare_templates(&state.db, &state.profile_id, state.llm.as_ref()).await?;
             let db = state.db.lock().unwrap();
-            super::library_recover::heal_saved(&db, &state.profile_id)?;
             let mut hits = library::to_hits(&db, &state.profile_id, posts, &exclude)?;
             super::library_recover::heal_from_hits(&db, &state.profile_id, &hits)?;
             let saved = library::saved_ids(&db, &state.profile_id)?;
@@ -265,17 +271,15 @@ pub async fn growth_library_search(
     }
 }
 
-/// On-demand Picked for you: niches + What worked, optionally AI-ranked via format extraction. Never posts.
 #[tauri::command]
-pub async fn growth_library_picked(state: State<'_, AppState>) -> AppResult<library::PickedResult> {
-    let _job = state.jobs.register("Picking library inspiration");
-    let (candidates, niches, patterns) = {
+pub async fn growth_library_picked(state: State<'_, AppState>, refresh: Option<bool>) -> AppResult<library_picks::PickedResult> {
+    {
         let db = state.db.lock().unwrap();
         crate::onboarding::require_acknowledged(&db)?;
         super::library_recover::heal_saved(&db, &state.profile_id)?;
-        library::shortlist_picks(&db, &state.profile_id)?
-    };
-    library::rank_picks(candidates, niches, patterns, state.llm.as_ref()).await
+    }
+    let ask = if refresh == Some(true) { library_picks::Ask::Again } else { library_picks::Ask::OnNewInput };
+    library_picks::picked(&state.db, &state.profile_id, state.llm.as_ref(), &state.jobs, ask).await
 }
 
 /// Format candidate for Library Rewrite → Compose. Force-stores; never posts.
@@ -294,4 +298,9 @@ pub fn growth_what_worked(state: State<'_, AppState>) -> AppResult<what_worked::
 #[tauri::command]
 pub fn growth_own_post_candidate(state: State<'_, AppState>, post_id: String) -> AppResult<String> {
     what_worked::own_candidate(&state.db.lock().unwrap(), &state.profile_id, &post_id)
+}
+
+#[tauri::command]
+pub fn growth_follow_up(state: State<'_, AppState>, post_id: String) -> AppResult<Option<follow_up::FollowUp>> {
+    follow_up::offer(&state.db.lock().unwrap(), &state.profile_id, &post_id, now_unix())
 }

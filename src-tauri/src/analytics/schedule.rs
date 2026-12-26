@@ -4,8 +4,10 @@
 //! Missed windows when the app was closed are flagged for backfill on the next sync.
 
 use crate::error::AppResult;
+use crate::learning::outcomes::MATURE_AGE_HOURS;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CHECKPOINT_HOURS: &[f64] = &[1.0, 6.0, 24.0, 72.0, 168.0];
@@ -129,6 +131,15 @@ pub fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+pub fn posts_read_after_a_day(conn: &Connection, profile_id: &str) -> AppResult<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT platform_post_id FROM analytics_snapshots
+         WHERE profile_id = ?1 AND scope = 'post' AND platform_post_id IS NOT NULL AND age_hours >= ?2 AND impressions IS NOT NULL",
+    )?;
+    let posts = stmt.query_map(params![profile_id, MATURE_AGE_HOURS], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(posts)
 }
 
 /// Computes the snapshot schedule for all published replies and OGC posts for a profile.

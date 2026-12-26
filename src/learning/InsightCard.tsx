@@ -61,7 +61,7 @@ export function InsightCard({ insight, busy, onAccept, onReject }: Props) {
 
       {insight.stale && (
         <p role="status" className="mt-2 text-xs text-amber-700 dark:text-amber-400">
-          This change no longer applies cleanly because the rubric or style changed since it was suggested. Reject it and run Reflect again.
+          This change no longer applies cleanly because the rubric or style changed since it was suggested. Reject it and look for suggestions again.
         </p>
       )}
 

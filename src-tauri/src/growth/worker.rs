@@ -7,7 +7,11 @@
 use super::{first_hour, get_settings, now_unix, profiles};
 use crate::phase3::{Phase3, TauriSink};
 use crate::control::EventSink;
+use crate::formats::llm::StructuredLlm;
 use crate::state::AppState;
+use rusqlite::Connection;
+use std::future::Future;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -50,19 +54,34 @@ async fn tick(app: &AppHandle) {
             TauriSink(app.clone()).emit("notify", serde_json::json!({ "kind": "first_hour", "title": "First hour", "body": body }));
         }
     }
-    if !settings.background_lookups || should_yield(&p3) {
+    if should_yield(&p3) {
         return;
     }
-    let next = {
-        let db = state.db.lock().unwrap();
-        match profiles::background_read_allowed(&db, &state.profile_id, now) {
-            Ok(true) => profiles::enrichment_queue(&db, &state.profile_id, now).ok().and_then(|q| q.into_iter().next()),
-            _ => None,
-        }
-    };
-    if let Some(handle) = next {
+    let read = |handle: String| async move {
         let _ = read_and_store(app, &handle, false).await;
+    };
+    background_work(&state.db, &state.profile_id, state.llm.as_ref(), now, read).await;
+}
+
+async fn background_work<R: Future<Output = ()>>(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, now: i64, read_profile: impl FnOnce(String) -> R) {
+    let next = next_profile(&db.lock().unwrap(), profile_id, now);
+    if let Some(handle) = next {
+        read_profile(handle).await;
     }
+    match crate::formats::backlog::prepare_new(db, profile_id, llm, now).await {
+        Ok(batch) if batch.created + batch.merged > 0 => log::info!("templates: {} new, {} matched one in the library", batch.created, batch.merged),
+        Ok(batch) => {
+            if let Some(why) = batch.stopped_reason {
+                log::warn!("templates: the next batch is tomorrow ({why})");
+            }
+        }
+        Err(e) => log::error!("templates: the waiting viral posts were not read ({e})"),
+    }
+}
+
+fn next_profile(conn: &Connection, profile_id: &str, now: i64) -> Option<String> {
+    let allowed = get_settings(conn).background_lookups && profiles::background_read_allowed(conn, profile_id, now).unwrap_or(false);
+    allowed.then(|| profiles::enrichment_queue(conn, profile_id, now).ok()?.into_iter().next()).flatten()
 }
 
 /// Reads replies under each post. Returns how many replies are new. Errors are stored per post, never raised.
@@ -103,4 +122,44 @@ pub async fn read_and_store(app: &AppHandle, handle: &str, attended: bool) -> cr
     let i = profiles::ingest_read(&db, &state.profile_id, handle, followers, &posts, &replies)?;
     let _ = app.emit("growth:profiles", handle);
     Ok(i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drafts::repo::testutil::db;
+    use crate::formats::detect::PostMetrics;
+    use crate::formats::llm::testing::ScriptedLlm;
+    use crate::formats::pipeline::{consider_post, PostInput, PostSource};
+    use crate::growth::{save_settings, GrowthSettings};
+    use crate::storage::repo::{save_preferences, Preferences};
+
+    #[tokio::test]
+    async fn the_switch_for_profile_reads_does_not_stop_the_templates() {
+        for (on, expected) in [(false, vec![]), (true, vec!["alice".to_string()])] {
+            let (conn, profile) = db();
+            let now = now_unix();
+            save_preferences(&conn, &profile, Preferences { niche_topics: vec!["rust".into()], ..Default::default() }).unwrap();
+            save_settings(&conn, &GrowthSettings { background_lookups: on, ..Default::default() }).unwrap();
+            let post = PostInput {
+                platform_post_id: "2".into(),
+                author_handle: "alice".into(),
+                author_followers: Some(2_000),
+                text: "Rust taught our team to ship with less fear".into(),
+                metrics: PostMetrics { likes: 9_000, ..Default::default() },
+                ..Default::default()
+            };
+            consider_post(&conn, &profile, &post, PostSource::Scout, &Default::default(), false).unwrap();
+            let db = Mutex::new(conn);
+            let llm = ScriptedLlm::with(vec![Ok(
+                r#"{"name":"Lesson","archetype":"lesson","hook_formula":"Say who taught you","structural_pattern":"One line","skeleton":"{who} taught us {what}","slots":[{"key":"who","label":"Who","hint":""},{"key":"what","label":"What","hint":""}],"media_hint":"text_only"}"#,
+            )]);
+            let read = Mutex::new(vec![]);
+            background_work(&db, &profile, &llm, now, |handle| async { read.lock().unwrap().push(handle) }).await;
+
+            assert_eq!(read.into_inner().unwrap(), expected, "profile reads with the switch {on}");
+            let templates: i64 = db.lock().unwrap().query_row("SELECT count(*) FROM viral_formats", [], |r| r.get(0)).unwrap();
+            assert_eq!(templates, 1, "the viral post became a template with the switch {on}");
+        }
+    }
 }

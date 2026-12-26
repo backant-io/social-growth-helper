@@ -6,7 +6,9 @@
 
 use super::patch::{active_rubric, active_style};
 use super::versions::examples;
+use crate::drafts::attempts;
 use crate::error::{AppError, AppResult};
+use crate::publish::outcome;
 use crate::secrets::SecretsService;
 use crate::storage::{self, MIGRATIONS};
 use crate::util::{new_id, now_rfc3339};
@@ -23,6 +25,7 @@ const MAX_DB_BYTES: u64 = 1 << 30;
 const MAX_SMALL_BYTES: u64 = 4 << 20;
 
 /// Tables that describe this machine rather than your data.
+const ATTEMPTS_TABLE: &str = "publish_attempts";
 const MACHINE_TABLES: [&str; 2] = ["app_settings", "app_acknowledgements"];
 
 pub const EXCLUDED: [&str; 4] = [
@@ -317,12 +320,12 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| -> AppResult<BTreeMap<String, i64>> {
         let skip = |t: &str| t == "profiles" || MACHINE_TABLES.contains(&t);
-        for t in user_table_names(conn, "main")?.into_iter().filter(|t| !skip(t)) {
+        for t in user_table_names(conn, "main")?.into_iter().filter(|t| !skip(t) && t != ATTEMPTS_TABLE) {
             conn.execute(&format!("DELETE FROM main.{}", q(&t)), [])?;
         }
         let mut copied = BTreeMap::new();
         let main_tables = user_table_names(conn, "main")?;
-        for t in user_table_names(conn, "imp")?.into_iter().filter(|t| !skip(t) && main_tables.contains(t)) {
+        for t in user_table_names(conn, "imp")?.into_iter().filter(|t| !skip(t) && t != ATTEMPTS_TABLE && main_tables.contains(t)) {
             if is_virtual(conn, "main", &t)? {
                 continue;
             }
@@ -335,6 +338,8 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
             let n = conn.execute(&format!("INSERT INTO main.{t_q} ({list}) SELECT {list} FROM imp.{t_q}", t_q = q(&t)), [])?;
             copied.insert(t, n as i64);
         }
+        copied.insert(ATTEMPTS_TABLE.to_string(), attempts::add_from_import(conn)?);
+        outcome::close_drafts_with_a_known_result(conn, profile_id)?;
         let indexed = rebuild_example_fts(conn)?;
         if has_table(conn, "style_examples_fts")? {
             copied.insert("style_examples_fts".to_string(), indexed);

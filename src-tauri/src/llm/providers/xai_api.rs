@@ -1,7 +1,7 @@
 //! Direct xAI API-key provider (LLM-05). Never used unless explicitly configured on a route.
 
 use super::super::{
-    classify_reqwest_error, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
+    classify_reqwest_error, kind_of_http_failure, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
     ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
 };
 use super::xai_oauth::{build_openai_chat_payload, parse_openai_chat_response};
@@ -198,7 +198,7 @@ impl LlmProvider for XaiApiProvider {
         }
         if !status.is_success() {
             return Err(LlmError::new(
-                LlmErrorKind::ProviderDown,
+                kind_of_http_failure(status.as_u16(), &body.to_string()),
                 format!("xAI API HTTP {status}: {body}"),
             ));
         }

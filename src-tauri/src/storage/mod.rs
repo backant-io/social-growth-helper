@@ -133,6 +133,21 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "publish_attempts",
         sql: include_str!("migrations/0024_publish_attempts.sql"),
     },
+    Migration {
+        version: 25,
+        name: "analytics_repair",
+        sql: include_str!("migrations/0025_analytics_repair.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "account_history_view",
+        sql: include_str!("migrations/0026_account_history_view.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "inbox_and_messages",
+        sql: include_str!("migrations/0027_inbox_and_messages.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

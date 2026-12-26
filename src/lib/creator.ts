@@ -1,4 +1,4 @@
-import type { DraftStatus, FormatBlueprint, FormatCandidate } from "./types";
+import type { DraftStatus, FormatBlueprint, FormatCandidate, OgcDraft, PostQueueItem, SavedComposeDraft } from "./types";
 
 const URL_RE = /https?:\/\/\S+/g;
 const LINK_WEIGHT = 23;
@@ -45,17 +45,6 @@ export function hasPlaceholders(text: string): boolean {
 
 export function percent(v: number | null): string {
   return v === null ? "n/a" : `${Math.round(v * 100)}%`;
-}
-
-/** One absolute path per line, tolerating quotes and file:// prefixes from a file manager. */
-export function parsePaths(input: string): string[] {
-  const seen = new Set<string>();
-  for (const raw of input.split(/\r?\n/)) {
-    let p = raw.trim().replace(/^['"]|['"]$/g, "");
-    if (p.startsWith("file://")) p = decodeURIComponent(p.slice("file://".length));
-    if (p) seen.add(p);
-  }
-  return [...seen];
 }
 
 export function fileName(path: string): string {
@@ -162,14 +151,6 @@ export function canEdit(s: DraftStatus): boolean {
   return s === "variant" || s === "draft" || s === "failed";
 }
 
-export function canQueue(s: DraftStatus): boolean {
-  return s === "variant" || s === "draft" || s === "failed";
-}
-
-export function canSave(s: DraftStatus): boolean {
-  return s === "variant" || s === "draft" || s === "failed";
-}
-
 /** Local datetime-local value ↔ RFC3339 UTC for the post queue. Empty means "next to post". */
 export function scheduleToLocalInput(iso: string | null | undefined): string {
   if (!iso) return "";
@@ -195,29 +176,88 @@ export function bestTimeHourLabel(hour: number): string {
   return v < 12 ? `${v} am` : `${v - 12} pm`;
 }
 
-/** One calm line listing peak hours. Returns null when there is nothing honest to say. */
-export function bestTimeSummary(hours: Array<{ hour: number }>): string | null {
-  if (!hours.length) return null;
-  const labels = hours.map((h) => bestTimeHourLabel(h.hour));
-  if (labels.length === 1) return `Around ${labels[0]}`;
-  if (labels.length === 2) return `Around ${labels[0]} and ${labels[1]}`;
-  return `Around ${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
+export function clockTime(date: Date): string {
+  return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }
 
-/** Calm one-line label for a queue slot. */
-export function queueWhenLabel(scheduledFor: string | null | undefined, now = new Date()): string {
-  if (!scheduledFor) return "Next";
-  const d = new Date(scheduledFor);
-  if (Number.isNaN(d.getTime())) return "Next";
-  const sameDay = d.toDateString() === now.toDateString();
-  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  if (sameDay) return time;
-  const day = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  return `${day}, ${time}`;
+export interface QueueEntry {
+  id: string;
+  items: PostQueueItem[];
 }
 
-export const DEFAULT_THREAD_DELAY_SEC = 60;
-export const MAX_THREAD_DELAY_SEC = 3600;
+export function entryDrafts({ items }: QueueEntry): OgcDraft[] {
+  return [...items[0].earlier_parts, ...items.map(({ draft }) => draft)];
+}
+
+export interface QueueDay {
+  label: string;
+  entries: QueueEntry[];
+}
+
+function dayLabel(iso: string | null, now: Date): string {
+  if (!iso) return "No time yet";
+  const day = new Date(iso);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (day.getTime() < now.getTime()) return "Ready now";
+  if (day.toDateString() === now.toDateString()) return "Today";
+  if (day.toDateString() === tomorrow.toDateString()) return "Tomorrow";
+  return day.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+}
+
+export function queueDays(items: PostQueueItem[], now: Date = new Date()): QueueDay[] {
+  const entries = new Map<string, QueueEntry>();
+  for (const item of items) {
+    const id = item.thread_id ?? item.id;
+    const entry = entries.get(id) ?? { id, items: [] };
+    entry.items.push(item);
+    entries.set(id, entry);
+  }
+  const days = new Map<string, QueueEntry[]>();
+  for (const entry of entries.values()) {
+    entry.items.sort((a, b) => (a.thread_index ?? 0) - (b.thread_index ?? 0));
+    const label = dayLabel(entry.items[0].scheduled_for, now);
+    days.set(label, [...(days.get(label) ?? []), entry]);
+  }
+  return [...days].map(([label, dayEntries]) => ({ label, entries: dayEntries }));
+}
+
+export function queueIsDue(items: PostQueueItem[], now: number = Date.now()): boolean {
+  return items.some((item) => !item.scheduled_for || Date.parse(item.scheduled_for) <= now);
+}
+
+export function nextBestTime(hours: Array<{ hour: number }>, taken: Array<string | null>, now: Date = new Date()): Date | null {
+  const busy = new Set(taken.map((iso) => (iso ? new Date(iso).getTime() : 0)));
+  const slots = Array.from({ length: 14 }, (_, day) => hours.map(({ hour }) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour)));
+  return (
+    slots
+      .flat()
+      .sort((a, b) => a.getTime() - b.getTime())
+      .find((slot) => slot.getTime() > now.getTime() && !busy.has(slot.getTime())) ?? null
+  );
+}
+
+const THREAD_TOPIC = /^thread:(.+):(\d+)$/;
+
+export function threadTopic(id: string, index: number): string {
+  return `thread:${id}:${index}`;
+}
+
+export function savedEntries(saves: SavedComposeDraft[]): SavedComposeDraft[][] {
+  const entries = new Map<string, SavedComposeDraft[]>();
+  for (const save of saves) {
+    const id = save.topic.match(THREAD_TOPIC)?.[1] ?? save.id;
+    entries.set(id, [...(entries.get(id) ?? []), save]);
+  }
+  const place = (save: SavedComposeDraft) => Number(save.topic.match(THREAD_TOPIC)?.[2] ?? 0);
+  return [...entries.values()].map((entry) => entry.sort((a, b) => place(a) - place(b)));
+}
+
+export function outlineParts(text: string): string[] {
+  const beats = text.split(/^\s*\d+[.)]\s+/m).map((beat) => beat.trim());
+  return beats.length > 2 ? beats.filter(Boolean) : [text];
+}
+
+const MAX_THREAD_DELAY_SEC = 3600;
 
 /** Spaced schedule slots for a thread: first is Next (null), later are now + index × delay. */
 export function spacedThreadSchedules(count: number, delaySec: number, now = new Date()): (string | null)[] {
@@ -238,14 +278,6 @@ export function threadWaitRemaining(previousPublishedAt: string | null | undefin
   const readyAt = prev + delay * 1000;
   const left = Math.ceil((readyAt - now.getTime()) / 1000);
   return left > 0 ? left : 0;
-}
-
-/** Display helper: 90 → "90 sec", 120 → "2 min". */
-export function formatThreadDelay(sec: number): string {
-  const n = Math.max(0, Math.floor(sec));
-  if (n === 0) return "off";
-  if (n % 60 === 0 && n >= 60) return `${n / 60} min`;
-  return `${n} sec`;
 }
 
 export function blankBlueprint(): FormatBlueprint {

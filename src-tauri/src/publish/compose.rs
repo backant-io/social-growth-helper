@@ -9,15 +9,16 @@ use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::creator::drafts;
 use crate::drafts::attempts::Submission;
+use crate::selectors::{rect_js, sel};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
 pub const COMPOSE_URL: &str = "https://x.com/compose/post";
-const COMPOSER: &str = "[data-testid=\"tweetTextarea_0\"]";
-const FILE_INPUT: &str = "input[data-testid=\"fileInput\"]";
-const ATTACHMENTS: &str = "[data-testid=\"attachments\"]";
-const POST_BUTTON: &str = "[data-testid=\"tweetButton\"]";
+const COMPOSER: &str = "[role=\"dialog\"] [data-testid=\"tweetTextarea_0\"]";
+const FILE_INPUT: &str = "[role=\"dialog\"] input[data-testid=\"fileInput\"]";
+const ATTACHMENTS: &str = "[role=\"dialog\"] [data-testid=\"attachments\"]";
+const POST_BUTTON: &str = "[role=\"dialog\"] [data-testid=\"tweetButton\"]";
 
 #[derive(Clone, Copy)]
 pub struct ComposeTiming {
@@ -52,8 +53,12 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
         return Err(NotPosted::because("Stopped by the kill switch before anything ran."));
     }
     ledger.refuse_a_repeat()?;
-    pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
-    super::nav_heal::open_url(env.browser, COMPOSE_URL, env.kill, env.relaunch)
+    let post_to_answer = ledger.submission.answers_a_post().then_some(ledger.submission.target_post_id.as_str());
+    if post_to_answer.is_none() {
+        pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
+    }
+    let page = if post_to_answer.is_some() { ledger.submission.target_url() } else { COMPOSE_URL.to_string() };
+    super::nav_heal::open_url(env.browser, &page, env.kill, env.relaunch)
         .await
         .map_err(NotPosted::because)?;
     let d = env.browser.lock().await;
@@ -61,6 +66,9 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
         return Err(NotPosted::because("The X window is not open. Open it from the sidebar and try again."));
     }
     let eyes = Lookout { d: &*d, kill: env.kill, t: env.timing };
+    if let Some(post_id) = post_to_answer {
+        open_reply_window(&*d, post_id, t).await?;
+    }
     let button = write_post(&*d, env.kill, text, media, t).await?;
     let pressed = ledger.press(&*d, button, &eyes).await?;
     Ok(ledger.result(pressed, &eyes).await)
@@ -121,15 +129,27 @@ async fn center(d: &dyn BrowserDriver, selector: &str) -> Result<Option<(f64, f6
          const r = e.getBoundingClientRect(); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()",
         q(selector)
     );
-    let v = d.eval_json(&js).await?;
-    Ok(match (v.get("x").and_then(Value::as_f64), v.get("y").and_then(Value::as_f64)) {
-        (Some(x), Some(y)) => Some((x, y)),
-        _ => None,
-    })
+    Ok(point(&d.eval_json(&js).await?))
 }
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+async fn open_reply_window(d: &dyn BrowserDriver, post_id: &str, t: ComposeTiming) -> Result<(), NotPosted> {
+    let reply = rect_js(Some(post_id), &sel::REPLY, None);
+    if !wait_for(d, &format!("!!({reply})"), t.composer_wait, t.poll).await? {
+        return Err(NotPosted::because("X does not show the part before this one, so nothing was posted. Try again in a minute."));
+    }
+    let Some((x, y)) = point(&d.eval_json(&reply).await?) else {
+        return Err(NotPosted::because("The Reply button of the part before this one could not be located."));
+    };
+    d.click_point(x, y).await?;
+    Ok(())
+}
+
+fn point(v: &Value) -> Option<(f64, f64)> {
+    v.get("x").and_then(Value::as_f64).zip(v.get("y").and_then(Value::as_f64))
 }
 
 async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<PostButton, NotPosted> {
@@ -149,6 +169,7 @@ async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media:
         return Err(NotPosted::because("The text in the compose box did not match the approved text, so nothing was posted. Clear the compose box and try again."));
     }
 
+    let mut button_wait = Duration::from_secs(5);
     if !media.is_empty() {
         d.set_file_input_files(FILE_INPUT, media).await?;
         let video = media.iter().any(|p| p.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_lowercase().as_str(), "mp4" | "mov")).unwrap_or(false));
@@ -157,10 +178,11 @@ async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media:
         if !wait_for(d, &attached, limit, t.poll).await? {
             return Err(NotPosted::because("The media did not finish attaching, so nothing was posted."));
         }
+        button_wait = limit;
     }
 
     let enabled = format!("(() => {{ const b = document.querySelector({}); return !!b && b.getAttribute('aria-disabled') !== 'true' && !b.disabled; }})()", q(POST_BUTTON));
-    if !wait_for(d, &enabled, Duration::from_secs(5), t.poll).await? {
+    if !wait_for(d, &enabled, button_wait, t.poll).await? {
         return Err(NotPosted::because("The Post button is not available (the text may be too long for your X account, or media is still processing)."));
     }
     let Some((bx, by)) = center(d, POST_BUTTON).await? else {

@@ -1,4 +1,5 @@
 import { inTauri, listen } from "../lib/api";
+import { askBeforeRepeat } from "../lib/askRepeat";
 import { refreshNeedsAnswer } from "../lib/needsAnswer";
 import type {
   ActionName,
@@ -7,6 +8,7 @@ import type {
   ChecklistReport,
   CompletionStatus,
   DraftView,
+  EmptyReason,
   JobResult,
   NotificationSettings,
   PacingConfig,
@@ -18,6 +20,7 @@ import type {
   ReplyVoice,
   ScoutStatus,
   SessionParams,
+  SessionView,
 } from "./types";
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -118,6 +121,7 @@ const mem = {
     },
   ] as QueueItem[],
   drafts: new Map<string, DraftView>(),
+  onSent: new Map<string, () => void>(),
   activity: [
     { id: "a1", kind: "scout", title: "Scout finished", detail: "Scanned 50 posts, queued 4", ok: true, at: now(), screenshot: null },
     { id: "a2", kind: "challenge", title: "X needed attention", detail: "A challenge page was shown; the run stopped", ok: false, at: now(), screenshot: null },
@@ -130,7 +134,7 @@ function mockDraft(item: QueueItem): DraftView {
   const existing = mem.drafts.get(id);
   if (existing) return existing;
   const v = [
-    { id: `${id}-1`, text: "Equity only scales if the team does. Hiring the first three well is the whole game.", tone: "direct", model_used: "preview" },
+    { id: `${id}-1`, text: item.draft_text ?? "Equity only scales if the team does. Hiring the first three well is the whole game.", tone: "direct", model_used: "preview" },
     { id: `${id}-2`, text: "Own equity, sure. But the part nobody tweets about is who builds the thing while you sleep.", tone: "witty", model_used: "preview" },
   ];
   const d: DraftView = {
@@ -166,10 +170,21 @@ function put(d: DraftView): DraftView {
   return { ...d };
 }
 
+let previewSessions: SessionView[] = [];
+
+function previewEmptySession() {
+  const id = "s-live";
+  const sample = mem.queue.find((q) => q.session_id !== id);
+  mem.queue = mem.queue.filter((q) => q.session_id !== id);
+  if (sample) mem.queue.push({ ...sample, evaluation_id: "e-live", session_id: id, score: 68 });
+  const why: EmptyReason = { message: "Scout found no good post, because the best of 40 has a score of 68 and your limit is 72.", next: { kind: "lower_limit", limit: 65 } };
+  previewSessions = [{ id, started_at: now(), ended_at: now(), ended_reason: "stopped", max_duration_sec: 3600, max_posts: 200, stop_after_queued: 10, threshold: mem.threshold, posts_scanned: 40, posts_queued: 0, summary: null, why }];
+}
+
 export const p3 = {
   async scoutStatus(): Promise<ScoutStatus> {
     if (inTauri()) return call("scout_status");
-    return { running: mem.running, session_id: mem.running ? "s-live" : null, threshold: mem.threshold, last_params: null, recent: [] };
+    return { running: mem.running, session_id: mem.running ? "s-live" : null, threshold: mem.threshold, last_params: null, recent: previewSessions };
   },
   async scoutStart(params: SessionParams): Promise<string> {
     if (inTauri()) return call("scout_start", { params });
@@ -180,6 +195,7 @@ export const p3 = {
     if (inTauri()) return call("scout_stop");
     const wasRunning = mem.running;
     mem.running = false;
+    if (wasRunning) previewEmptySession();
     return wasRunning;
   },
   async scoutPause(paused: boolean): Promise<boolean> {
@@ -221,9 +237,10 @@ export const p3 = {
     if (!item) throw new Error("that post is no longer in the queue");
     return mockDraft(item);
   },
-  /** Browser preview only: a reply draft for a post that is not in the Scout queue (First hour). */
-  previewDraft(item: QueueItem): DraftView {
-    return { ...mockDraft(item), evaluation_id: null, actions: ["reply"] };
+  previewDraft(item: QueueItem, onSent: () => void): DraftView {
+    const draft: DraftView = { ...mockDraft(item), evaluation_id: null, actions: ["reply"] };
+    mem.onSent.set(draft.id, onSent);
+    return put(draft);
   },
   async draftGet(draftId: string): Promise<DraftView> {
     if (inTauri()) return call("draft_get", { draftId });
@@ -264,7 +281,7 @@ export const p3 = {
   },
 
   async publishDraft(draftId: string, confirmedText: string, confirmedMode: ComposeMode): Promise<void> {
-    if (inTauri()) return call<void>("publish_draft", { draftId, confirmedText, confirmedMode }).finally(refreshNeedsAnswer);
+    if (inTauri()) return askBeforeRepeat((repeatOk) => call<void>("publish_draft", { draftId, confirmedText, confirmedMode, repeatOk })).finally(refreshNeedsAnswer);
     const d = mem.drafts.get(draftId)!;
     const url = "https://x.com/i/status/9001";
     put({
@@ -274,6 +291,7 @@ export const p3 = {
       published_url: url,
       steps: d.actions.map((a) => ({ action: a, status: "done", detail: null })),
     });
+    mem.onSent.get(draftId)?.();
     const q = mem.queue.find((item) => item.evaluation_id === d.evaluation_id);
     if (q) {
       q.draft_id = d.id;
@@ -320,7 +338,7 @@ export const p3 = {
     return settings;
   },
   async completionStatus(): Promise<CompletionStatus> {
-    return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false };
+    return inTauri() ? call("completion_status") : { scoring: false, drafting: false, browser_navigation: false, drafting_problem: null, scoring_problem: null };
   },
   async retentionDays(): Promise<number> {
     return inTauri() ? call("retention_get") : mem.retention;

@@ -28,7 +28,25 @@ pub fn check_method(method: &str) -> Result<(), BrowserError> {
     }
 }
 
-type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>>;
+struct Waiter {
+    method: String,
+    page_session: Option<String>,
+    answer: oneshot::Sender<Result<Value, BrowserError>>,
+}
+
+type Pending = Arc<StdMutex<HashMap<u64, Waiter>>>;
+
+fn release_waiters_of_a_closed_page(pending: &Pending, event: &Value) {
+    if event["method"] != "Target.detachedFromTarget" {
+        return;
+    }
+    let closed = event["params"]["sessionId"].as_str();
+    let mut waiting = pending.lock().unwrap();
+    let lost: Vec<u64> = waiting.iter().filter(|(_, w)| closed.is_some() && w.page_session.as_deref() == closed).map(|(id, _)| *id).collect();
+    for waiter in lost.iter().filter_map(|id| waiting.remove(id)) {
+        let _ = waiter.answer.send(Err(BrowserError::PageSessionLost(waiter.method)));
+    }
+}
 
 pub struct CleanCdpSession {
     next_id: AtomicU64,
@@ -51,7 +69,7 @@ impl CleanCdpSession {
         let (mut sink, mut stream) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let pending: Pending = Arc::default();
-        let (events, _) = broadcast::channel::<Value>(256);
+        let (events, _) = broadcast::channel::<Value>(4096);
         let closed = Arc::new(AtomicBool::new(false));
 
         tokio::spawn(async move {
@@ -72,6 +90,7 @@ impl CleanCdpSession {
                 let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                 let Some(id) = v.get("id").and_then(Value::as_u64) else {
                     if v.get("method").is_some() {
+                        release_waiters_of_a_closed_page(&reader_pending, &v);
                         let _ = reader_events.send(v);
                     }
                     continue;
@@ -84,12 +103,12 @@ impl CleanCdpSession {
                     None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
                 };
                 if let Some(waiter) = reader_pending.lock().unwrap().remove(&id) {
-                    let _ = waiter.send(result);
+                    let _ = waiter.answer.send(result);
                 }
             }
             reader_closed.store(true, Ordering::SeqCst);
             for (_, waiter) in reader_pending.lock().unwrap().drain() {
-                let _ = waiter.send(Err(BrowserError::Disconnected));
+                let _ = waiter.answer.send(Err(BrowserError::Disconnected));
             }
         });
 
@@ -133,7 +152,8 @@ impl CleanCdpSession {
         }
 
         let (resp_tx, resp_rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, resp_tx);
+        let waiter = Waiter { method: method.to_string(), page_session: session_id.map(str::to_string), answer: resp_tx };
+        self.pending.lock().unwrap().insert(id, waiter);
         self.log.lock().unwrap().push(method.to_string());
         if self.tx.send(Message::text(payload.to_string())).is_err() {
             self.pending.lock().unwrap().remove(&id);
@@ -179,7 +199,10 @@ pub(crate) mod test_server {
                 let req: Value = serde_json::from_str(t.as_str()).unwrap();
                 rec.lock().unwrap().push(req.clone());
                 if let Some(mut resp) = respond(&req) {
-                    resp["id"] = req["id"].clone();
+                    let is_event = resp.get("method").is_some();
+                    if !is_event {
+                        resp["id"] = req["id"].clone();
+                    }
                     if ws.send(Message::text(resp.to_string())).await.is_err() {
                         break;
                     }
@@ -241,6 +264,19 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(s.is_closed());
         assert!(matches!(s.send("Browser.getVersion", json!({}), None).await, Err(BrowserError::Disconnected)));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_closes_during_a_call_answers_at_once_and_other_pages_still_wait() {
+        let fake = test_server::spawn_maybe(|req| (req["method"] == "Page.navigate").then(|| json!({ "method": "Target.detachedFromTarget", "params": { "sessionId": "S1" } }))).await;
+        let s = CleanCdpSession::connect(&fake.url).await.unwrap();
+        let short = Duration::from_millis(300);
+        let (other, lost) = tokio::join!(
+            s.send_with_timeout("Page.reload", json!({}), Some("S2"), short),
+            s.send("Page.navigate", json!({}), Some("S1")),
+        );
+        assert!(matches!(lost, Err(BrowserError::PageSessionLost(m)) if m == "Page.navigate"));
+        assert!(matches!(other, Err(BrowserError::Timeout(_))));
     }
 
     #[tokio::test]

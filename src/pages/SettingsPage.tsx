@@ -33,10 +33,14 @@ import { DataPanel } from "../learning/DataPanel";
 import { PreferencesPanel } from "../onboarding/PreferencesStep";
 import { Checklist } from "../phase3/Checklist";
 import { PublishSettings } from "../phase3/PublishSettings";
-import { CreatorSettingsPanel, FirstHourNotifications } from "./creator/CreatorSettingsPanel";
+import type { Go, SettingsTab } from "../lib/place";
+import { ActivityPanel } from "./settings/ActivityPanel";
+import { FirstHourNotifications, WritingSettings } from "./settings/WritingSettings";
 import { checkForAppUpdate, installAppUpdate, type UpdateStatus } from "../lib/updater";
 
 interface Props {
+  tab: SettingsTab;
+  go: Go;
   rules: RulesStatus | null;
   offline: boolean;
   onReplayTour: () => void;
@@ -44,8 +48,6 @@ interface Props {
   onResumeSetup?: () => void;
   onDataChanged: () => void;
 }
-
-type SettingsTab = "general" | "models" | "advanced";
 
 function SecurityPanel() {
   const [status, setStatus] = useState<SecretsStatus | null>(null);
@@ -333,10 +335,6 @@ function UpdatesPanel() {
       <h2 id="upd-h" className="font-display text-lg font-semibold tracking-tight">
         Updates
       </h2>
-      <p className="mt-2 text-sm text-zinc-500">
-        Social Growth Helper checks GitHub Releases for signed builds. You should not need to
-        reinstall manually after the first install.
-      </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" className={btn} disabled={busy} onClick={() => void runCheck()}>
           Check for updates
@@ -487,15 +485,12 @@ function UsagePanel() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="font-display text-lg font-semibold tracking-tight">
-          Last {dash.window_days} days
+          AI use in the last {dash.window_days} days
         </h2>
-        <button type="button" className={btn} onClick={() => void load()}>
-          Refresh
-        </button>
       </div>
       <div className="grid grid-cols-3 gap-3">
         <div className={panel}>
-          <div className="text-xs text-zinc-500">Total calls</div>
+          <div className="text-xs text-zinc-500">Requests</div>
           <div className="mt-1 text-2xl font-semibold">{dash.total_calls}</div>
         </div>
         <div className={panel}>
@@ -513,7 +508,7 @@ function UsagePanel() {
       </div>
 
       <section className={panel}>
-        <h3 className="font-medium">Hourly Rate Guard</h3>
+        <h3 className="font-medium">Requests in the last hour</h3>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {dash.hourly_counts.map((h) => {
             const label =
@@ -526,7 +521,7 @@ function UsagePanel() {
               >
                 <span>{label}</span>
                 <span className="font-mono">
-                  {h.calls_last_hour} / {h.max_calls_per_hour ?? "∞"}
+                  {h.max_calls_per_hour === null ? h.calls_last_hour : `${h.calls_last_hour} of ${h.max_calls_per_hour}`}
                 </span>
               </div>
             );
@@ -535,10 +530,10 @@ function UsagePanel() {
       </section>
 
       <section className={panel}>
-        <h3 className="font-medium">Breakdown by Task &amp; Model</h3>
+        <h3 className="font-medium">By task and model</h3>
         {dash.rows.length === 0 ? (
           <p className="mt-2 text-xs text-zinc-500">
-            No LLM calls recorded yet.
+            No AI requests yet.
           </p>
         ) : (
           <div className="mt-2 overflow-x-auto">
@@ -547,7 +542,7 @@ function UsagePanel() {
                 <tr>
                   <th className="py-1.5 pr-3">Task</th>
                   <th className="py-1.5 pr-3">Model</th>
-                  <th className="py-1.5 pr-3">Calls</th>
+                  <th className="py-1.5 pr-3">Requests</th>
                   <th className="py-1.5 pr-3">Fallbacks</th>
                   <th className="py-1.5 pr-3">Tokens (in/out)</th>
                   <th className="py-1.5">Avg latency</th>
@@ -559,7 +554,7 @@ function UsagePanel() {
                     key={idx}
                     className="border-b border-zinc-100 dark:border-zinc-900"
                   >
-                    <td className="py-1.5 pr-3">{row.task_type}</td>
+                    <td className="py-1.5 pr-3">{TASK_METAS.find((t) => t.id === row.task_type)?.label ?? row.task_type}</td>
                     <td className="py-1.5 pr-3 font-mono">{row.model_id}</td>
                     <td className="py-1.5 pr-3">
                       {row.successful_calls}/{row.total_calls}
@@ -633,7 +628,7 @@ function PromptsPanel() {
           {current && (
             <span className="rounded bg-zinc-100 px-2 py-0.5 text-xs dark:bg-zinc-800">
               v{current.version}{" "}
-              {current.is_override ? "(override)" : "(built-in)"}
+              {current.is_override ? "(yours)" : "(built-in)"}
             </span>
           )}
         </div>
@@ -668,7 +663,7 @@ function PromptsPanel() {
               try {
                 await api.llmSavePromptOverride(selectedTask, sys, usr);
                 await load();
-                setMsg("Saved new prompt override version.");
+                setMsg("Saved.");
               } catch (e) {
                 setMsg((e as Error).message);
               } finally {
@@ -676,7 +671,7 @@ function PromptsPanel() {
               }
             }}
           >
-            Save override
+            Save prompt
           </button>
         </div>
       </div>
@@ -687,10 +682,8 @@ function PromptsPanel() {
         selectedTask,
       ) && (
         <p className="mt-2 text-xs text-zinc-500">
-          An override applies to Scout scoring, Scout reply drafts, Creator and
-          the Style bench. In Scout and Creator the safety rules
-          and output format are always added, and the post input is appended if
-          the template leaves out its placeholder.
+          Your prompt is used in Scout, Write and Voice. The app always adds the safety
+          rules, the output format and the post.
         </p>
       )}
       <div className="mt-3 space-y-3">
@@ -718,6 +711,8 @@ function PromptsPanel() {
 }
 
 export function SettingsPage({
+  tab,
+  go,
   rules,
   offline,
   onReplayTour,
@@ -725,7 +720,6 @@ export function SettingsPage({
   onResumeSetup,
   onDataChanged,
 }: Props) {
-  const [tab, setTab] = useState<SettingsTab>("general");
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [providers, setProviders] = useState<ProviderAccountView[]>([]);
   const [routes, setRoutes] = useState<TaskModelRoute[]>([]);
@@ -747,6 +741,7 @@ export function SettingsPage({
   const tabs: Array<{ id: SettingsTab; label: string }> = [
     { id: "general", label: "General" },
     { id: "models", label: "AI models" },
+    { id: "activity", label: "Activity" },
     { id: "advanced", label: "Advanced" },
   ];
 
@@ -778,7 +773,7 @@ export function SettingsPage({
         label="Settings sections"
         tabs={tabs}
         active={tab}
-        onChange={setTab}
+        onChange={(next) => go({ section: "settings", tab: next })}
       />
 
       {tab === "general" && (
@@ -799,12 +794,14 @@ export function SettingsPage({
         />
       )}
 
+      {tab === "activity" && <ActivityPanel />}
+
       {tab === "advanced" && (
         <div className="space-y-8">
           <UsagePanel />
           <PublishSettings />
-          <Disclosure summary="Creator & Virality">
-            <CreatorSettingsPanel />
+          <Disclosure summary="Viral posts, writing and messages">
+            <WritingSettings />
           </Disclosure>
           <PromptsPanel />
           <LayoutPanel />

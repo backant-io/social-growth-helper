@@ -14,6 +14,7 @@ pub mod layout;
 pub mod creator;
 pub mod formats;
 pub mod growth;
+pub mod inbox;
 pub mod lifecycle;
 pub mod llm;
 pub mod logging;
@@ -33,6 +34,7 @@ pub mod selectors;
 pub mod state;
 pub mod storage;
 pub mod style;
+pub mod today;
 mod tray;
 pub mod util;
 
@@ -66,7 +68,7 @@ pub fn run() {
     let builder = builder
         .menu(menu::build)
         .on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
-    let app = builder
+    start(builder
         .setup(|app| {
             #[cfg(not(target_os = "macos"))]
             {
@@ -114,7 +116,11 @@ pub fn run() {
             // Profiles stay app-owned under browser-profiles/; cookies are not shared with the user's
             // everyday Chrome profile unless they override the binary path in Settings.
             Ok(())
-        })
+        }));
+}
+
+pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::open_external,
@@ -266,6 +272,7 @@ pub fn run() {
             formats::commands::formats_watch_add,
             formats::commands::formats_watch_remove,
             formats::commands::formats_watch_scan,
+            formats::commands::formats_find_viral,
             creator::commands::creator_get_settings,
             creator::commands::creator_save_settings,
             creator::commands::creator_match_formats,
@@ -282,6 +289,9 @@ pub fn run() {
             publish::commands::publish_is_on_x,
             publish::commands::publish_is_not_on_x,
             creator::commands::creator_publish,
+            creator::commands::creator_publish_thread,
+            creator::commands::creator_thread_progress,
+            creator::commands::creator_stop_thread,
             creator::commands::creator_best_time,
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,
@@ -317,6 +327,12 @@ pub fn run() {
             growth::commands::growth_library_candidate,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
+            growth::commands::growth_follow_up,
+            today::commands::today_summary,
+            today::commands::today_set_goals,
+            inbox::commands::inbox_list,
+            inbox::commands::inbox_check,
+            inbox::commands::inbox_dismiss,
             auto_dm::commands::auto_dm_get_settings,
             auto_dm::commands::auto_dm_save_settings,
             auto_dm::commands::auto_dm_queue,
@@ -325,6 +341,10 @@ pub fn run() {
             auto_dm::commands::auto_dm_discard,
             auto_dm::commands::auto_dm_send,
         ])
+}
+
+fn start(builder: tauri::Builder<tauri::Wry>) {
+    let app = with_commands(builder)
         .build(tauri::generate_context!())
         .expect("error while building Social Growth Helper");
 

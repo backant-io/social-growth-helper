@@ -179,7 +179,7 @@ pub fn evaluate_outlier(sig: &OutlierSignals<'_>) -> OutlierReport {
     let followers = sig.author_followers.filter(|&f| f > 0);
     let reach_multiple = followers.map(|f| engagement / (f.max(200) as f64));
     let views_multiple = followers.and_then(|f| (m.views > 0).then(|| m.views as f64 / (f.max(200) as f64)));
-    let engagement_per_1k_views = (m.views >= 100).then(|| engagement / (m.views as f64 / 1_000.0));
+    let engagement_per_1k_views = (m.views >= 100).then_some(engagement / (m.views as f64 / 1_000.0));
 
     let bookmark_ratio = if m.likes >= 5 { m.bookmarks as f64 / m.likes as f64 } else { 0.0 };
     let share_ratio = if m.likes >= 5 { m.reposts as f64 / m.likes as f64 } else { 0.0 };

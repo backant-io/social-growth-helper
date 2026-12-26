@@ -4,6 +4,9 @@
 pub mod adapt;
 mod awake;
 pub mod commands;
+mod drafting;
+pub mod empty;
+pub mod history;
 mod hold;
 pub mod filter;
 pub mod model;
@@ -12,9 +15,13 @@ pub mod recover;
 pub mod replies;
 pub mod repo;
 pub mod score;
+mod scoring;
 pub mod search;
 pub mod session;
 mod targets;
 mod views;
 pub mod stale_cdp;
 pub mod transient;
+
+#[cfg(test)]
+mod outcome_tests;

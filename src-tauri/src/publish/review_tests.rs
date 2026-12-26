@@ -28,7 +28,7 @@ async fn run(db: &Mutex<Connection>, pid: &str, a: &super::gate::Approval, page:
 async fn click(db: &Mutex<Connection>, pid: &str, id: &str, text: &str, page: &Compose) -> Result<JobResult, String> {
     let a = {
         let c = db.lock().unwrap();
-        approve_top_level(&c, pid, id, text, 4000, false).map_err(|e| e.to_string())?
+        approve_top_level(&c, pid, id, text, &[], 4000, false).map_err(|e| e.to_string())?
     };
     Ok(run(db, pid, &a, page).await)
 }
@@ -190,7 +190,7 @@ async fn f1_hold_no_click_when_the_attempt_cannot_be_stored() {
 async fn f2_a_result_that_cannot_be_stored_has_a_way_out_without_a_restart() {
     let (db, pid) = start();
     let id = own_post(&db.lock().unwrap(), &pid, "my own post");
-    let a = approve_top_level(&db.lock().unwrap(), &pid, &id, "my own post", 280, false).unwrap();
+    let a = approve_top_level(&db.lock().unwrap(), &pid, &id, "my own post", &[], 280, false).unwrap();
     db.lock().unwrap().execute_batch("CREATE TRIGGER t BEFORE UPDATE ON ogc_drafts BEGIN SELECT RAISE(ABORT,'disk full'); END").unwrap();
     let page = compose(Fault::None);
     let r = run(&db, &pid, &a, &page).await;
@@ -203,8 +203,8 @@ async fn f2_a_result_that_cannot_be_stored_has_a_way_out_without_a_restart() {
 async fn f3_hold_two_at_the_same_time() {
     let (db, pid) = start();
     let (x, y) = { let c = db.lock().unwrap(); (own_post(&c, &pid, "my own post"), own_post(&c, &pid, "my own post")) };
-    let (a, b) = { let c = db.lock().unwrap(); (approve_top_level(&c, &pid, &x, "my own post", 280, false).unwrap(), approve_top_level(&c, &pid, &y, "my own post", 280, false).unwrap()) };
-    assert!(approve_top_level(&db.lock().unwrap(), &pid, &x, "my own post", 280, false).is_err());
+    let (a, b) = { let c = db.lock().unwrap(); (approve_top_level(&c, &pid, &x, "my own post", &[], 280, false).unwrap(), approve_top_level(&c, &pid, &y, "my own post", &[], 280, false).unwrap()) };
+    assert!(approve_top_level(&db.lock().unwrap(), &pid, &x, "my own post", &[], 280, false).is_err());
     let page = compose(Fault::None);
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
@@ -267,7 +267,7 @@ fn g2_hold_backup_one_time_and_old_app_refuses() {
     }
     let n = |c: &Connection| c.query_row("SELECT COUNT(*) FROM publish_attempts", [], |r| r.get::<_, i64>(0)).unwrap();
     let (c, r) = crate::storage::open(&p, &b).unwrap();
-    assert_eq!(r.applied, [24]);
+    assert_eq!(r.applied, (24..=crate::storage::latest_version()).collect::<Vec<_>>());
     assert!(r.backup_path.unwrap().exists());
     let first = n(&c);
     drop(c);
@@ -292,4 +292,29 @@ async fn h1_a_like_that_was_not_done_is_shown_next_to_posted() {
     super::outcome::owner_says_on_x(&db, &r.pid, &r.draft, None).unwrap();
     let v = repo::get_view(&db, &r.draft).unwrap();
     assert_eq!((v.status.as_str(), v.error_message.as_deref()), ("published", Some("Not done: like.")));
+}
+
+#[tokio::test]
+async fn a_failed_own_post_stays_in_the_list_when_its_text_changes() {
+    let (db, pid) = start();
+    let c = db.lock().unwrap();
+    let id = own_post(&c, &pid, "my own post");
+    ogc::mark_failed(&c, &pid, &id, "The X window is not open.", false).unwrap();
+    ogc::update_text(&c, &pid, &id, "my better post", None).unwrap();
+    let list = super::needs_answer::list(&c, &pid).unwrap();
+    assert_eq!(list.iter().map(|i| (i.text.as_str(), i.status.as_str())).collect::<Vec<_>>(), [("my better post", "failed")]);
+    assert!(approve_top_level(&c, &pid, &id, "my better post", &[], 280, false).is_ok());
+}
+
+#[tokio::test]
+async fn the_list_has_the_media_that_goes_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("chart.png");
+    std::fs::write(&image, b"png").unwrap();
+    let (db, pid) = start();
+    let c = db.lock().unwrap();
+    let id = own_post(&c, &pid, "my own post");
+    ogc::set_media(&c, &pid, &id, std::slice::from_ref(&image)).unwrap();
+    ogc::mark_failed(&c, &pid, &id, "The X window is not open.", false).unwrap();
+    assert_eq!(super::needs_answer::list(&c, &pid).unwrap()[0].media_paths, [image.display().to_string()]);
 }

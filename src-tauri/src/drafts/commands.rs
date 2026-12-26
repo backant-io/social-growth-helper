@@ -1,12 +1,14 @@
 use super::bundle::{self, ActionKind, TextMode};
 use super::edit::{pre_publish_problems, DEFAULT_MAX_CHARS};
 use super::generate::{generate, GenRequest, Instruction};
+use super::links::is_status_id;
 use super::repo::{self, DraftView};
+use crate::completion::TaskSlot;
 use crate::error::{AppError, AppResult};
 use crate::onboarding::require_acknowledged;
 use crate::phase3::Phase3;
 use crate::state::AppState;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub fn draft_open(state: State<'_, AppState>, p3: State<'_, Phase3>, evaluation_id: String) -> AppResult<DraftView> {
@@ -45,8 +47,9 @@ pub fn draft_set_mode(state: State<'_, AppState>, draft_id: String, mode: TextMo
 }
 
 #[tauri::command]
-pub fn draft_discard(state: State<'_, AppState>, draft_id: String, reason: Option<String>) -> AppResult<()> {
-    repo::discard(&state.db.lock().unwrap(), &draft_id, reason.as_deref())
+pub fn draft_discard(app: AppHandle, state: State<'_, AppState>, draft_id: String, reason: Option<String>) -> AppResult<()> {
+    repo::discard(&state.db.lock().unwrap(), &draft_id, reason.as_deref())?;
+    app.emit("publish:update", serde_json::json!({ "draft_id": draft_id })).map_err(|e| AppError::Other(e.to_string()))
 }
 
 /// Problems that would block Publish right now, for inline display.
@@ -58,6 +61,12 @@ pub fn draft_check(state: State<'_, AppState>, draft_id: String) -> AppResult<Ve
     let recent = repo::recent_published_texts(&db, &state.profile_id, 50)?;
     let actions: Vec<ActionKind> = bundle::normalize(&v.actions)?;
     Ok(pre_publish_problems(&v.edited_text, &actions, DEFAULT_MAX_CHARS, &style.banned, &recent))
+}
+
+fn stored_thumbnail(data_dir: &std::path::Path, post_id: &str) -> Option<String> {
+    use base64::Engine;
+    let file = is_status_id(post_id).then(|| data_dir.join("thumbs").join(format!("{}.jpg", post_id.trim())))?;
+    std::fs::read(file).ok().map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 /// Generates variants (`instruction`: fresh, shorter, funnier, more_direct). Transform instructions replace
@@ -80,6 +89,11 @@ pub async fn draft_generate(state: State<'_, AppState>, p3: State<'_, Phase3>, d
     };
     let instr = instruction.as_deref().and_then(Instruction::parse).unwrap_or(Instruction::Fresh);
     let provider = p3.completion();
+    let is_automatic = instruction.is_none();
+    if let Some(problem) = provider.problem(TaskSlot::ReplyDrafting).filter(|_| is_automatic) {
+        return Err(AppError::Other(problem.message));
+    }
+    let image = stored_thumbnail(&state.paths.data_dir, &view.post.platform_post_id);
     let current = (instr != Instruction::Fresh).then(|| view.edited_text.clone());
     let req = GenRequest {
         quote: view.kind == "quote",
@@ -93,6 +107,8 @@ pub async fn draft_generate(state: State<'_, AppState>, p3: State<'_, Phase3>, d
         model_hint: model.as_deref().filter(|m| !m.trim().is_empty()),
         context: context.as_deref(),
         why_working: view.reasoning.as_deref(),
+        media: &view.post.media,
+        image: image.as_deref(),
     };
     let generated = generate(&*provider, &req).await.map_err(|e| {
         let msg = e.to_string();

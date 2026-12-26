@@ -1,3 +1,4 @@
+import { askBeforeRepeat } from "./askRepeat";
 import { inTauri } from "./api";
 import { createMockCreator } from "./creatorMock";
 import type {
@@ -17,6 +18,7 @@ import type {
   PostQueueItem,
   Processed,
   SavedComposeDraft,
+  FindViralSummary,
   ScanSummary,
   ViralThresholds,
   WatchEntry,
@@ -38,6 +40,7 @@ export interface CreatorApi {
   watchAdd(handle: string, followers: number | null): Promise<WatchEntry>;
   watchRemove(id: string): Promise<void>;
   watchScan(id: string): Promise<ScanSummary>;
+  findViral(): Promise<FindViralSummary>;
   settings(): Promise<CreatorSettings>;
   saveSettings(s: CreatorSettings): Promise<CreatorSettings>;
   matchFormats(topic: string): Promise<FormatMatch[]>;
@@ -50,7 +53,8 @@ export interface CreatorApi {
   edit(id: string, text: string): Promise<OgcDraft>;
   setMedia(id: string, paths: string[]): Promise<OgcDraft>;
   discard(id: string): Promise<void>;
-  publish(id: string, expectedText: string): Promise<OgcDraft>;
+  publish(id: string, expectedText: string, expectedMedia: string[]): Promise<OgcDraft>;
+  publishThread(ids: string[], expectedTexts: string[], expectedMedia: string[][]): Promise<OgcDraft[]>;
   queueList(): Promise<PostQueueItem[]>;
   queueAdd(draftId: string, scheduledFor: string | null): Promise<PostQueueItem>;
   /** Queue several drafts as one thread with the saved gap. Still needs Post confirm per part. */
@@ -91,6 +95,7 @@ const tauriCreator: CreatorApi = {
   watchAdd: (handle, followers) => call("formats_watch_add", { handle, followers }),
   watchRemove: (id) => call("formats_watch_remove", { id }),
   watchScan: (id) => call("formats_watch_scan", { id }),
+  findViral: () => call("formats_find_viral"),
   settings: () => call("creator_get_settings"),
   saveSettings: (settings) => call("creator_save_settings", { settings }),
   matchFormats: (topic) => call("creator_match_formats", { topic }),
@@ -102,7 +107,8 @@ const tauriCreator: CreatorApi = {
   edit: (id, text) => call("creator_edit", { id, text }),
   setMedia: (id, paths) => call("creator_set_media", { id, paths }),
   discard: (id) => call("creator_discard", { id }),
-  publish: (id, expectedText) => call("creator_publish", { id, expectedText }),
+  publish: (id, expectedText, expectedMedia) => askBeforeRepeat((repeatOk) => call("creator_publish", { id, expectedText, expectedMedia, repeatOk })),
+  publishThread: (ids, expectedTexts, expectedMedia) => askBeforeRepeat((repeatOk) => call("creator_publish_thread", { ids, expectedTexts, expectedMedia, repeatOk })),
   queueList: () => call("creator_queue_list"),
   queueAdd: (draftId, scheduledFor) => call("creator_queue_add", { draftId, scheduledFor }),
   queueAddThread: (draftIds) => call("creator_queue_add_thread", { draftIds }),

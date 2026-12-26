@@ -5,6 +5,7 @@ use super::drafts::{self, AutoDmDraft, SuggestInput};
 use super::{get_settings, save_settings, AutoDmSettings, CONSENT_LINE};
 use crate::error::AppResult;
 use crate::phase3::Phase3;
+use crate::publish::commands::WORKER_STOPPED;
 use crate::publish::gate;
 use crate::state::AppState;
 use serde::Serialize;
@@ -62,14 +63,14 @@ pub fn auto_dm_discard(state: State<'_, AppState>, id: String) -> AppResult<()> 
     drafts::discard(&db, &state.profile_id, &id)
 }
 
-/// User confirmed Send. Ownership gate only — PR1 records confirm; Messages delivery is a follow-up.
 #[tauri::command]
-pub fn auto_dm_send(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String) -> AppResult<AutoDmDraft> {
-    let approval = {
-        let db = state.db.lock().unwrap();
-        gate::approve_dm(&db, &state.profile_id, &id, &expected_text, p3.kill.is_engaged())?
+pub async fn auto_dm_send(state: State<'_, AppState>, p3: State<'_, Phase3>, id: String, expected_text: String) -> AppResult<AutoDmDraft> {
+    let _turn = p3.wait_for_publish_turn().await;
+    let alive = p3.publish.keep_alive(&id);
+    let approval = gate::approve_dm(&state.db.lock().unwrap(), &state.profile_id, &id, &expected_text, p3.kill.is_engaged())?;
+    let problem = match p3.publish.submit_and_wait(approval, alive).await {
+        Ok(result) => result.message,
+        Err(_) => Some(WORKER_STOPPED.into()),
     };
-    let _ = approval; // Approval proves the user confirmed; hold as confirmed until Messages CDP lands.
-    let db = state.db.lock().unwrap();
-    drafts::mark_confirmed(&db, &state.profile_id, &id)
+    drafts::close(&state.db.lock().unwrap(), &state.profile_id, &id, problem.as_deref().unwrap_or(WORKER_STOPPED))
 }

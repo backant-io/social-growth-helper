@@ -2,11 +2,13 @@
 //! blueprints, and keeps a deduplicated library. Additive: it reads and writes only its own tables and is
 //! fed by whichever component sees posts (Scout, a watchlist scan, or a manual add).
 
+pub mod backlog;
 pub mod blueprint;
 pub mod cluster;
 pub mod commands;
 pub mod detect;
 pub mod extract;
+pub mod find;
 pub mod llm;
 pub mod pipeline;
 pub mod repo;

@@ -18,6 +18,8 @@ pub mod ready;
 pub mod reconfirm;
 pub mod reply_agent;
 pub mod repo;
+pub mod shown;
+pub mod thread;
 pub mod vision;
 
 #[cfg(test)]
@@ -25,6 +27,9 @@ mod fake;
 
 #[cfg(test)]
 mod flow_tests;
+
+#[cfg(test)]
+mod link_tests;
 
 #[cfg(test)]
 mod replay_tests;
@@ -40,3 +45,6 @@ mod review_tests;
 
 #[cfg(test)]
 mod third_review_tests;
+
+#[cfg(test)]
+mod thread_tests;

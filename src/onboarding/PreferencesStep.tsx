@@ -57,7 +57,7 @@ function usePreferencesForm(onSaved?: () => void) {
     <>
       <label className="block text-sm font-medium">
         Niche topics
-        <input aria-label="Niche topics" className={`${input} mt-1`} value={topics} onChange={(e) => touch(setTopics)(e.target.value)} placeholder="local-first software, rust, indie hacking" />
+        <input aria-label="Niche topics" className={`${input} mt-1`} value={topics} onChange={(e) => touch(setTopics)(e.target.value)} placeholder="indie hacking, rust, local-first software" />
       </label>
       <label className="block text-sm font-medium">
         Accounts to prefer
@@ -85,7 +85,7 @@ export function PreferencesStep({ onSaved, onBack }: Props) {
     <div className="flex h-full flex-col">
       <div className="flex-1 space-y-4 overflow-y-auto">
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          These seed Scout&apos;s ranking. You can change them any time in Settings. Nothing here contacts X.
+          Scout looks for posts in these topics. You can change them later in Settings.
         </p>
         {fields}
       </div>

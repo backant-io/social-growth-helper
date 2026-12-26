@@ -55,6 +55,11 @@ tauri = { version = "2", features = ["test"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
 
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+harness = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

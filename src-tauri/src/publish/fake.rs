@@ -39,11 +39,13 @@ pub struct FakeState {
     pub reloaded: bool,
     pub url: String,
     pub quoting: bool,
+    pub quote_window_stays_closed: bool,
     pub quotes: Vec<String>,
     pub toast: Option<String>,
     pub hide_profile: bool,
     pub hide_me: bool,
     pub reply_hidden: bool,
+    pub on_replies_tab: bool,
     pub reply_clock_behind: bool,
     pub confirm_navigate_fails: bool,
     pub snapshot_errors: u32,
@@ -91,6 +93,7 @@ impl FakeState {
         let on_profile = path == "/me";
         let shown = |id: &String| match path {
             "/me" => self.quotes.contains(id),
+            "/me/with_replies" => !self.quotes.contains(id) && self.on_replies_tab,
             _ => path.contains("/status/") && !self.quotes.contains(id) && !self.reply_hidden && (!self.reply_lag || self.reloaded),
         };
         let reply_at = if self.reply_clock_behind { now - 5 } else { now };
@@ -174,10 +177,10 @@ impl FakeX {
             "caret"
         } else if has(js, &sel::REPLY) {
             "reply"
+        } else if has(js, &sel::QUOTE_ITEM) {
+            "menu_quote"
         } else if has(js, &sel::MENU_ITEM) {
-            if js.contains("\"quote\"") {
-                "menu_quote"
-            } else if js.contains("unfollow @") {
+            if js.contains("unfollow @") {
                 "menu_unfollow"
             } else {
                 "menu_follow"
@@ -236,7 +239,7 @@ impl FakeX {
             }
             "menu_quote" => {
                 s.composer_open = true;
-                s.quoting = true;
+                s.quoting = !s.quote_window_stays_closed;
                 s.repost_menu = false;
             }
             "submit" if s.composer_open && s.submit_ignored => {}
@@ -310,15 +313,15 @@ impl BrowserDriver for FakeX {
                 None => Value::Null,
             });
         } else if js.contains("return c ? c.innerText : null") {
-            if s.composer_open && !s.hide_composer_probe {
+            if s.composer_open && s.quoting && !s.hide_composer_probe {
                 json!(s.composer_text)
             } else {
                 Value::Null
             }
-        } else if js.contains("aria-disabled") && js.contains("return false; }") {
-            json!(s.composer_open && !s.composer_text.is_empty())
-        } else if js.contains("aria-disabled") {
-            json!({ "x": 17.0, "y": 5.0 })
+        } else if js == crate::publish::shown::reply_field_js() {
+            if s.composer_open && !s.hide_composer_probe { json!(s.composer_text) } else { Value::Null }
+        } else if js.contains("composeWindow.querySelectorAll") {
+            if s.composer_open && s.quoting && !s.composer_text.is_empty() { json!({ "x": 17.0, "y": 5.0 }) } else { Value::Null }
         } else if js.contains("menuitem") && js.contains("map(e =>") {
             if s.menu_open {
                 json!([if s.follow { format!("Unfollow @{HANDLE}") } else { format!("Follow @{HANDLE}") }])

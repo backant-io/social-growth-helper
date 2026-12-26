@@ -2,6 +2,7 @@
 //! a per-profile `Learn from` read. Ranking is local and explainable; opening the view reads SQLite only.
 //! Following is one click on one account behind a daily cap and a gap, even when general pacing is off.
 
+use super::topics::matches_niche;
 use super::GrowthSettings;
 use crate::browser::service::BrowserService;
 use crate::browser::BrowserError;
@@ -15,12 +16,13 @@ use crate::storage::repo::{get_preferences, get_setting, set_setting, Preference
 use crate::util::{format_unix, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 pub const MAX_SUGGESTIONS: usize = 8;
 pub const MAX_PER_NICHE: usize = 2;
 pub const MIN_POSTS: usize = 3;
+const MIN_TOPIC_POSTS: usize = 2;
 pub const MIN_NICHE_FIT: f64 = 0.3;
 const LOOKBACK_DAYS: i64 = 30;
 const DORMANT_DAYS: i64 = 14;
@@ -41,20 +43,6 @@ pub fn niche_key(topics: &[String]) -> String {
     t.sort();
     t.dedup();
     t.join("|")
-}
-
-/// A post is about a niche when it contains the phrase, or every meaningful word of it.
-pub fn matches_niche(topic: &str, text: &str) -> bool {
-    let topic = topic.trim().to_lowercase();
-    let text = text.to_lowercase();
-    if topic.is_empty() {
-        return false;
-    }
-    if text.contains(&topic) {
-        return true;
-    }
-    let words: Vec<&str> = topic.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| w.chars().count() >= 3).collect();
-    !words.is_empty() && words.iter().all(|w| text.contains(w))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -108,6 +96,24 @@ pub struct Candidate {
     pub posts: Vec<SeenPost>,
     pub replied_to_you: bool,
     pub preferred: bool,
+    pub chosen: HashSet<String>,
+}
+
+impl Candidate {
+    fn on_topic(&self, niches: &[String]) -> usize {
+        self.posts.iter().filter(|p| self.chosen.contains(&p.id) || niches.iter().any(|n| matches_niche(n, &p.text))).count()
+    }
+}
+
+fn chosen_posts(conn: &Connection, profile_id: &str, since: &str) -> AppResult<HashSet<String>> {
+    let mut st = conn.prepare(
+        "SELECT o.platform_post_id FROM observed_posts o
+         WHERE o.profile_id = ?1 AND o.first_seen_at >= ?2
+           AND (EXISTS (SELECT 1 FROM scout_evaluations e WHERE e.observed_post_id = o.id AND e.potential_score >= ?3)
+                OR EXISTS (SELECT 1 FROM reply_drafts d WHERE d.observed_post_id = o.id AND d.status = 'published'))",
+    )?;
+    let rows = st.query_map(params![profile_id, since, crate::scout::repo::get_threshold(conn)?], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn metrics_from_json(v: &serde_json::Value) -> PostMetrics {
@@ -156,7 +162,7 @@ pub fn gather(conn: &Connection, profile_id: &str, now: i64, prefs: &Preferences
     for row in rows {
         let (handle, name, avatar, followers, id, text, posted_at, metrics, source, media) = row?;
         let m = metrics_from_json(&serde_json::from_str(&metrics).unwrap_or_default());
-        let replied = source == super::first_hour::FEED_SOURCE;
+        let replied = source == super::first_hour::FEED_SOURCE || source == crate::inbox::FEED_SOURCE;
         let post = SeenPost { id, text, posted_at, likes: m.likes, reposts: m.reposts, replies: m.replies, bookmarks: m.bookmarks, views: m.views, media: media as usize };
         add(&handle, name, avatar, followers, post, replied);
     }
@@ -185,6 +191,10 @@ pub fn gather(conn: &Connection, profile_id: &str, now: i64, prefs: &Preferences
             continue;
         }
         out.entry(key).or_insert_with(|| Candidate { handle: h.trim_start_matches('@').to_string(), ..Default::default() }).preferred = true;
+    }
+    let chosen = chosen_posts(conn, profile_id, &since)?;
+    for c in out.values_mut() {
+        c.chosen = c.posts.iter().filter(|p| chosen.contains(&p.id)).map(|p| p.id.clone()).collect();
     }
     Ok(out)
 }
@@ -258,9 +268,9 @@ pub fn score(c: &Candidate, niches: &[String], our_followers: Option<u64>, worke
         return None;
     }
     let mut hits: Vec<(String, usize)> = niches.iter().map(|n| (n.clone(), c.posts.iter().filter(|p| matches_niche(n, &p.text)).count())).filter(|(_, k)| *k > 0).collect();
-    let on_niche = c.posts.iter().filter(|p| niches.iter().any(|n| matches_niche(n, &p.text))).count();
-    let fit = on_niche as f64 / c.posts.len() as f64;
-    if fit < MIN_NICHE_FIT {
+    let on_topic = c.on_topic(niches);
+    let fit = on_topic as f64 / c.posts.len() as f64;
+    if on_topic < MIN_TOPIC_POSTS && fit < MIN_NICHE_FIT {
         return None;
     }
     if newest(&c.posts).is_some_and(|t| now - t > DORMANT_DAYS * 86_400) {
@@ -314,8 +324,8 @@ pub fn pick(mut all: Vec<Suggestion>) -> Vec<Suggestion> {
     let mut out = vec![];
     for s in all {
         let lead = s.niches.first().cloned().unwrap_or_default().to_lowercase();
-        let n = per.entry(lead).or_default();
-        if *n >= MAX_PER_NICHE {
+        let n = per.entry(lead.clone()).or_default();
+        if *n >= MAX_PER_NICHE && !lead.is_empty() {
             continue;
         }
         *n += 1;
@@ -421,16 +431,14 @@ pub fn view(conn: &Connection, profile_id: &str, settings: &GrowthSettings, now:
     let ours = our_followers(conn, profile_id)?;
     let mut scored = vec![];
     let mut checking = 0;
-    if !niches.is_empty() {
-        for (k, c) in gather(conn, profile_id, now, &prefs)? {
-            if own.as_deref() == Some(k.as_str()) || avoid.contains(&k) || watched.contains(&k) || excluded(memory.get(&k), &key, now) {
-                continue;
-            }
-            match score(&c, &niches, ours, worked.contains(&k), now) {
-                Some(s) => scored.push(s),
-                None if c.posts.len() < MIN_POSTS && (c.preferred || c.posts.iter().any(|p| niches.iter().any(|n| matches_niche(n, &p.text)))) => checking += 1,
-                None => {}
-            }
+    for (k, c) in gather(conn, profile_id, now, &prefs)? {
+        if own.as_deref() == Some(k.as_str()) || avoid.contains(&k) || watched.contains(&k) || excluded(memory.get(&k), &key, now) {
+            continue;
+        }
+        match score(&c, &niches, ours, worked.contains(&k), now) {
+            Some(s) => scored.push(s),
+            None if c.posts.len() < MIN_POSTS && (c.preferred || c.on_topic(&niches) > 0) => checking += 1,
+            None => {}
         }
     }
     Ok(ProfilesView {
@@ -446,26 +454,22 @@ pub fn view(conn: &Connection, profile_id: &str, settings: &GrowthSettings, now:
     })
 }
 
-/// Handles that need a read before they can be ranked, most promising first (preferred, replied to us, on-niche).
 pub fn enrichment_queue(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<String>> {
     let prefs = get_preferences(conn, profile_id)?.unwrap_or_default();
-    if prefs.niche_topics.is_empty() {
-        return Ok(vec![]);
-    }
     let key = niche_key(&prefs.niche_topics);
     let memory = remembered(conn, profile_id)?;
     let read: Vec<String> = all_insights(conn, profile_id)?.into_iter().map(|i| i.handle.to_lowercase()).collect();
     let own = crate::analytics::ingest::profile_handle(conn, profile_id)?.map(|h| h.to_lowercase());
     let avoid: Vec<String> = prefs.avoid_accounts.iter().map(|h| h.trim_start_matches('@').to_lowercase()).collect();
-    let mut out: Vec<(i32, String)> = gather(conn, profile_id, now, &prefs)?
+    let mut out: Vec<(usize, String)> = gather(conn, profile_id, now, &prefs)?
         .into_iter()
         .filter(|(k, c)| {
             c.posts.len() < MIN_POSTS && !read.contains(k) && own.as_deref() != Some(k.as_str()) && !avoid.contains(k) && !excluded(memory.get(k), &key, now)
         })
         .filter_map(|(_, c)| {
-            let on = c.posts.iter().any(|p| prefs.niche_topics.iter().any(|n| matches_niche(n, &p.text)));
-            let rank = (c.preferred as i32) * 4 + (c.replied_to_you as i32) * 2 + on as i32;
-            (c.preferred || on).then_some((rank, c.handle))
+            let on = c.on_topic(&prefs.niche_topics);
+            let rank = c.preferred as usize * 100 + c.replied_to_you as usize * 10 + on;
+            (c.preferred || on > 0).then_some((rank, c.handle))
         })
         .collect();
     out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -876,16 +880,6 @@ mod tests {
 
     fn cand(handle: &str, followers: u64, posts: Vec<SeenPost>) -> Candidate {
         Candidate { handle: handle.into(), followers: Some(followers), posts, ..Default::default() }
-    }
-
-    #[test]
-    fn niche_matching_uses_phrases_or_all_words() {
-        assert!(matches_niche("rust", "Learning Rust this week"));
-        assert!(matches_niche("local-first software", "My local-first sync software broke"));
-        assert!(matches_niche("indie hacking", "indie folks love hacking on weekends"));
-        assert!(!matches_niche("indie hacking", "indie music"));
-        assert!(!matches_niche("  ", "anything"));
-        assert_eq!(niche_key(&["Rust".into(), " rust".into(), "AI".into()]), "ai|rust");
     }
 
     #[test]

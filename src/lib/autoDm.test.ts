@@ -11,7 +11,9 @@ describe("Auto DM defaults", () => {
   });
 
   it("uses calm status copy", () => {
-    expect(dmStatusLine({ status: "confirmed", error_message: null })).toBe("Confirmed");
+    expect(dmStatusLine({ status: "sending", error_message: null })).toBe("Sending…");
+    expect(dmStatusLine({ status: "sent", error_message: null })).toBe("Sent");
+    expect(dmStatusLine({ status: "failed", error_message: "X asks for the passcode." })).toBe("X asks for the passcode.");
     expect(dmStatusLine({ status: "failed", error_message: null })).toBe("Didn't send");
     expect(dmStatusLine({ status: "draft", error_message: null })).toBeNull();
   });
@@ -42,7 +44,7 @@ describe("Auto DM mock ownership", () => {
     expect((await api.queue()).drafts[0].status).toBe("draft");
 
     const sent = await api.send(d.id, d.edited_text);
-    expect(sent.status).toBe("confirmed");
+    expect(sent.status).toBe("sent");
     expect(sent.user_approved_at).toBeTruthy();
     expect((await api.queue()).drafts).toHaveLength(0);
   });

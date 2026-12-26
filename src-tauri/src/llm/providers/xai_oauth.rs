@@ -3,7 +3,7 @@
 //! Tokens live in local app data via `SecretsService`. SQLite stores only `keychain_ref`.
 
 use super::super::{
-    classify_reqwest_error, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
+    classify_reqwest_error, kind_of_http_failure, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
     LlmRole, LlmUsage, ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
 };
 use crate::secrets::SecretsService;
@@ -338,7 +338,7 @@ pub fn build_openai_chat_payload(req: &LlmRequest) -> Value {
                 .parts
                 .iter()
                 .map(|p| match p {
-                    LlmContentPart::Text { text } => json!({ "type": "text", "text": text }),
+                    LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => json!({ "type": "text", "text": text }),
                     LlmContentPart::ImageBase64 { media_type, data_base64 } => json!({
                         "type": "image_url",
                         "image_url": { "url": format!("data:{media_type};base64,{data_base64}") }
@@ -516,7 +516,7 @@ impl LlmProvider for XaiOAuthProvider {
         }
         if !status.is_success() {
             return Err(LlmError::new(
-                LlmErrorKind::ProviderDown,
+                kind_of_http_failure(status.as_u16(), &body.to_string()),
                 format!("xAI OAuth HTTP {status}: {body}"),
             ));
         }

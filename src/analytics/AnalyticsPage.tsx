@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Notice, Page, PageHeader } from "../components/ui";
 import { listen } from "../lib/api";
-import type { SectionId } from "../lib/types";
+import type { Go } from "../lib/place";
 import { analyticsApi } from "./api";
 import { formatCompact } from "./charts/ChartPrimitives";
 import { downloadCsv } from "./csv";
@@ -20,7 +20,8 @@ import type {
 import { WidgetCard } from "./WidgetCard";
 
 interface AnalyticsPageProps {
-  onNavigate?: (section: SectionId) => void;
+  go?: Go;
+  tabs?: ReactNode;
 }
 
 export function hasPerformanceData(snapshot: DashboardSnapshot): boolean {
@@ -62,7 +63,7 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
     { label: "Evaluated", value: activity.evaluated_posts },
     { label: "Queued", value: activity.queued_posts },
     { label: "Reply drafts", value: activity.drafted_replies },
-    { label: "Creator drafts", value: activity.drafted_ogc },
+    { label: "Post drafts", value: activity.drafted_ogc },
     { label: "Likes", value: activity.likes_given },
     { label: "Saved", value: activity.bookmarks_saved },
     { label: "Reposts", value: activity.reposts_made },
@@ -86,6 +87,16 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
   );
 }
 
+const DAY_MS = 86_400_000;
+
+export function followerChangeNote(overview: PeriodOverview): string | null {
+  if (overview.follower_delta == null || !overview.followers_since) return null;
+  const since = new Date(overview.followers_since);
+  const windowStart = new Date(overview.captured_at).getTime() - overview.period_days * DAY_MS;
+  if (Math.abs(since.getTime() - windowStart) <= DAY_MS) return null;
+  return `follower change since ${since.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+}
+
 /** One quiet line under the title: X period totals, then when the numbers last refreshed. */
 export function headerLine(
   overview: PeriodOverview | null | undefined,
@@ -94,8 +105,10 @@ export function headerLine(
 ): string {
   const parts: Array<string | null> = [];
   if (hasData && overview) {
+    if (overview.followers_total != null) parts.push(`${formatCompact(overview.followers_total)} followers`);
     if (overview.engagements != null) parts.push(`${formatCompact(overview.engagements)} engagements`);
     if (overview.profile_visits != null) parts.push(`${formatCompact(overview.profile_visits)} profile visits`);
+    parts.push(followerChangeNote(overview));
   }
   parts.push(syncLine);
   return parts.filter(Boolean).join(" · ");
@@ -111,6 +124,11 @@ export function isPeriodTotalKpi(item: EvaluatedWidget): boolean {
   return item.widget.spec.chart_type === "kpi" && item.widget.spec.view === "v_analytics_account_overview";
 }
 
+function hasStoredFollowerChange(item: EvaluatedWidget): boolean {
+  const metric = item.widget.spec.metrics[0];
+  return metric?.column === "follower_delta" && item.data?.rows[0]?.[metric.alias] != null;
+}
+
 /**
  * Groups consecutive KPI widgets so they read as one row of numbers, keeping the saved order.
  * Without a period snapshot for the window, the period-total KPIs collapse into one waiting run.
@@ -119,7 +137,7 @@ export function groupWidgets(widgets: EvaluatedWidget[], hasPeriodSnapshot = tru
   const runs: WidgetRun[] = [];
   let waitingAdded = false;
   widgets.forEach((item, index) => {
-    if (!hasPeriodSnapshot && isPeriodTotalKpi(item)) {
+    if (!hasPeriodSnapshot && isPeriodTotalKpi(item) && !hasStoredFollowerChange(item)) {
       if (!waitingAdded) {
         runs.push({ kind: "waiting", key: item.widget.id });
         waitingAdded = true;
@@ -148,7 +166,7 @@ function WaitingForCapture({ windowDays }: { windowDays: number }) {
   );
 }
 
-export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
+export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [windowDays, setWindowDays] = useState<number>(30);
   const [customizeMode, setCustomizeMode] = useState(false);
@@ -311,6 +329,7 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
     return (
       <Page wide>
         <PageHeader title="Analytics" />
+        {tabs}
         {error ? (
           <div className="space-y-3">
             <Notice tone="error">{error}</Notice>
@@ -355,7 +374,7 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
   const hasData = hasPerformanceData(snapshot);
   const localActivity = hasLocalActivity(snapshot.activity_summary);
   const showGettingStarted = !hasData && !customizeMode && !showEmptyWidgets;
-  const hasPeriodSnapshot = snapshot.period_overview != null;
+  const hasPeriodSnapshot = snapshot.period_overview != null && snapshot.period_overview.source !== "profile_header";
   const syncBlocked = Boolean(snapshot.sync_status?.blocked);
   const description = headerLine(
     snapshot.period_overview,
@@ -390,6 +409,8 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
         onResetStarter={() => void handleLayoutAction(() => analyticsApi.resetStarterLayout())}
       />
 
+      {tabs}
+
       {syncBlocked && <Notice tone="warn">{syncStatusLine(snapshot.sync_status)}</Notice>}
 
       {customizeMode && (
@@ -404,13 +425,13 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
             title="Nothing here yet"
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {onNavigate && (
+                {go && (
                   <>
-                    <button type="button" onClick={() => onNavigate("scout")} className={btnPrimary}>
+                    <button type="button" onClick={() => go({ section: "scout", setup: false })} className={btnPrimary}>
                       Open Scout
                     </button>
-                    <button type="button" onClick={() => onNavigate("creator")} className={btn}>
-                      Open Creator
+                    <button type="button" onClick={() => go({ section: "write", tab: "write" })} className={btn}>
+                      Write a post
                     </button>
                   </>
                 )}

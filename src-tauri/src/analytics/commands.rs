@@ -33,6 +33,7 @@ pub struct PeriodOverview {
     pub profile_visits: Option<i64>,
     pub followers_total: Option<i64>,
     pub follower_delta: Option<i64>,
+    pub followers_since: Option<String>,
     pub new_follows: Option<i64>,
     pub unfollows: Option<i64>,
     pub likes: Option<i64>,
@@ -86,7 +87,7 @@ pub fn load_period_overview(
         .query_row(
             "SELECT period_days, period_label, captured_at, impressions, engagements, engagement_rate,
                     profile_visits, followers_total, follower_delta, new_follows, unfollows,
-                    likes, replies, reposts, bookmarks, source
+                    likes, replies, reposts, bookmarks, source, followers_since
              FROM v_analytics_account_overview
              WHERE profile_id = ?1 AND period_days = ?2
              LIMIT 1",
@@ -109,6 +110,7 @@ pub fn load_period_overview(
                     reposts: r.get(13)?,
                     bookmarks: r.get(14)?,
                     source: r.get(15)?,
+                    followers_since: r.get(16)?,
                 })
             },
         )

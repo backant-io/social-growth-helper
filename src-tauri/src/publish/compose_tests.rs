@@ -105,7 +105,8 @@ fn harness(text: &str, media: &[PathBuf]) -> Harness {
 
 fn approval(h: &Harness, text: &str) -> Approval {
     let conn = h.db.lock().unwrap();
-    approve_top_level(&conn, &h.pid, &h.draft, text, 280, false).unwrap()
+    let media = drafts::get(&conn, &h.pid, &h.draft).unwrap().unwrap().media_paths;
+    approve_top_level(&conn, &h.pid, &h.draft, text, &media, 280, false).unwrap()
 }
 
 async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> JobResult {
@@ -124,6 +125,10 @@ async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> Jo
         relaunch: None,
     };
     execute_top_level(&env, a, fast()).await
+}
+
+fn link(h: &Harness) -> Option<String> {
+    drafts::get(&h.db.lock().unwrap(), &h.pid, &h.draft).unwrap().unwrap().published_url
 }
 
 fn status(h: &Harness) -> String {
@@ -165,7 +170,7 @@ async fn happy_path_types_verifies_then_posts_and_marks_published() {
     let kill = KillSwitch::new(false);
     let out = run(&h, &d, &a, &kill).await;
     assert!(out.ok, "{out:?}");
-    assert_eq!(status(&h), "published");
+    assert_eq!((status(&h).as_str(), link(&h).as_deref()), ("published", Some("https://x.com/me/status/99")));
     let calls = d.calls();
     assert_eq!(calls[0], "navigate https://x.com/compose/post");
     assert!(calls.iter().any(|c| c == "insert Hello\nworld"));
@@ -232,6 +237,8 @@ async fn media_is_attached_before_posting() {
     let files = calls.iter().position(|c| c == "files 1").unwrap();
     let last_click = calls.iter().rposition(|c| c.starts_with("click")).unwrap();
     assert!(files < last_click);
+    assert_eq!((status(&h).as_str(), link(&h).as_deref()), ("published", Some("https://x.com/me/status/99")));
+    assert_eq!(clicks(&calls), 2);
 }
 
 #[tokio::test]

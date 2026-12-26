@@ -354,15 +354,14 @@ pub fn list(conn: &Connection, profile_id: &str, now: i64) -> AppResult<Vec<Firs
     Ok(out)
 }
 
-/// The reply draft for a reply under our post, created on first use. No evaluation, so Scout never sees it.
 pub fn open_draft(conn: &Connection, profile_id: &str, observed_id: &str) -> AppResult<String> {
     let known: i64 = conn.query_row(
         "SELECT count(*) FROM first_hour_replies WHERE profile_id = ?1 AND observed_post_id = ?2",
         params![profile_id, observed_id],
         |r| r.get(0),
     )?;
-    if known == 0 {
-        return Err(AppError::Validation("that reply is not under one of your watched posts".into()));
+    if known == 0 && !crate::inbox::contains(conn, profile_id, observed_id)? {
+        return Err(AppError::Validation("That reply is not in your Inbox.".into()));
     }
     if let Some(id) = conn
         .query_row(

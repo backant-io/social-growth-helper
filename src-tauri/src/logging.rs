@@ -111,6 +111,10 @@ impl RotatingFile {
     }
 }
 
+fn says_no_release(record: &Record) -> bool {
+    record.target().starts_with("tauri_plugin_updater") && record.args().to_string().starts_with("update endpoint did not respond")
+}
+
 struct FileLogger {
     sink: Mutex<RotatingFile>,
 }
@@ -121,7 +125,7 @@ impl Log for FileLogger {
     }
 
     fn log(&self, record: &Record) {
-        if !self.enabled(record.metadata()) {
+        if !self.enabled(record.metadata()) || says_no_release(record) {
             return;
         }
         let line = redact(&format!(
@@ -199,6 +203,18 @@ mod tests {
         assert!(out.contains("text redacted, 28 chars"), "{out}");
         assert!(out.contains("for post 1"));
         assert!(!redact(r#"Draft { body: "secret plans" }"#).contains("secret plans"));
+    }
+
+    #[test]
+    fn a_missing_release_is_not_an_error_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger = FileLogger { sink: Mutex::new(RotatingFile::open(dir.path(), LOG_FILE, MAX_BYTES, 1).unwrap()) };
+        let write = |target: &str, line: &str| logger.log(&Record::builder().level(Level::Error).target(target).args(format_args!("{line}")).build());
+        write("tauri_plugin_updater::updater", "update endpoint did not respond with a successful status code");
+        assert_eq!(tail(dir.path(), 10), Vec::<String>::new());
+        write("tauri_plugin_updater::updater", "failed to install the update: no space");
+        write("app", "update endpoint did not respond");
+        assert_eq!(tail(dir.path(), 10).len(), 2, "all other errors stay in the log");
     }
 
     #[test]

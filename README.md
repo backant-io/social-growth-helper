@@ -2,9 +2,18 @@
 
 A local desktop app that helps you grow on X without giving up your voice. It is a guideline and a tool: you read, you decide and you click. It does not spam and it does not post AI slop for you.
 
-Phase 1 (this branch) is the foundation: app shell, local database, local app-data secrets, a clean real-Chrome browser driver and the first-run tour. Scout, Reply Studio, Analytics and Learning are empty states for now.
+| Page | What you do there |
+|---|---|
+| Today | See your progress and the next actions |
+| Scout | Reply to posts that fit your topics |
+| Write | Write a post or a thread, queue it, keep drafts |
+| Inbox | Answer replies, mentions and messages |
+| Discover | Start from viral posts, saved posts, profiles and research |
+| Analytics | See your numbers and what worked |
+| Voice | Teach the app how you write |
+| Settings | Connect X and an AI, see the activity |
 
-Phase 5 adds the Creator: it finds posts that over-perform, turns them into reusable formats, and drafts three original versions in your voice. Publishing needs your click. See [docs/phase-5-verification.md](docs/phase-5-verification.md).
+The rules for each page are in [docs/design-system.md](docs/design-system.md).
 
 ## Stack
 
@@ -23,11 +32,28 @@ cargo test --manifest-path src-tauri/Cargo.toml
 pnpm build              # typecheck + production frontend build
 ```
 
-Live checks that open real Chrome or write under the real app data directory are ignored by default:
+Live checks that open real Chrome or write under the real app data directory are ignored by default. Only the check of the reply field always runs on macOS: it needs Chrome and opens no window. Run the others with:
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml --test live_chrome -- --ignored --nocapture --test-threads=1
 ```
+
+### End-to-end tests with a local copy of X
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --test e2e            # all parts, in parallel, about one minute
+cargo test --manifest-path src-tauri/Cargo.toml --test e2e -- thread  # only the parts with this word in the name (also: --skip, --exact, --test-threads)
+```
+
+The tests call the real Tauri commands by name, with a temporary data folder and real headless Chrome. They need macOS, Google Chrome, Node and `openssl`. Nothing goes to X: `e2e/x.mjs` serves a copy of its pages on 127.0.0.1, Chrome opens it as `x.com` (`--host-resolver-rules`), and all other hosts are blocked. The app itself also has no network in these tests. Its keys are only in memory, so the app and Chrome do not use the Keychain.
+
+- `e2e/x.mjs` and `e2e/page.js`: login, home, search, post, composer, reply, quote, thread, mentions, messages, profile, post analytics and account analytics, in English and German. Two fast clicks on Post make two posts. The copy also keeps a list of each click on its pages, so a test also fails when a second click comes late and falls on the page behind the closed window.
+- Faults that a test can switch on: `invalid_response`, `bad_worker`, `slow_ms`, `selectors`, `confirm` (`toast` or `none`) and `refuse`.
+- `src-tauri/tests/e2e/parts.rs`: the list of the parts. A part in `NOT_BUILT_YET` waits for work that is not on this branch. When that work arrives, the run is red until you delete the name from that list.
+
+The copy uses the selectors of `src-tauri/src/selectors.rs`. It proves what the app does with these pages. It does not prove that X still has the same pages.
+
+To look at the copy, start `node e2e/x.mjs 4443` and open Chrome with a new `--user-data-dir`, `--ignore-certificate-errors` and `--host-resolver-rules="MAP x.com 127.0.0.1:4443, MAP *.twimg.com 127.0.0.1:4443, MAP * ~NOTFOUND"`.
 
 ## Package (macOS arm64)
 

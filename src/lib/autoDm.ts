@@ -55,9 +55,7 @@ export interface AutoDmApi {
 export function dmStatusLine(d: Pick<AutoDmDraft, "status" | "error_message">): string | null {
   switch (d.status) {
     case "sending":
-      return "Confirming…";
-    case "confirmed":
-      return "Confirmed";
+      return "Sending…";
     case "sent":
       return "Sent";
     case "failed":

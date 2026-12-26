@@ -20,6 +20,7 @@ use super::{
 use base64::Engine;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -35,6 +36,7 @@ pub(super) struct Live {
     pub(super) page_session: StdMutex<String>,
     pub(super) profile_dir: std::path::PathBuf,
     pub(super) ua_override: Option<Value>,
+    pub(super) skip_workers: AtomicBool,
 }
 
 #[derive(Default)]
@@ -120,10 +122,10 @@ impl ChromeCdpDriver {
     async fn wait_until_loaded(&self) -> Result<(), BrowserError> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
         loop {
-            if let Ok(Value::String(s)) = self.eval_json("document.readyState").await {
-                if s == "complete" {
-                    return Ok(());
-                }
+            match self.eval_json("document.readyState").await {
+                Ok(Value::String(s)) if s == "complete" => return Ok(()),
+                Err(BrowserError::Disconnected) => return Err(BrowserError::Disconnected),
+                _ => {}
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(BrowserError::Timeout("page load".into()));
@@ -226,17 +228,13 @@ impl BrowserDriver for ChromeCdpDriver {
         })?;
         *self.child.lock().unwrap() = Some(child);
 
-        let result: Result<Live, BrowserError> = async {
-            let _version = self.wait_for_endpoint(port).await?;
-            Self::connect_live(&cfg, port).await
-        }
-        .await;
+        let result = match self.wait_for_endpoint(port).await {
+            Ok(_) => self.connect_live(&cfg, port).await,
+            Err(e) => Err(e),
+        };
 
         match result {
-            Ok(live) => {
-                self.live = Some(live);
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(e) => {
                 // Profile lock → second Chrome exits 0 immediately; attach to the process that kept the profile.
                 let early = matches!(
@@ -267,21 +265,7 @@ impl BrowserDriver for ChromeCdpDriver {
 
     async fn navigate(&self, url: &str) -> Result<(), BrowserError> {
         self.ensure_clean_user_agent().await?;
-        let r = self.page_call("Page.navigate", json!({ "url": url })).await?;
-        if let Some(err) = r["errorText"].as_str() {
-            if nav_tab::is_net_navigation_error(err) {
-                log::warn!("Page.navigate to {url} failed ({err}); retrying with the service worker bypassed");
-                match self.navigate_bypassing_service_worker(url).await {
-                    Ok(()) => return Ok(()),
-                    Err(bypass_err) => {
-                        log::warn!("service worker bypass navigate to {url} failed ({bypass_err}); switching to a fresh tab");
-                    }
-                }
-                return self.navigate_via_fresh_tab(url).await;
-            }
-            return Err(BrowserError::Other(format!("navigation failed: {err}")));
-        }
-        *self.world.lock().unwrap() = None;
+        self.open_page(url).await?;
         self.wait_until_loaded().await
     }
 
@@ -530,6 +514,7 @@ mod tests {
             page_session: StdMutex::new("S1".into()),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
             ua_override: None,
+            skip_workers: AtomicBool::new(false),
         });
         (driver, fake.received)
     }
@@ -725,6 +710,7 @@ mod tests {
             page_session: StdMutex::new("S1".into()),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
             ua_override: None,
+            skip_workers: AtomicBool::new(false),
         });
 
         d.wheel_scroll_with_timeout(640.0, 500.0, 850.0, Duration::from_millis(60)).await.unwrap();

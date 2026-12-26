@@ -228,14 +228,14 @@ export function WidgetCard({
               </button>
             </>
           ) : (
-            <div className="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <div className={`absolute right-0 flex items-center gap-1 bg-[var(--bg)] opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 ${tile ? "top-0" : "top-4"}`}>
               <button
                 type="button"
                 onClick={onReprompt}
-                title="Reprompt or edit widget spec"
+                title="Change this chart"
                 className="rounded px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
-                Reprompt
+                Change
               </button>
               <button
                 type="button"

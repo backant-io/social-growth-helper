@@ -1,0 +1,55 @@
+import { creatorApi } from "../../lib/creatorApi";
+import type { AssistKind, FormatRecord } from "../../lib/types";
+import { compose, type StartFromPost } from "./compose";
+
+const PLAIN_POST = {
+  name: "Plain post",
+  archetype: "other",
+  hook_formula: "Start with the point",
+  structural_pattern: "The point, then one concrete detail",
+  skeleton: "{point}\n\n{detail}",
+  slots: [
+    { key: "point", label: "The point", hint: "" },
+    { key: "detail", label: "One concrete detail", hint: "" },
+  ],
+  media_hint: "",
+};
+
+export async function bestFormatId(topic: string): Promise<string> {
+  const api = creatorApi();
+  const [match] = topic.trim() ? await api.matchFormats(topic) : [];
+  if (match) return match.format_id;
+  const [first] = await api.formats("working", false);
+  return (first ?? (await api.createFormat(PLAIN_POST))).id;
+}
+
+function ask(kind: AssistKind, label: string, topic: string, text: string | null) {
+  void compose().begin({
+    label,
+    source: null,
+    asThread: kind === "thread_outline",
+    make: async () => creatorApi().assist(await bestFormatId(topic), kind, topic, text),
+  });
+}
+
+export const askForHooks = (topic: string) => ask("hooks", "Hook ideas", topic, null);
+export const askForOutline = (topic: string) => ask("thread_outline", "Thread plans", topic, null);
+export const askForRewrite = (text: string) => ask("rewrite", "Better versions", "", text);
+
+export function writeFromTemplate(format: Pick<FormatRecord, "id" | "name">, topic: string): void {
+  void compose().begin({
+    label: format.name,
+    source: null,
+    asThread: false,
+    make: () => creatorApi().generate(format.id, topic),
+  });
+}
+
+export const writeFromPost: StartFromPost = (source, candidate) => {
+  void compose().begin({
+    label: source.handle ? `From @${source.handle}` : "From your post",
+    source,
+    asThread: false,
+    make: async () => creatorApi().variation(await candidate()),
+  });
+};
