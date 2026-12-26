@@ -2,7 +2,8 @@ import type { CSSProperties, KeyboardEvent, Ref } from "react";
 import { UnknownResultPanel } from "../../components/UnknownResultPanel";
 import { danger, link, muted } from "../../components/ui";
 import { composeQualityFlags } from "../../lib/composeQuality";
-import { canEdit, mediaChipLabel, postLength, similarityNote } from "../../lib/creator";
+import { canEdit, mediaChipLabel, similarityNote } from "../../lib/creator";
+import { postLength } from "../../lib/postLength";
 import type { OgcDraft } from "../../lib/types";
 import { isPosted, type Part } from "./compose";
 

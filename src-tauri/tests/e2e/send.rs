@@ -58,7 +58,7 @@ pub async fn quote_in_german(d: Desk) {
 
 pub async fn post_with_media(d: Desk) {
     d.log_in().await;
-    let text = "I log every reply that I write. Here is week one.";
+    let text = &format!("I log every reply that I write. Here is week one: https://example.com/{}", "week-one-".repeat(30));
     let picture = d.home.join("week-one.png");
     std::fs::write(&picture, include_bytes!("../../icons/32x32.png")).expect("a picture");
     let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();

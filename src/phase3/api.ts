@@ -1,6 +1,7 @@
 import { inTauri, listen } from "../lib/api";
 import { askBeforeRepeat } from "../lib/askRepeat";
 import { refreshNeedsAnswer } from "../lib/needsAnswer";
+import { charInfo } from "./logic";
 import type {
   ActionName,
   ComposeMode,
@@ -269,7 +270,7 @@ export const p3 = {
   async draftCheck(draftId: string): Promise<string[]> {
     if (inTauri()) return call("draft_check", { draftId });
     const d = mem.drafts.get(draftId)!;
-    return [...d.edited_text].length > 280 ? ["The text is longer than 280 characters."] : [];
+    return charInfo(d.edited_text).over ? ["The text is longer than 280 characters."] : [];
   },
   async draftGenerate(draftId: string, instruction: string | null, model: string | null): Promise<DraftView> {
     if (inTauri()) return call("draft_generate", { draftId, instruction, model });

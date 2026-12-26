@@ -121,13 +121,15 @@ function card(post) {
       toggle(post, "bookmark", [W.bookmarks, W.bookmark, W.unbookmark], "⚑", metrics.bookmarks)));
 }
 
+const lengthOf = (text) => [...text.replace(/https?:\/\/\S+/g, "-".repeat(23))].reduce((sum, character) => sum + (character > "\u10ff" ? 2 : 1), 0);
+
 function composer({ reply_to = null, quote = null, inline = false, text = "", done }) {
   const parts = [];
   const media = [];
   let busy = 0;
   const attachments = h("div", {});
   const boxes = h("div", {});
-  const ready = () => busy === 0 && parts.every((p) => p.innerText.trim() !== "" && p.innerText.trim().length <= 280);
+  const ready = () => busy === 0 && parts.every((p) => p.innerText.trim() !== "" && lengthOf(p.innerText.trim()) <= 280);
   const update = () => {
     send.setAttribute("aria-disabled", String(!ready()));
     look();

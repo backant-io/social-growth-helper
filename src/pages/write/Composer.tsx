@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { btn, btnGhost, btnPrimary, danger, link, muted } from "../../components/ui";
 import { inTauri } from "../../lib/api";
 import { COMPOSE_EMOJI, insertAtCaret } from "../../lib/composeEmoji";
-import { postLength } from "../../lib/creator";
+import { postLength } from "../../lib/postLength";
 import { offlineActionHint, useOnlineStatus } from "../../lib/errors";
 import { pickComposeMediaFiles } from "../../lib/pickComposeMedia";
 import type { Go } from "../../lib/place";

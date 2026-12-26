@@ -22,6 +22,7 @@ pub mod logging;
 mod menu;
 pub mod onboarding;
 pub mod phase3;
+pub mod post_length;
 #[cfg(test)]
 mod property_tests;
 pub mod publish;

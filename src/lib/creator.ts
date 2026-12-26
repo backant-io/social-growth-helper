@@ -1,18 +1,5 @@
 import type { DraftStatus, FormatBlueprint, FormatCandidate, OgcDraft, PostQueueItem, SavedComposeDraft } from "./types";
 
-const URL_RE = /https?:\/\/\S+/g;
-const LINK_WEIGHT = 23;
-
-/** Characters X counts for a post: every link is 23, everything else one per character. */
-export function postLength(text: string): number {
-  let links = 0;
-  const rest = text.replace(URL_RE, () => {
-    links += 1;
-    return "";
-  });
-  return Array.from(rest).length + links * LINK_WEIGHT;
-}
-
 export function slotKeys(skeleton: string): string[] {
   const keys: string[] = [];
   for (const m of skeleton.matchAll(/\{([a-z0-9_]+)\}/g)) if (!keys.includes(m[1])) keys.push(m[1]);

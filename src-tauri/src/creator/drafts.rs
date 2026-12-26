@@ -3,6 +3,7 @@
 
 use crate::drafts::attempts::{unknown_result, UnknownResult};
 use crate::error::{AppError, AppResult};
+use crate::post_length::post_length;
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
@@ -264,8 +265,9 @@ pub(crate) fn check_claim(d: &OgcDraft, expected_text: &str, expected_media: &[S
     if text.is_empty() {
         return Err(AppError::Validation("the post is empty".into()));
     }
-    if text.chars().count() > max_chars {
-        return Err(AppError::Validation(format!("the post is {} characters; the limit is {max_chars}", text.chars().count())));
+    let length = post_length(&text);
+    if length > max_chars {
+        return Err(AppError::Validation(format!("the post is {length} characters; the limit is {max_chars}")));
     }
     let media: Vec<PathBuf> = d.media_paths.iter().map(PathBuf::from).collect();
     validate_media(&media)?;
@@ -359,6 +361,10 @@ mod tests {
         assert!(claim(&conn, &pid, &empty.id, "   ", &[], 280).unwrap_err().to_string().contains("empty"));
         let long = update_text(&conn, &pid, &d.id, &"x".repeat(281), None).unwrap();
         assert!(claim(&conn, &pid, &long.id, &long.edited_text, &[], 280).unwrap_err().to_string().contains("281"));
+        let link = update_text(&conn, &pid, &d.id, &format!("Read https://example.com/{}", "p".repeat(400)), None).unwrap();
+        assert!(check_claim(&link, &link.edited_text, &[], 280).is_ok(), "X counts a link as 23");
+        let emoji = update_text(&conn, &pid, &d.id, &"\u{1f600}".repeat(141), None).unwrap();
+        assert!(check_claim(&emoji, &emoji.edited_text, &[], 280).unwrap_err().to_string().contains("282"), "X counts an emoji as 2");
         update_text(&conn, &pid, &d.id, "ok", None).unwrap();
         let a = claim(&conn, &pid, &d.id, "ok", &[], 280).unwrap();
         assert_eq!(a.text(), "ok");

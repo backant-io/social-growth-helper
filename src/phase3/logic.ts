@@ -1,5 +1,6 @@
 import { SECTIONS } from "../components/sections";
 import { homeOf, type Place, type SectionId } from "../lib/place";
+import { postLength } from "../lib/postLength";
 import type { ActionName, SessionParams, StepView } from "./types";
 
 export const DURATION_PRESETS = [5, 10, 15, 30, 60];
@@ -70,7 +71,7 @@ export function bundleText(actions: ActionName[]): ActionName | null {
 }
 
 export function charInfo(text: string, max = MAX_CHARS) {
-  const count = [...text].length;
+  const count = postLength(text);
   return { count, max, over: count > max, remaining: max - count };
 }
 
