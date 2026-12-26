@@ -8,6 +8,7 @@ import { errorText } from "../../lib/errors";
 import { growthApi } from "../../lib/growthApi";
 import { inboxApi, postAsQueueItem } from "../../lib/inboxApi";
 import type { Go } from "../../lib/place";
+import { ignoreClicksAfterAMove } from "../../lib/steadyClicks";
 import { todayApi, type FollowUp, type TodaySummary } from "../../lib/todayApi";
 import { useLoaded, WINDOW_FOCUS } from "../../lib/useLoaded";
 import { p3 } from "../../phase3/api";
@@ -112,7 +113,9 @@ function FollowUpDialog({ offer: { followUp, postText }, canDraft, onClose }: { 
       }
     >
       <p className={`mb-3 line-clamp-3 text-sm ${muted}`}>{postText}</p>
-      <ReplyBox item={item} canDraft={canDraft} openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={skip} onChanged={() => undefined} />
+      <div ref={ignoreClicksAfterAMove}>
+        <ReplyBox item={item} canDraft={canDraft} isOwnPost openDraft={() => todayApi().openFollowUp(followUp, item)} onDismiss={skip} onChanged={() => undefined} />
+      </div>
       {error && (
         <p role="alert" className={`mt-3 text-sm ${danger}`}>
           {error}
@@ -139,7 +142,9 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
 
   const reads = [summary, inbox, queue, scout, session, completion, browser, worked, suggestions, followUp];
   const isLoading = [inbox, queue, scout, session, completion].some(({ value, error: failure }) => value === null && failure === null);
-  const problem = error ?? reads.find(({ error: failure }) => failure)?.error;
+  const readProblem = reads.find(({ error: failure }) => failure)?.error;
+  const problem = error ?? readProblem;
+  const readAgain = () => reads.forEach(({ reload }) => void reload());
   const offer = followUp.value?.offer ?? null;
   const canDraft = completion.value?.drafting ?? false;
 
@@ -150,7 +155,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
         {problem ? (
           <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
             <span>{problem}</span>
-            <button type="button" className={btn} onClick={() => reads.forEach(({ reload }) => void reload())}>
+            <button type="button" className={btn} onClick={readAgain}>
               Try again
             </button>
           </p>
@@ -168,7 +173,7 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
     hasModel: completion.value?.drafting ?? true,
     waitingReplies: inbox.value?.filter((item) => item.status === "waiting").length ?? 0,
     isQueueDue: queueIsDue(queue.value ?? []),
-    scoutPosts: scout.value?.length ?? 0,
+    scoutPosts: scout.value?.length ?? null,
     isScouting: session.value?.running ?? false,
     bestPattern: worked.value?.patterns[0]?.text ?? null,
     followUpFor: offer?.postText ?? null,
@@ -205,8 +210,13 @@ export function TodayPage({ go, isSetupOpen, onSetup }: { go: Go; isSetupOpen: b
           Next
         </h2>
         {problem && (
-          <p role="alert" className={`text-sm ${danger}`}>
-            {problem}
+          <p role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+            <span className={danger}>{problem}</span>
+            {readProblem && (
+              <button type="button" className={btn} onClick={readAgain}>
+                Try again
+              </button>
+            )}
           </p>
         )}
         {actions.length === 0 ? (

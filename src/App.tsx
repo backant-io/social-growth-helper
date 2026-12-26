@@ -55,6 +55,7 @@ function UpdateStrip({ version }: { version: string }) {
 
 export default function App() {
   const [place, setPlace] = useState<Place>(homeOf("today"));
+  const [visits, setVisits] = useState(0);
   const [status, setStatus] = useState<OnboardingStatus | null>(null);
   const [overlay, setOverlay] = useState<OnboardingMode | null>(null);
   const [skipped, setSkipped] = useState(isSetupSkipped);
@@ -74,6 +75,7 @@ export default function App() {
 
   const go = useCallback<Go>((next) => {
     setPlace(next);
+    setVisits((count) => count + 1);
     main.current?.scrollTo?.({ top: 0 });
   }, []);
 
@@ -193,7 +195,7 @@ export default function App() {
       case "today":
         return <TodayPage go={go} isSetupOpen={isSetupOpen} onSetup={resumeSetup} />;
       case "scout":
-        return <ScoutPage key={String(place.setup)} startOpen={place.setup} go={go} />;
+        return <ScoutPage key={place.setup ? visits : "list"} startOpen={place.setup} go={go} />;
       case "write":
         return <WritePage tab={place.tab} go={go} />;
       case "inbox":

@@ -59,6 +59,16 @@ describe("Today", () => {
     find("region", "Progress");
   });
 
+  it("offers Try again, and no start of Scout, when the posts of Scout cannot be read", async () => {
+    vi.spyOn(p3, "scoutQueue").mockRejectedValueOnce(new Error("The database is locked."));
+    await open();
+    expect(document.body.textContent).toContain("The database is locked.");
+    expect(document.body.textContent).not.toContain("Find posts to reply to");
+    await press("button", "Try again");
+    expect(document.body.textContent).not.toContain("The database is locked.");
+    expect(find("region", /^Next/).textContent).toMatch(/Reply to \d+ posts? from Scout/);
+  });
+
   async function reachGoals() {
     vi.spyOn(inboxApiModule, "inboxApi").mockImplementation(() => ({ ...createMockInbox(), list: async () => [] }));
     const summary = await api.summary();

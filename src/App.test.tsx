@@ -82,4 +82,15 @@ describe("a page change", () => {
     await key(document.body, { key: number, metaKey: true });
     expect(field().value).toBe("My own reply, typed by hand.");
   });
+
+  it("opens the start dialog of Scout each time that the user asks for it", async () => {
+    await show(<App />);
+    for (let time = 0; time < 2; time++) {
+      await key(document.body, { key: "k", ctrlKey: true });
+      await type(find("textbox", "Page or action"), "start a scout");
+      await key(find("textbox", "Page or action"), { key: "Enter" });
+      await press("button", "Cancel", find("dialog", "Start scouting"));
+      expect(document.querySelector("dialog")).toBeNull();
+    }
+  });
 });

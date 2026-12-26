@@ -9,7 +9,7 @@ export interface TodayInput {
   hasModel: boolean;
   waitingReplies: number;
   isQueueDue: boolean;
-  scoutPosts: number;
+  scoutPosts: number | null;
   isScouting: boolean;
   bestPattern: string | null;
   followUpFor: string | null;
@@ -44,7 +44,7 @@ function replyActions({ summary, waitingReplies, scoutPosts, isScouting }: Today
   const actions: NextAction[] = [];
   if (waitingReplies > 0) actions.push({ id: "inbox", title: `${count(waitingReplies, "person waits", "people wait")} for your answer`, detail: null, button: "Answer", step: { kind: "go", place: { section: "inbox", tab: "replies" } } });
   const open = summary.reply_goal - summary.replies_today;
-  if (open <= 0) return actions;
+  if (open <= 0 || scoutPosts === null) return actions;
   const goal = `${count(open, "reply", "replies")} to your goal`;
   if (scoutPosts > 0) actions.push({ id: "scout", title: `Reply to ${count(scoutPosts, "post", "posts")} from Scout`, detail: goal, button: "Reply", step: { kind: "go", place: { section: "scout", setup: false } } });
   else if (isScouting) actions.push({ id: "scout-running", title: "Scout looks for posts to reply to", detail: goal, button: "Open Scout", step: { kind: "go", place: { section: "scout", setup: false } } });
