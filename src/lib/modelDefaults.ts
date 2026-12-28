@@ -117,7 +117,11 @@ export function commonRoute(routes: TaskModelRoute[]): { providerAccountId: stri
   return { providerAccountId: best.slice(0, i), modelId: best.slice(i + 2) };
 }
 
-/** Pull live model lists from connected API-key providers (or just one provider when `onlyProviderId` is given). A failure keeps the built-in list and is reported, not thrown. */
+export function hasLiveCatalog(p: ProviderAccountView): boolean {
+  return p.status === "connected" && (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "xai_oauth" || p.provider_type === "openai_compatible");
+}
+
+/** Pull live model lists from connected providers that expose /models. A failure keeps the last good list, or the built-in list, and is reported rather than thrown. */
 export async function refreshLiveModels(
   providers: ProviderAccountView[],
   onlyProviderId?: string,
@@ -126,12 +130,7 @@ export async function refreshLiveModels(
   const errors: Record<string, string> = {};
   await Promise.all(
     providers
-      .filter(
-        (p) =>
-          (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "openai_compatible") &&
-          p.status === "connected" &&
-          (!onlyProviderId || p.id === onlyProviderId),
-      )
+      .filter((p) => hasLiveCatalog(p) && (!onlyProviderId || p.id === onlyProviderId))
       .map(async (p) => {
         try {
           fetched[p.id] = (await api.llmRefreshProviderModels(p.id)).length;

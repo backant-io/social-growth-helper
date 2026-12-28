@@ -76,4 +76,14 @@ describe("refreshLiveModels scoping", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith("xai_api");
   });
+
+  it("refreshes a connected SuperGrok account and leaves the previous list in place when the fetch fails", async () => {
+    const grok = acct("xai_oauth", [model("grok-4.6", "xai_oauth")]);
+    const spy = vi.spyOn(api, "llmRefreshProviderModels").mockRejectedValue(new Error("xAI /models returned HTTP 503"));
+
+    const result = await refreshLiveModels([grok]);
+    expect(spy).toHaveBeenCalledWith("xai_oauth");
+    expect(result.errors.xai_oauth).toBe("xAI /models returned HTTP 503");
+    expect(grok.models.map((m) => m.id)).toEqual(["grok-4.6"]);
+  });
 });

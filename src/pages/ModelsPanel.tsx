@@ -312,7 +312,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
       setNote("Recommended models applied.");
     });
 
-  const hasKeyProvider = providers.some((p) => (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "openai_compatible") && p.status === "connected");
+  const hasKeyProvider = providers.some((p) => (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "xai_oauth" || p.provider_type === "openai_compatible") && p.status === "connected");
 
   return (
     <div className="flex flex-col gap-8">

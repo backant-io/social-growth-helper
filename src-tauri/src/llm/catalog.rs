@@ -181,6 +181,14 @@ mod tests {
     }
 
     #[test]
+    fn keeps_builtin_and_custom_supergrok_models_when_the_live_list_is_empty() {
+        let models = merge_catalog(ProviderType::XaiOAuth, &[], &["grok-custom-test".into()]);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"grok-4.6"));
+        assert!(ids.contains(&"grok-custom-test"));
+    }
+
+    #[test]
     fn serializes_with_the_field_names_the_ui_reads() {
         for pt in [ProviderType::ClaudeCli, ProviderType::AnthropicApi, ProviderType::XaiApi, ProviderType::XaiOAuth, ProviderType::GrokWeb, ProviderType::OpenAiCompatible] {
             for m in merge_catalog(pt, &["remote-model".into()], &["custom-model".into()]) {

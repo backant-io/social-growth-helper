@@ -108,6 +108,15 @@ pub(crate) async fn refresh_provider_models_inner(
             let p = OpenAiCompatProvider::new(acct.id.clone(), base, acct.keychain_ref.clone(), state.secrets.clone());
             p.fetch_model_ids().await.map_err(AppError::Llm)?
         }
+        ProviderType::XaiOAuth => {
+            let p = XaiOAuthProvider::new(
+                acct.id.clone(),
+                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
+                acct.config.endpoint_override.clone(),
+                state.secrets.clone(),
+            );
+            p.fetch_model_ids().await.map_err(AppError::Llm)?
+        }
         _ => Vec::new(),
     };
     if !remote.is_empty() {
