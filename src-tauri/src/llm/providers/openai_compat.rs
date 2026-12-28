@@ -108,7 +108,7 @@ impl LlmProvider for OpenAiCompatProvider {
 
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
-            vision: false,
+            vision: true,
             json_schema: true,
             streaming: false,
             thinking: false,
