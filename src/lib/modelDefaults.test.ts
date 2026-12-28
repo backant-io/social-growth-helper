@@ -35,6 +35,12 @@ describe("recommended models", () => {
     const grok = acct("grok_web", [model("grok-web", "grok_web", false)]);
     expect(recommendedModel("reply_drafting", [grok, anthropic])?.account.provider_type).toBe("anthropic_api");
   });
+
+  it("uses a text-only custom server for text tasks but never for vision tasks", () => {
+    const custom = acct("openai_compatible", [model("qwen4", "openai_compatible", false), model("ming", "openai_compatible", false)]);
+    expect(recommendedModel("reply_drafting", [custom])?.model.id).toBe("qwen4");
+    expect(recommendedModel("browser_navigation", [custom])).toBeNull();
+  });
 });
 
 describe("filling routes", () => {
