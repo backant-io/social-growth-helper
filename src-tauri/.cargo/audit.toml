@@ -1,0 +1,5 @@
+# zbus advisory RUSTSEC-2026-0724 (D-Bus message handling) has no patched release on the
+# 4.x line that keyring 3 -> secret-service 4.0.0 requires. zbus is Linux-only and this app
+# runs on macOS. Remove this ignore once keyring moves to a secret-service that uses zbus >= 5.19.1.
+[advisories]
+ignore = ["RUSTSEC-2026-0724"]
