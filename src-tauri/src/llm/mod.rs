@@ -1,6 +1,9 @@
 //! LLM Router, multi-lane providers, task routing, schema validation, and usage accounting (LLM-01..21).
 
+pub mod accounts;
 pub mod catalog;
+#[cfg(test)]
+mod oauth_catalog_tests;
 pub mod phase3_bridge;
 pub mod prompts;
 pub mod providers;
@@ -92,6 +95,8 @@ pub enum ProviderType {
     XaiOAuth,
     XaiApi,
     GrokWeb,
+    #[serde(rename = "openai_compatible")]
+    OpenAiCompatible,
 }
 
 impl ProviderType {
@@ -102,6 +107,7 @@ impl ProviderType {
             ProviderType::XaiOAuth => "xai_oauth",
             ProviderType::XaiApi => "xai_api",
             ProviderType::GrokWeb => "grok_web",
+            ProviderType::OpenAiCompatible => "openai_compatible",
         }
     }
 
@@ -112,6 +118,7 @@ impl ProviderType {
             "xai_oauth" => Some(Self::XaiOAuth),
             "xai_api" => Some(Self::XaiApi),
             "grok_web" => Some(Self::GrokWeb),
+            "openai_compatible" => Some(Self::OpenAiCompatible),
             _ => None,
         }
     }
@@ -119,7 +126,7 @@ impl ProviderType {
     pub fn billing_lane(self) -> BillingLane {
         match self {
             ProviderType::ClaudeCli | ProviderType::XaiOAuth | ProviderType::GrokWeb => BillingLane::Subscription,
-            ProviderType::AnthropicApi | ProviderType::XaiApi => BillingLane::Api,
+            ProviderType::AnthropicApi | ProviderType::XaiApi | ProviderType::OpenAiCompatible => BillingLane::Api,
         }
     }
 
@@ -130,6 +137,7 @@ impl ProviderType {
             ProviderType::XaiOAuth => "SuperGrok / xAI OAuth",
             ProviderType::XaiApi => "xAI API Key",
             ProviderType::GrokWeb => "Grok X Tab (Fallback)",
+            ProviderType::OpenAiCompatible => "OpenAI-Compatible Server",
         }
     }
 }

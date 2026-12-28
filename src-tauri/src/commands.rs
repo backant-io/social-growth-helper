@@ -11,9 +11,7 @@ use crate::layout::{self, LayoutPlan, WindowLayout, WorkArea};
 use crate::lifecycle::{decide_quit, QuitDecision};
 use crate::llm::catalog::{self, ModelInfo};
 use crate::llm::prompts::{self, PromptTemplate};
-use crate::llm::providers::anthropic_api::AnthropicApiProvider;
 use crate::llm::providers::claude_cli::{self, ClaudeCliDetection, PERSONAL_USE_NOTICE};
-use crate::llm::providers::xai_api::XaiApiProvider;
 use crate::llm::providers::xai_oauth::{self, DevicePollOutcome, XaiDeviceChallenge};
 use crate::llm::repo::{
     self as llm_repo, ProviderAccount, ProviderAccountConfig, TaskModelRoute, TaskModelRoutePatch,
@@ -807,7 +805,7 @@ pub struct ProviderAccountView {
     pub personal_use_notice: Option<String>,
 }
 
-fn health_status_str(h: ProviderHealth) -> &'static str {
+pub(crate) fn health_status_str(h: ProviderHealth) -> &'static str {
     match h {
         ProviderHealth::Connected => "connected",
         ProviderHealth::NeedsLogin => "needs_login",
@@ -818,7 +816,7 @@ fn health_status_str(h: ProviderHealth) -> &'static str {
     }
 }
 
-fn to_account_view(state: &AppState, acct: ProviderAccount, remote_models: &[String]) -> ProviderAccountView {
+pub(crate) fn to_account_view(state: &AppState, acct: ProviderAccount, remote_models: &[String]) -> ProviderAccountView {
     // Derive secret presence from SQLite's keychain_ref without reading secret storage;
     // mount paths must stay side-effect free (Creator, Style, Settings).
     let has_secret = acct
@@ -845,7 +843,7 @@ fn to_account_view(state: &AppState, acct: ProviderAccount, remote_models: &[Str
     }
 }
 
-fn sync_router_from_db(state: &AppState) -> AppResult<()> {
+pub(crate) fn sync_router_from_db(state: &AppState) -> AppResult<()> {
     let db = state.db.lock().unwrap();
     state
         .llm_router
@@ -853,7 +851,7 @@ fn sync_router_from_db(state: &AppState) -> AppResult<()> {
         .map_err(AppError::Llm)
 }
 
-fn list_provider_views(state: &AppState) -> AppResult<Vec<ProviderAccountView>> {
+pub(crate) fn list_provider_views(state: &AppState) -> AppResult<Vec<ProviderAccountView>> {
     let accounts = {
         let db = state.db.lock().unwrap();
         llm_repo::list_provider_accounts(&db)?
@@ -1174,68 +1172,6 @@ pub async fn llm_health_check_provider(
             .ok_or_else(|| AppError::Validation("provider account not found".into()))?
     };
     Ok(to_account_view(&state, updated, &[]))
-}
-
-async fn refresh_provider_models_inner(
-    state: &AppState,
-    account_id: &str,
-) -> AppResult<Vec<ModelInfo>> {
-    let acct = {
-        let db = state.db.lock().unwrap();
-        llm_repo::get_provider_account(&db, account_id)?
-            .ok_or_else(|| AppError::Validation("provider account not found".into()))?
-    };
-    let remote = match acct.provider_type {
-        ProviderType::XaiApi => {
-            let kref = acct
-                .keychain_ref
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| {
-                    AppError::Llm(crate::llm::LlmError::new(
-                        crate::llm::LlmErrorKind::NotLoggedIn,
-                        "no xAI API key stored for this account",
-                    ))
-                })?
-                .to_string();
-            let p = XaiApiProvider::new(acct.id.clone(), kref, state.secrets.clone());
-            p.fetch_model_ids().await.map_err(AppError::Llm)?
-        }
-        ProviderType::AnthropicApi => {
-            let kref = acct
-                .keychain_ref
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| {
-                    AppError::Llm(crate::llm::LlmError::new(
-                        crate::llm::LlmErrorKind::NotLoggedIn,
-                        "no Anthropic API key stored for this account",
-                    ))
-                })?
-                .to_string();
-            let p = AnthropicApiProvider::new(acct.id.clone(), kref, state.secrets.clone());
-            p.fetch_model_ids().await.map_err(AppError::Llm)?
-        }
-        _ => Vec::new(),
-    };
-    if !remote.is_empty() {
-        state.remote_models.lock().unwrap().insert(acct.id.clone(), remote.clone());
-    }
-    Ok(catalog::merge_catalog(
-        acct.provider_type,
-        &remote,
-        &acct.config.custom_models,
-    ))
-}
-
-#[tauri::command]
-pub async fn llm_refresh_provider_models(
-    state: State<'_, AppState>,
-    account_id: String,
-) -> AppResult<Vec<ModelInfo>> {
-    refresh_provider_models_inner(&state, &account_id).await
 }
 
 #[tauri::command]
@@ -1861,7 +1797,7 @@ mod tests {
         }
 
         // Refreshing models for an account without a keychain_ref fails cleanly without reading Keychain.
-        let err = refresh_provider_models_inner(&state, "imported_xai")
+        let err = crate::llm::accounts::refresh_provider_models_inner(&state, "imported_xai")
             .await
             .unwrap_err();
         assert!(err.to_string().contains("no xAI API key stored"), "{err}");

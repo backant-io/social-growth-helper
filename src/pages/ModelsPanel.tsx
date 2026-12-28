@@ -31,6 +31,7 @@ const PRIMARY: ProviderDef[] = [
   { type: "claude_cli", name: "Claude Code", tagline: "Your local claude login, no key needed", lane: "Subscription" },
   { type: "xai_api", name: "xAI", tagline: "Grok through an API key", lane: "API key" },
   { type: "xai_oauth", name: "SuperGrok", tagline: "Sign in with your SuperGrok account", lane: "Subscription" },
+  { type: "openai_compatible", name: "Custom server", tagline: "Any OpenAI-compatible API: local models or your own gateway", lane: "Custom" },
 ];
 const EXPERIMENTAL: ProviderDef = { type: "grok_web", name: "Grok in your X window", tagline: "Experimental, text only, slower", lane: "Subscription" };
 
@@ -128,8 +129,12 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
   const [challenge, setChallenge] = useState<XaiDeviceChallenge | null>(null);
   const [signIn, setSignIn] = useState<DevicePollOutcome | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [customUrl, setCustomUrl] = useState("");
+  const [customKey, setCustomKey] = useState("");
+  const [customModels, setCustomModels] = useState("");
 
   const find = (t: ProviderType) => providers.find((p) => p.provider_type === t);
+  const customUrlValue = customUrl || find("openai_compatible")?.config.endpoint_override || "";
   const connected = connectedProviders(providers);
 
   const assignDefaults = async (provider: string) => {
@@ -239,6 +244,40 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
             {signIn && <XaiSignInStatus outcome={signIn} />}
           </>
         )}
+        {def.type === "openai_compatible" && (
+          <>
+            <p className={`text-xs ${muted}`}>
+              Any OpenAI-compatible server: Ollama, vLLM, llama.cpp, LM Studio, or your own gateway. Local servers need no API key. Text only: vision tasks stay with a vision provider.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input aria-label="Server URL" className={`${input} min-w-[14rem] flex-1`} placeholder="http://127.0.0.1:18080/v1" value={customUrlValue} onChange={(e) => setCustomUrl(e.target.value)} />
+              <input type="password" aria-label="API key (optional)" className={`${input} min-w-[12rem] flex-1`} placeholder={acct?.has_secret ? "Key saved. Paste a new one to replace it." : "Optional API key"} value={customKey} onChange={(e) => setCustomKey(e.target.value)} />
+              <input aria-label="Model IDs" className={`${input} min-w-[12rem] flex-1`} placeholder="Model IDs, comma separated (optional)" value={customModels} onChange={(e) => setCustomModels(e.target.value)} />
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={offline || busy !== null || !customUrlValue.trim()}
+                onClick={() =>
+                  run(
+                    "connect-custom",
+                    async () =>
+                      void (
+                        await api.llmConnectOpenaiCompatible(
+                          null,
+                          customUrlValue.trim(),
+                          customKey.trim() || null,
+                          customModels.split(",").map((s) => s.trim()).filter(Boolean),
+                        )
+                      ),
+                    "openai_compatible",
+                  )
+                }
+              >
+                {acct ? "Save" : "Connect"}
+              </button>
+            </div>
+          </>
+        )}
         {def.type === "grok_web" && (
           <>
             <p className={`text-xs ${muted}`}>Drives x.com/i/grok inside your X window. Fragile; prefer an API key or sign-in.</p>
@@ -273,7 +312,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
       setNote("Recommended models applied.");
     });
 
-  const hasKeyProvider = providers.some((p) => (p.provider_type === "anthropic_api" || p.provider_type === "xai_api") && p.status === "connected");
+  const hasKeyProvider = providers.some((p) => (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "xai_oauth" || p.provider_type === "openai_compatible") && p.status === "connected");
 
   return (
     <div className="flex flex-col gap-8">

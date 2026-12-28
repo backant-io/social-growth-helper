@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../lib/api";
 import { buildModelOptions } from "../lib/modelCatalog";
+import { refreshLiveModels } from "../lib/modelDefaults";
 import { btnPrimary, input, muted } from "./ui";
 import type { ModelInfo, ProviderAccountView } from "../lib/types";
 
@@ -63,6 +64,24 @@ export function ModelPicker({
   const [addingFor, setAddingFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const refreshing = useRef(false);
+
+  const refreshGrok = async () => {
+    if (refreshing.current || !onProvidersUpdated || !navigator.onLine) return;
+    const grok = providers.filter((p) => p.provider_type === "xai_oauth" && p.status === "connected");
+    if (!grok.length) return;
+    refreshing.current = true;
+    try {
+      const { fetched, errors } = await refreshLiveModels(grok);
+      if (Object.keys(fetched).length) await onProvidersUpdated();
+      const failed = Object.values(errors)[0];
+      if (failed) setError(failed);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      refreshing.current = false;
+    }
+  };
 
   const selected = findSelectedModel(providers, value);
   const encoded = encodeModelChoice(value.providerAccountId, value.modelId);
@@ -94,6 +113,10 @@ export function ModelPicker({
           aria-label={ariaLabel}
           className={`${input} min-w-[15rem] ${compact ? "py-1.5 text-xs" : ""}`}
           value={encoded}
+          onPointerDown={() => void refreshGrok()}
+          onKeyDown={(e) => {
+            if (!e.repeat && ["Enter", " ", "ArrowDown", "ArrowUp", "F4"].includes(e.key)) void refreshGrok();
+          }}
           onChange={(e) => onChange(decodeModelChoice(e.target.value))}
         >
           {options.map((o) => (
