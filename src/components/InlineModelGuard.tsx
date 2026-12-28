@@ -42,12 +42,12 @@ export function InlineModelGuard({ taskType, onAssigned, onGoToSettings, hint, s
   };
 
   if (routeIsSet(route)) {
-    return showChip ? <ModelChip taskType={taskType} providers={providers} route={route} onChanged={refreshed} /> : null;
+    return showChip ? <ModelChip taskType={taskType} providers={providers} route={route} onChanged={refreshed} onProvidersUpdated={load} /> : null;
   }
 
   return (
     <div className="space-y-1">
-      <UnsetRouteGuard taskType={taskType} providers={providers} route={route} onAssigned={refreshed} onGoToSettings={onGoToSettings} compact={compact} />
+      <UnsetRouteGuard taskType={taskType} providers={providers} route={route} onAssigned={refreshed} onProvidersUpdated={load} onGoToSettings={onGoToSettings} compact={compact} />
       {hint && !compact && <p className="px-1 text-xs text-zinc-500">{hint}</p>}
     </div>
   );

@@ -6,7 +6,7 @@ import { btn, btnGhost, btnPrimary, danger, input, muted } from "../components/u
 import { api } from "../lib/api";
 import { parseLlmError } from "../lib/errors";
 import { modelLabel } from "../lib/modelCatalog";
-import { autoAssignDefaults, commonRoute, connectedProviders, recommendRoutes, recommendedModel, refreshLiveModels, routesForAll } from "../lib/modelDefaults";
+import { autoAssignDefaults, commonRoute, connectedProviders, hasLiveCatalog, recommendRoutes, recommendedModel, refreshLiveModels, routesForAll } from "../lib/modelDefaults";
 import type { ClaudeCliDetection, DevicePollOutcome, XaiDeviceChallenge } from "../lib/providerSignIn";
 import type { ProviderAccountView, ProviderHealth, ProviderType, TaskModelRoute, TaskType } from "../lib/types";
 import { TASK_METAS } from "../lib/types";
@@ -161,6 +161,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
   const assignDefaults = async (provider: string): Promise<string> => {
     const r = await autoAssignDefaults(provider);
     setOpen(null);
+    if (r.usingFallback) return "Connected. Could not refresh models. Using the available list.";
     if (r.assigned === 0) return "Connected. Models refreshed from the provider.";
     return `Ready. ${r.label ?? "A default model"} is now used for ${r.assigned} task${r.assigned === 1 ? "" : "s"}. Change it below any time.`;
   };
@@ -260,10 +261,12 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
                   disabled={offline || isBusy}
                   onClick={() =>
                     run(def.type, async () => {
-                      const { outcome, account } = await api.llmXaiOAuthPoll(challenge.token_endpoint, challenge.device_code, "https://api.x.ai/v1", null);
+                      const { outcome, account } = await api.llmXaiOAuthPoll(
+                        challenge.token_endpoint, challenge.device_code, acct?.config.endpoint_override ?? null, acct?.label ?? null,
+                      );
                       setSignIn(outcome);
                       if (outcome.state !== "pending") setChallenge(null);
-                      if (account?.status === "connected") return assignDefaults(account.provider_type);
+                      if (account?.status === "connected") return assignDefaults(account.id);
                     })
                   }
                 >
@@ -310,7 +313,6 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
     });
 
   const isAtTop = outcome !== null && outcome.place !== "defaults" && outcome.place !== open;
-  const hasKeyProvider = providers.some((p) => (p.provider_type === "anthropic_api" || p.provider_type === "xai_api") && p.status === "connected");
 
   return (
     <div className="flex flex-col gap-8">
@@ -345,7 +347,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
               <p className={`text-sm ${muted}`}>Used for every task unless you pick another below. Sensible defaults are already chosen.</p>
             </div>
             <div className="flex gap-2">
-              {hasKeyProvider && (
+              {providers.some(hasLiveCatalog) && (
                 <button type="button" className={btn} disabled={offline || isBusy} onClick={() => run("defaults", async () => {
                   const res = await refreshLiveModels(providers);
                   const n = Object.values(res.fetched).reduce((a, b) => a + b, 0);
@@ -474,6 +476,8 @@ function AdvancedRoute({ task: { id, label, requiresVision, typed }, stored, pro
             requireVision={requiresVision}
             unsetLabel="Next connected model"
             compact
+            allowCustom={false}
+            onProvidersUpdated={onChanged}
             ariaLabel={`Fallback model for ${label}`}
             onChange={(sel) => edit({ fallback_account_id: sel.providerAccountId, fallback_model_id: sel.modelId })}
           />

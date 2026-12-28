@@ -4,6 +4,12 @@ use super::{ProviderCapabilities, ProviderType};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+#[derive(Default)]
+pub struct RemoteModels {
+    pub request_id: String,
+    pub ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelInfo {
     pub id: String,
@@ -94,6 +100,9 @@ pub fn merge_catalog(
     custom_ids: &[String],
 ) -> Vec<ModelInfo> {
     let mut out = default_models(provider_type);
+    if provider_type == ProviderType::XaiOAuth && !remote_ids.is_empty() {
+        out.retain(|model| remote_ids.contains(&model.id));
+    }
     let mut seen: HashSet<String> = out.iter().map(|m| m.id.clone()).collect();
 
     for id in remote_ids {

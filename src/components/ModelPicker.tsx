@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../lib/api";
 import { buildModelOptions } from "../lib/modelCatalog";
+import { refreshLiveModels } from "../lib/modelDefaults";
 import { btnPrimary, input, muted } from "./ui";
 import type { ModelInfo, ProviderAccountView } from "../lib/types";
 
@@ -19,6 +20,7 @@ interface Props {
   compact?: boolean;
   ariaLabel?: string;
   onProvidersUpdated?: () => Promise<void> | void;
+  allowCustom?: boolean;
 }
 
 export function findSelectedModel(
@@ -58,11 +60,28 @@ export function ModelPicker({
   compact = false,
   ariaLabel = "Choose model",
   onProvidersUpdated,
+  allowCustom = true,
 }: Props) {
   const [customModel, setCustomModel] = useState("");
   const [addingFor, setAddingFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const refreshing = useRef(false);
+
+  const refreshGrok = async () => {
+    if (refreshing.current || !onProvidersUpdated || !navigator.onLine) return;
+    const grok = providers.filter((p) => p.provider_type === "xai_oauth" && p.status === "connected");
+    if (!grok.length) return;
+    refreshing.current = true;
+    try {
+      const { fetched } = await refreshLiveModels(grok);
+      if (Object.keys(fetched).length) await onProvidersUpdated();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      refreshing.current = false;
+    }
+  };
 
   const selected = findSelectedModel(providers, value);
   const encoded = encodeModelChoice(value.providerAccountId, value.modelId);
@@ -94,6 +113,10 @@ export function ModelPicker({
           aria-label={ariaLabel}
           className={`${input} min-w-[15rem] ${compact ? "py-1.5 text-xs" : ""}`}
           value={encoded}
+          onPointerDown={() => void refreshGrok()}
+          onKeyDown={(e) => {
+            if (!e.repeat && ["Enter", " ", "ArrowDown", "ArrowUp", "F4"].includes(e.key)) void refreshGrok();
+          }}
           onChange={(e) => onChange(decodeModelChoice(e.target.value))}
         >
           {options.map((o) => (
@@ -103,7 +126,7 @@ export function ModelPicker({
           ))}
         </select>
 
-        {providers.length > 0 && onProvidersUpdated && (
+        {allowCustom && providers.length > 0 && onProvidersUpdated && (
           <button
             type="button"
             className={`px-1.5 py-1 text-xs ${muted} hover:text-zinc-950 dark:hover:text-zinc-50`}
@@ -158,9 +181,9 @@ export function ModelPicker({
           >
             Add
           </button>
-          {error && <span className="text-xs text-red-600 dark:text-red-400">{error}</span>}
         </div>
       )}
+      {error && <span className="text-xs text-red-600 dark:text-red-400">{error}</span>}
     </div>
   );
 }
