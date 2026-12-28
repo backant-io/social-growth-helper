@@ -3,7 +3,7 @@ import type { ModelInfo, ProviderAccountView, ProviderType, TaskModelRoute, Task
 import { TASK_METAS } from "./types";
 
 /** Which connected provider to prefer when several are connected. Experimental Grok tab is last and text-only. */
-const PROVIDER_ORDER: ProviderType[] = ["anthropic_api", "claude_cli", "xai_api", "xai_oauth", "grok_web"];
+const PROVIDER_ORDER: ProviderType[] = ["anthropic_api", "claude_cli", "xai_api", "xai_oauth", "openai_compatible", "grok_web"];
 
 /** Ordered id patterns per provider: the first model that matches is the balanced default. */
 const BALANCED: Record<ProviderType, RegExp[]> = {
@@ -11,6 +11,7 @@ const BALANCED: Record<ProviderType, RegExp[]> = {
   claude_cli: [/^sonnet$/, /sonnet/],
   xai_api: [/^grok-4\.6$/, /^grok-4/, /^grok/],
   xai_oauth: [/^grok-4\.6$/, /^grok-4/, /^grok/],
+  openai_compatible: [/./],
   grok_web: [/./],
 };
 
@@ -20,6 +21,7 @@ const FAST: Record<ProviderType, RegExp[]> = {
   claude_cli: [/^haiku$/, /haiku/],
   xai_api: [/mini/],
   xai_oauth: [/mini/],
+  openai_compatible: [/mini/, /haiku/],
   grok_web: [],
 };
 
@@ -126,7 +128,7 @@ export async function refreshLiveModels(
     providers
       .filter(
         (p) =>
-          (p.provider_type === "anthropic_api" || p.provider_type === "xai_api") &&
+          (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "openai_compatible") &&
           p.status === "connected" &&
           (!onlyProviderId || p.id === onlyProviderId),
       )

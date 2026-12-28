@@ -29,7 +29,7 @@ import type {
 import type { BrowserStatus } from "./browserState";
 import type { ClaudeCliDetectionResponse, XaiDeviceChallenge, XaiOAuthPollResult } from "./providerSignIn";
 import { TASK_METAS } from "./types";
-import { normalizeAccount, normalizeModels } from "./modelCatalog";
+import { defaultModelsFor, normalizeAccount, normalizeModels } from "./modelCatalog";
 import rulesText from "../../src-tauri/src/onboarding/rules_of_engagement.md?raw";
 
 export const NOTICE_VERSION = 1;
@@ -159,32 +159,6 @@ function defaultPrompts(): PromptTemplate[] {
     is_active: true,
     created_at: "",
   }));
-}
-
-function defaultModelsFor(pt: ProviderType): ModelInfo[] {
-  switch (pt) {
-    case "claude_cli":
-      return [
-        { id: "sonnet", display_name: "Claude Sonnet (CLI alias)", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
-        { id: "opus", display_name: "Claude Opus (CLI alias)", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
-        { id: "haiku", display_name: "Claude Haiku (CLI alias)", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: false }, is_custom: false },
-      ];
-    case "anthropic_api":
-      return [
-        { id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
-        { id: "claude-haiku-4-5", display_name: "Claude Haiku 4.5", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: false }, is_custom: false },
-      ];
-    case "xai_oauth":
-    case "xai_api":
-      return [
-        { id: "grok-4", display_name: "Grok 4", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
-        { id: "grok-3-mini", display_name: "Grok 3 Mini", provider_type: pt, capabilities: { vision: false, json_schema: true, streaming: true, thinking: true }, is_custom: false },
-      ];
-    case "grok_web":
-      return [
-        { id: "grok-web-tab", display_name: "Grok X Tab (Experimental)", provider_type: pt, capabilities: { vision: false, json_schema: false, streaming: false, thinking: false }, is_custom: false },
-      ];
-  }
 }
 
 function defaultStyleGuide(): StyleGuide {
@@ -456,6 +430,23 @@ export const api = {
       models: defaultModelsFor(providerType),
       personal_use_notice: null,
     };
+    s.providers = [...s.providers.filter((p) => p.id !== acct.id), acct];
+    saveMock(s);
+    return acct;
+  },
+  async llmConnectOpenaiCompatible(
+    label: string | null,
+    baseUrl: string,
+    apiKey: string | null,
+    models: string[] | null
+  ): Promise<ProviderAccountView> {
+    if (inTauri()) return normalizeAccount(await call<ProviderAccountView>("llm_connect_openai_compatible", { label, baseUrl, apiKey, models }));
+    const base = baseUrl.trim();
+    if (!/^https?:\/\//.test(base)) throw new Error("server URL must start with http:// or https://");
+    const s = mockState();
+    const custom = [...(s.providers.find((p) => p.id === "openai_compatible")?.config.custom_models ?? [])];
+    for (const m of models ?? []) { const t = m.trim(); if (t && !custom.includes(t)) custom.push(t); }
+    const acct: ProviderAccountView = { id: "openai_compatible", provider_type: "openai_compatible", label: label?.trim() || "Custom / local server", billing_lane: "api", status: "connected", last_verified_at: new Date().toISOString(), last_error: null, has_secret: Boolean(apiKey?.trim()), config: { custom_models: custom, endpoint_override: base, cli_binary_path: null }, models: defaultModelsFor("openai_compatible"), personal_use_notice: null };
     s.providers = [...s.providers.filter((p) => p.id !== acct.id), acct];
     saveMock(s);
     return acct;

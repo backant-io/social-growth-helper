@@ -1,22 +1,18 @@
 //! Central LLM Router (LLM-01, LLM-08, LLM-11, LLM-12, LLM-13, LLM-14, LLM-17, LLM-21).
 
+use super::accounts::build_provider_for_account;
 use super::catalog;
-use super::providers::{
-    anthropic_api::AnthropicApiProvider, claude_cli::ClaudeCliProvider, grok_web::GrokWebTabProvider,
-    xai_api::XaiApiProvider, xai_oauth::XaiOAuthProvider,
-};
 use super::repo::{self, ProviderAccount, TaskModelRoute, UsageEntry};
 use super::schema::{extract_json_value, validate_json_schema};
 use super::{
     JsonSchemaSpec, LlmError, LlmErrorKind, LlmMessage, LlmProvider, LlmRawResponse, LlmRequest, LlmResponse,
-    ProviderStatus, ProviderType, TaskType,
+    ProviderStatus, TaskType,
 };
 use crate::browser::service::BrowserService;
 use crate::secrets::SecretsService;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
@@ -59,36 +55,6 @@ impl LlmRouter {
         self.providers.lock().unwrap().get(account_id).cloned()
     }
 
-    pub fn build_provider_for_account(
-        acct: &ProviderAccount,
-        secrets: Arc<SecretsService>,
-        browser: Arc<BrowserService>,
-    ) -> Arc<dyn LlmProvider> {
-        match acct.provider_type {
-            ProviderType::ClaudeCli => Arc::new(ClaudeCliProvider::new(
-                acct.id.clone(),
-                acct.config.cli_binary_path.as_deref().map(PathBuf::from),
-            )),
-            ProviderType::AnthropicApi => Arc::new(AnthropicApiProvider::new(
-                acct.id.clone(),
-                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
-                secrets,
-            )),
-            ProviderType::XaiOAuth => Arc::new(XaiOAuthProvider::new(
-                acct.id.clone(),
-                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
-                acct.config.endpoint_override.clone(),
-                secrets,
-            )),
-            ProviderType::XaiApi => Arc::new(XaiApiProvider::new(
-                acct.id.clone(),
-                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
-                secrets,
-            )),
-            ProviderType::GrokWeb => Arc::new(GrokWebTabProvider::new(acct.id.clone(), browser)),
-        }
-    }
-
     /// Rebuilds the in-memory provider registry from SQLite `provider_accounts`.
     pub fn sync_from_db(
         &self,
@@ -101,7 +67,7 @@ impl LlmRouter {
         let mut map = self.providers.lock().unwrap();
         map.clear();
         for acct in accounts {
-            let p = Self::build_provider_for_account(&acct, secrets.clone(), browser.clone());
+            let p = build_provider_for_account(&acct, secrets.clone(), browser.clone());
             map.insert(acct.id, p);
         }
         Ok(())
@@ -452,7 +418,7 @@ mod tests {
     use super::*;
     use crate::llm::providers::mock::MockLlmProvider;
     use crate::llm::repo::{ProviderAccountConfig, TaskModelRoutePatch};
-    use crate::llm::{BillingLane, LlmContentPart, LlmRole, ProviderCapabilities};
+    use crate::llm::{BillingLane, LlmContentPart, LlmRole, ProviderCapabilities, ProviderType};
     use crate::storage::open;
     use serde_json::json;
     use tempfile::tempdir;
