@@ -61,35 +61,41 @@ impl XaiApiProvider {
     }
 
     pub async fn fetch_model_ids(&self) -> Result<Vec<String>, LlmError> {
-        let key = self.load_key()?;
-        let res = self
-            .client
-            .get(format!("{XAI_API_BASE}/models"))
-            .timeout(Duration::from_secs(10))
-            .bearer_auth(&key)
-            .send()
-            .await
-            .map_err(|e| classify_reqwest_error("api.x.ai", &e))?;
-        if !res.status().is_success() {
-            return Err(LlmError::new(
-                LlmErrorKind::ProviderDown,
-                format!("xAI /models returned HTTP {}", res.status()),
-            ));
-        }
-        let v: Value = res
-            .json()
-            .await
-            .map_err(|e| LlmError::new(LlmErrorKind::ProviderDown, e.to_string()))?;
-        let ids = v["data"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(ids)
+        fetch_xai_models(&self.client, XAI_API_BASE, &self.load_key()?).await
     }
+}
+
+pub(super) async fn fetch_xai_models(client: &Client, base: &str, bearer: &str) -> Result<Vec<String>, LlmError> {
+    let res = client
+        .get(format!("{}/models", base.trim_end_matches('/')))
+        .timeout(Duration::from_secs(10))
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .map_err(|e| classify_reqwest_error(base, &e))?;
+    if !res.status().is_success() {
+        return Err(LlmError::new(
+            LlmErrorKind::ProviderDown,
+            format!("xAI /models returned HTTP {}", res.status()),
+        ));
+    }
+    let body: Value = res
+        .json()
+        .await
+        .map_err(|e| LlmError::new(LlmErrorKind::ProviderDown, format!("bad xAI /models JSON: {e}")))?;
+    let ids: Vec<String> = body["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if ids.is_empty() {
+        return Err(LlmError::new(LlmErrorKind::ProviderDown, "xAI returned no model IDs"));
+    }
+    Ok(ids)
 }
 
 #[async_trait]

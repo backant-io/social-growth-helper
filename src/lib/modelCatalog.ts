@@ -1,4 +1,4 @@
-import type { ModelInfo, ProviderAccountView, ProviderCapabilities } from "./types";
+import type { ModelInfo, ProviderAccountView, ProviderCapabilities, ProviderType } from "./types";
 
 type RawModel = Partial<ModelInfo> & { label?: string; custom?: boolean };
 type RawAccount = Omit<ProviderAccountView, "models"> & { models?: RawModel[] | null };
@@ -68,4 +68,32 @@ export function buildModelOptions({ providers, selected, requireVision = false, 
     out.push({ value: current, label: `${acct?.label ?? "Disconnected provider"} · ${selected.modelId} (not in list)`, disabled: false });
   }
   return out;
+}
+
+export function defaultModelsFor(pt: ProviderType): ModelInfo[] {
+  switch (pt) {
+    case "claude_cli":
+      return [
+        { id: "sonnet", display_name: "Claude Sonnet (CLI alias)", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
+        { id: "opus", display_name: "Claude Opus (CLI alias)", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
+        { id: "haiku", display_name: "Claude Haiku (CLI alias)", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: false }, is_custom: false },
+      ];
+    case "anthropic_api":
+      return [
+        { id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
+        { id: "claude-haiku-4-5", display_name: "Claude Haiku 4.5", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: false }, is_custom: false },
+      ];
+    case "xai_oauth":
+    case "xai_api":
+      return [
+        { id: "grok-4", display_name: "Grok 4", provider_type: pt, capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false },
+        { id: "grok-3-mini", display_name: "Grok 3 Mini", provider_type: pt, capabilities: { vision: false, json_schema: true, streaming: true, thinking: true }, is_custom: false },
+      ];
+    case "grok_web":
+      return [
+        { id: "grok-web-tab", display_name: "Grok X Tab (Experimental)", provider_type: pt, capabilities: { vision: false, json_schema: false, streaming: false, thinking: false }, is_custom: false },
+      ];
+    case "openai_compatible":
+      return [];
+  }
 }

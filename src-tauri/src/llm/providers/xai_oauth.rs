@@ -306,6 +306,11 @@ impl XaiOAuthProvider {
         Ok(tokens)
     }
 
+    pub async fn fetch_model_ids(&self) -> Result<Vec<String>, LlmError> {
+        let tokens = self.valid_tokens().await?;
+        super::xai_api::fetch_xai_models(&self.client, self.effective_base(&tokens), &tokens.access_token).await
+    }
+
     fn effective_base<'a>(&'a self, tokens: &'a StoredOAuthTokens) -> &'a str {
         self.endpoint_override
             .as_deref()
