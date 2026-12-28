@@ -212,7 +212,7 @@ mod tests {
             uses: measured,
             measured,
             hits,
-            hit_rate: (measured >= 3).then(|| hits as f64 / measured as f64),
+            hit_rate: (measured >= 3).then_some(hits as f64 / measured as f64),
             suggest_retire: false,
             retired,
         }
