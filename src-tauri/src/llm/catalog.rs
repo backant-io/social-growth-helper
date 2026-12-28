@@ -154,7 +154,7 @@ pub fn infer_capabilities(provider_type: ProviderType, model_id: &str) -> Provid
             thinking: true,
         },
         ProviderType::OpenAiCompatible => ProviderCapabilities {
-            vision: false,
+            vision: true,
             json_schema: true,
             streaming: false,
             thinking: false,

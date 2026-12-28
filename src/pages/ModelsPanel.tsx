@@ -247,7 +247,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
         {def.type === "openai_compatible" && (
           <>
             <p className={`text-xs ${muted}`}>
-              Any OpenAI-compatible server: Ollama, vLLM, llama.cpp, LM Studio, or your own gateway. Local servers need no API key. Text only: vision tasks stay with a vision provider.
+              Any OpenAI-compatible server: Ollama, vLLM, llama.cpp, LM Studio, or your own gateway. Local servers need no API key. Vision support depends on the server model.
             </p>
             <div className="flex flex-wrap gap-2">
               <input aria-label="Server URL" className={`${input} min-w-[14rem] flex-1`} placeholder="http://127.0.0.1:18080/v1" value={customUrlValue} onChange={(e) => setCustomUrl(e.target.value)} />
