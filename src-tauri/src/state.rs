@@ -4,6 +4,7 @@ use crate::browser::service::BrowserService;
 use crate::formats::llm::StructuredLlm;
 use crate::formats::router_llm::RouterLlm;
 use crate::lifecycle::JobRegistry;
+use crate::llm::catalog::RemoteModels;
 use crate::llm::router::LlmRouter;
 use crate::secrets::SecretsService;
 use rusqlite::Connection;
@@ -76,7 +77,7 @@ pub struct AppState {
     pub llm: Arc<dyn StructuredLlm>,
     pub quit_approved: AtomicBool,
     /// Model ids fetched live from each provider API (account id to ids). Merged into the catalogue.
-    pub remote_models: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub remote_models: Mutex<std::collections::HashMap<String, RemoteModels>>,
 }
 
 impl AppState {

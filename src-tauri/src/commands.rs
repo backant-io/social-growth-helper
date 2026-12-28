@@ -821,7 +821,8 @@ fn to_account_view(state: &AppState, acct: ProviderAccount, remote_models: &[Str
         .keychain_ref
         .as_deref()
         .is_some_and(|k| !k.trim().is_empty());
-    let cached = state.remote_models.lock().unwrap().get(&acct.id).cloned().unwrap_or_default();
+    let cached = state.remote_models.lock().unwrap_or_else(|e| e.into_inner())
+        .get(&acct.id).map(|entry| entry.ids.clone()).unwrap_or_default();
     let remote = if remote_models.is_empty() { cached.as_slice() } else { remote_models };
     let models = catalog::merge_catalog(acct.provider_type, remote, &acct.config.custom_models);
     let personal_use_notice = (acct.provider_type == ProviderType::ClaudeCli)
@@ -1137,6 +1138,7 @@ pub async fn llm_xai_oauth_poll(
             let db = state.db.lock().unwrap();
             llm_repo::upsert_provider_account(&db, &acct)?;
         }
+        state.remote_models.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         sync_router_from_db(&state)?;
         return Ok(XaiOAuthPollResult {
             outcome,
@@ -1172,56 +1174,48 @@ pub async fn llm_health_check_provider(
     Ok(to_account_view(&state, updated, &[]))
 }
 
-async fn refresh_provider_models_inner(
-    state: &AppState,
-    account_id: &str,
-) -> AppResult<Vec<ModelInfo>> {
+#[cfg(test)]
+mod oauth_catalog_tests;
+
+async fn refresh_provider_models_inner(state: &AppState, account_id: &str) -> AppResult<Vec<ModelInfo>> {
     let acct = {
         let db = state.db.lock().unwrap();
         llm_repo::get_provider_account(&db, account_id)?
             .ok_or_else(|| AppError::Validation("provider account not found".into()))?
     };
-    let remote = match acct.provider_type {
-        ProviderType::XaiApi => {
-            let kref = acct
-                .keychain_ref
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| {
-                    AppError::Llm(crate::llm::LlmError::new(
-                        crate::llm::LlmErrorKind::NotLoggedIn,
-                        "no xAI API key stored for this account",
-                    ))
-                })?
-                .to_string();
-            let p = XaiApiProvider::new(acct.id.clone(), kref, state.secrets.clone());
-            p.fetch_model_ids().await.map_err(AppError::Llm)?
-        }
-        ProviderType::AnthropicApi => {
-            let kref = acct
-                .keychain_ref
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| {
-                    AppError::Llm(crate::llm::LlmError::new(
-                        crate::llm::LlmErrorKind::NotLoggedIn,
-                        "no Anthropic API key stored for this account",
-                    ))
-                })?
-                .to_string();
-            let p = AnthropicApiProvider::new(acct.id.clone(), kref, state.secrets.clone());
-            p.fetch_model_ids().await.map_err(AppError::Llm)?
-        }
-        _ => Vec::new(),
+    let secret_ref = |kind: &str| {
+        acct.keychain_ref.as_deref().map(str::trim).filter(|k| !k.is_empty()).ok_or_else(|| {
+            crate::llm::LlmError::new(
+                crate::llm::LlmErrorKind::NotLoggedIn,
+                format!("no {kind} stored for this account"),
+            )
+        })
     };
+    let request_id = crate::util::new_id();
+    state.remote_models.lock().unwrap_or_else(|e| e.into_inner())
+        .entry(acct.id.clone()).or_default().request_id = request_id.clone();
+    let remote = match acct.provider_type {
+        ProviderType::XaiApi => XaiApiProvider::new(account_id, secret_ref("xAI API key")?, state.secrets.clone())
+            .fetch_model_ids().await?,
+        ProviderType::AnthropicApi => AnthropicApiProvider::new(account_id, secret_ref("Anthropic API key")?, state.secrets.clone())
+            .fetch_model_ids().await?,
+        ProviderType::XaiOAuth => xai_oauth::XaiOAuthProvider::new(
+            account_id,
+            secret_ref("xAI OAuth session")?,
+            acct.config.endpoint_override.clone(),
+            state.secrets.clone(),
+        ).fetch_model_ids().await?,
+        ProviderType::ClaudeCli | ProviderType::GrokWeb => Vec::new(),
+    };
+    let mut cache = state.remote_models.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = cache.get_mut(account_id).filter(|entry| entry.request_id == request_id)
+        .ok_or_else(|| AppError::Other("Model refresh superseded".into()))?;
     if !remote.is_empty() {
-        state.remote_models.lock().unwrap().insert(acct.id.clone(), remote.clone());
+        entry.ids = remote;
     }
     Ok(catalog::merge_catalog(
         acct.provider_type,
-        &remote,
+        &entry.ids,
         &acct.config.custom_models,
     ))
 }
@@ -1255,6 +1249,7 @@ pub fn llm_disconnect_provider(state: State<'_, AppState>, account_id: String) -
         llm_repo::delete_provider_account(&db, &account_id)?;
         a
     };
+    state.remote_models.lock().unwrap_or_else(|e| e.into_inner()).remove(&account_id);
     if let Some(acct) = maybe_acct {
         if let Some(kref) = acct.keychain_ref {
             let _ = state.secrets.remove(&kref);

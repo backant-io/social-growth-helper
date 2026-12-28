@@ -318,6 +318,11 @@ impl XaiOAuthProvider {
                 }
             })
     }
+
+    pub async fn fetch_model_ids(&self) -> Result<Vec<String>, LlmError> {
+        let tokens = self.valid_tokens().await?;
+        super::xai_api::fetch_xai_models(&self.client, self.effective_base(&tokens), &tokens.access_token).await
+    }
 }
 
 pub fn build_openai_chat_payload(req: &LlmRequest) -> Value {

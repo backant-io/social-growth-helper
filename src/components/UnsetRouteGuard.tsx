@@ -11,6 +11,7 @@ interface Props {
   providers: ProviderAccountView[];
   route: TaskModelRoute | undefined;
   onAssigned: () => Promise<void> | void;
+  onProvidersUpdated: () => Promise<void>;
   onGoToSettings?: () => void;
   compact?: boolean;
 }
@@ -22,7 +23,7 @@ const COMPACT_NEED: Partial<Record<TaskType, string>> = {
 };
 
 /** Shown while a task has no model. One click applies the recommended model; never substitutes silently. */
-export function UnsetRouteGuard({ taskType, providers, route, onAssigned, onGoToSettings, compact = false }: Props) {
+export function UnsetRouteGuard({ taskType, providers, route, onAssigned, onProvidersUpdated, onGoToSettings, compact = false }: Props) {
   const meta = TASK_METAS.find((t) => t.id === taskType)!;
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -71,7 +72,7 @@ export function UnsetRouteGuard({ taskType, providers, route, onAssigned, onGoTo
   );
   const picker = picking && connected.length > 0 && (
     <div className="mt-3">
-      <ModelPicker providers={connected} value={{ providerAccountId: null, modelId: null }} requireVision={meta.requiresVision} compact ariaLabel={`Choose model for ${meta.label}`} onProvidersUpdated={onAssigned} onChange={(sel) => void assign(sel)} />
+      <ModelPicker providers={connected} value={{ providerAccountId: null, modelId: null }} requireVision={meta.requiresVision} compact ariaLabel={`Choose model for ${meta.label}`} onProvidersUpdated={onProvidersUpdated} onChange={(sel) => void assign(sel)} />
     </div>
   );
 

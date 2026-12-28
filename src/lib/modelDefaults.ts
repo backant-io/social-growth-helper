@@ -115,7 +115,10 @@ export function commonRoute(routes: TaskModelRoute[]): { providerAccountId: stri
   return { providerAccountId: best.slice(0, i), modelId: best.slice(i + 2) };
 }
 
-/** Pull live model lists from connected API-key providers (or just one provider when `onlyProviderId` is given). A failure keeps the built-in list and is reported, not thrown. */
+export function hasLiveCatalog(p: ProviderAccountView): boolean {
+  return p.status === "connected" && (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "xai_oauth");
+}
+
 export async function refreshLiveModels(
   providers: ProviderAccountView[],
   onlyProviderId?: string,
@@ -124,17 +127,12 @@ export async function refreshLiveModels(
   const errors: Record<string, string> = {};
   await Promise.all(
     providers
-      .filter(
-        (p) =>
-          (p.provider_type === "anthropic_api" || p.provider_type === "xai_api") &&
-          p.status === "connected" &&
-          (!onlyProviderId || p.id === onlyProviderId),
-      )
+      .filter((p) => hasLiveCatalog(p) && (!onlyProviderId || p.id === onlyProviderId))
       .map(async (p) => {
         try {
           fetched[p.id] = (await api.llmRefreshProviderModels(p.id)).length;
         } catch (e) {
-          errors[p.id] = (e as Error).message;
+          errors[p.id] = e instanceof Error ? e.message : String(e);
         }
       }),
   );
@@ -142,15 +140,17 @@ export async function refreshLiveModels(
 }
 
 /** Called after a provider connects: refresh live models for that provider only, then give every unset task a sensible model. */
-export async function autoAssignDefaults(onlyProviderId?: string): Promise<{ assigned: number; label: string | null }> {
+export async function autoAssignDefaults(onlyProviderId?: string) {
   let providers = await api.llmListProviders();
+  let usingFallback = false;
   if (onlyProviderId) {
-    await refreshLiveModels(providers, onlyProviderId);
+    const { errors } = await refreshLiveModels(providers, onlyProviderId);
+    usingFallback = onlyProviderId in errors;
     providers = await api.llmListProviders();
   }
   const routes = await api.llmListTaskRoutes();
   const patches = recommendRoutes(providers, routes);
   for (const p of patches) await api.llmSaveTaskRoute(p);
   const first = patches[0] ? providers.flatMap((a) => a.models.map((m) => ({ a, m }))).find((x) => x.a.id === patches[0].provider_account_id && x.m.id === patches[0].model_id) : null;
-  return { assigned: patches.length, label: first ? `${first.m.display_name}` : null };
+  return { assigned: patches.length, label: first ? `${first.m.display_name}` : null, usingFallback };
 }

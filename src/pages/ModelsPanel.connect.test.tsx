@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
 import type { ProviderAccountView, TaskType } from "../lib/types";
 import { useLoaded } from "../lib/useLoaded";
-import { clearElementsOnly, clearScreen, find, press, show, type } from "../test/screen";
+import { clearElementsOnly, clearScreen, find, key, press, show, type } from "../test/screen";
 import { loadModels, ModelsPanel } from "./ModelsPanel";
 
 const REJECTED = "Anthropic API key was rejected (HTTP 401/403)";
@@ -67,7 +67,7 @@ it("says that a connected account is ready", async () => {
   expect(text()).toContain("Ready.");
 });
 
-describe("a different action that fails", () => {
+describe("connected models", () => {
   function Connected() {
     const models = useLoaded(loadModels);
     return models.value && <ModelsPanel {...models.value} offline={false} onChanged={models.reload} />;
@@ -83,6 +83,53 @@ describe("a different action that fails", () => {
     if (!found) throw new Error(`There is no route for ${task}.`);
     return found;
   }
+
+  it("refreshes SuperGrok on approval and picker open without losing choices or pending edits", async () => {
+    const refresh = vi.spyOn(api, "llmRefreshProviderModels");
+    const picker = (label: string) => {
+      const field = document.querySelector<HTMLSelectElement>(`select[aria-label^="${label}"]`);
+      if (!field) throw new Error(`Missing picker: ${label}`);
+      return field;
+    };
+    await show(<Connected />);
+    await openRow("SuperGrok");
+    await press("button", "Start sign-in");
+    expect(refresh).not.toHaveBeenCalled();
+    await press("button", "I approved it");
+    expect(refresh.mock.calls).toEqual([["xai_oauth"]]);
+    expect(text()).toContain("Fetch live models");
+    const saved = await api.llmListTaskRoutes();
+    const selected = picker("Default model").value;
+    const fallback = picker("Fallback model");
+    await act(async () => {
+      fallback.value = selected;
+      fallback.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await api.llmAddCustomModel("xai_oauth", "grok-new");
+    await act(async () => {
+      picker("Default model").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(picker("Default model").textContent).toContain("grok-new");
+    expect(picker("Default model").value).toBe(selected);
+    expect(picker("Fallback model").value).toBe(selected);
+    refresh.mockRejectedValueOnce(new Error("Offline"));
+    await key(picker("Fallback model"), { key: " " });
+    expect(refresh.mock.calls).toEqual([["xai_oauth"], ["xai_oauth"], ["xai_oauth"]]);
+    expect(picker("Fallback model").textContent).toContain("grok-new");
+    expect(await api.llmListTaskRoutes()).toEqual(saved);
+    await press("button", "Save", fallback.form ?? undefined);
+    expect((await api.llmListTaskRoutes()).some((r) => r.fallback_account_id === "xai_oauth")).toBe(true);
+  });
+
+  it("keeps the connection and reports fallback when the initial OAuth catalog is unavailable", async () => {
+    vi.spyOn(api, "llmRefreshProviderModels").mockRejectedValueOnce(new Error("Offline"));
+    await show(<Connected />);
+    await openRow("SuperGrok");
+    await press("button", "Start sign-in");
+    await press("button", "I approved it");
+    expect(text()).toContain("Connected. Could not refresh models.");
+    expect(document.querySelector('select[aria-label="Default model"]')?.textContent).toContain("Grok");
+  });
 
   it("shows its reason near its button and not in the open row of a provider", async () => {
     await showConnected();

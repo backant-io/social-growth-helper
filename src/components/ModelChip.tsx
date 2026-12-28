@@ -9,10 +9,11 @@ interface Props {
   providers: ProviderAccountView[];
   route: TaskModelRoute | undefined;
   onChanged: () => Promise<void> | void;
+  onProvidersUpdated: () => Promise<void>;
 }
 
 /** One quiet line showing the model a task uses. Picking another model saves immediately. */
-export function ModelChip({ taskType, providers, route, onChanged }: Props) {
+export function ModelChip({ taskType, providers, route, onChanged, onProvidersUpdated }: Props) {
   const meta = TASK_METAS.find((t) => t.id === taskType)!;
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +39,7 @@ export function ModelChip({ taskType, providers, route, onChanged }: Props) {
             requireVision={meta.requiresVision}
             compact
             ariaLabel={`Choose model for ${meta.label}`}
-            onProvidersUpdated={onChanged}
+            onProvidersUpdated={onProvidersUpdated}
             onChange={async (sel) => {
               if (!sel.providerAccountId || !sel.modelId) return;
               setError(null);
