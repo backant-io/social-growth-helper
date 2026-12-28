@@ -2,6 +2,8 @@
 
 pub mod accounts;
 pub mod catalog;
+#[cfg(test)]
+mod oauth_catalog_tests;
 pub mod phase3_bridge;
 pub mod prompts;
 pub mod providers;

@@ -502,8 +502,14 @@ export const api = {
   },
   async llmRefreshProviderModels(accountId: string): Promise<ModelInfo[]> {
     if (inTauri()) return normalizeModels(await call<ModelInfo[]>("llm_refresh_provider_models", { accountId }));
-    const p = mockState().providers.find((x) => x.id === accountId);
-    return p ? p.models : [];
+    const s = mockState();
+    const p = s.providers.find((x) => x.id === accountId);
+    if (!p) return [];
+    if (p.provider_type === "xai_oauth" && !p.models.some((m) => m.id === "grok-live")) {
+      p.models = [...p.models, { id: "grok-live", display_name: "grok-live", provider_type: "xai_oauth", capabilities: { vision: true, json_schema: true, streaming: true, thinking: true }, is_custom: false }];
+      saveMock(s);
+    }
+    return p.models;
   },
   async llmAddCustomModel(accountId: string, modelId: string): Promise<ProviderAccountView> {
     if (inTauri()) return normalizeAccount(await call<ProviderAccountView>("llm_add_custom_model", { accountId, modelId }));

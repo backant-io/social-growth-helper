@@ -121,7 +121,6 @@ export function hasLiveCatalog(p: ProviderAccountView): boolean {
   return p.status === "connected" && (p.provider_type === "anthropic_api" || p.provider_type === "xai_api" || p.provider_type === "xai_oauth" || p.provider_type === "openai_compatible");
 }
 
-/** Pull live model lists from connected providers that expose /models. A failure keeps the last good list, or the built-in list, and is reported rather than thrown. */
 export async function refreshLiveModels(
   providers: ProviderAccountView[],
   onlyProviderId?: string,

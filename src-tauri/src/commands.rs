@@ -851,7 +851,7 @@ pub(crate) fn sync_router_from_db(state: &AppState) -> AppResult<()> {
         .map_err(AppError::Llm)
 }
 
-fn list_provider_views(state: &AppState) -> AppResult<Vec<ProviderAccountView>> {
+pub(crate) fn list_provider_views(state: &AppState) -> AppResult<Vec<ProviderAccountView>> {
     let accounts = {
         let db = state.db.lock().unwrap();
         llm_repo::list_provider_accounts(&db)?
