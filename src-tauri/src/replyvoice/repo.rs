@@ -26,7 +26,7 @@ pub struct ReplyFormat {
 impl ReplyFormat {
     /// Share of measured replies that hit, once enough are measured to say anything.
     pub fn hit_rate(&self) -> Option<f64> {
-        (self.measured as usize >= MIN_MEASURED).then(|| self.hits as f64 / self.measured as f64)
+        (self.measured as usize >= MIN_MEASURED).then_some(self.hits as f64 / self.measured as f64)
     }
 
     /// Several measured replies and not one hit: worth a quiet "consider retiring".
