@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { btnGhost, btnPrimary, input, muted } from "../../components/ui";
+import { inTauri } from "../../lib/api";
+import { creatorApi } from "../../lib/creatorApi";
 import type { WhatWorked } from "../../lib/growth";
 import { growthApi } from "../../lib/growthApi";
 import { researchApi, type Learned, type LearnedFrom, type MetaStat, type ResearchApi, type ResearchRun, type TemplateStat } from "../../lib/researchApi";
@@ -332,6 +334,7 @@ export function ResearchView({
     try {
       setRun(await api.run(topic));
       setLearned(await api.learned());
+      if (!inTauri()) await creatorApi().extractPending();
     } catch (e) {
       setError(message(e));
     } finally {

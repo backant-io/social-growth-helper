@@ -525,6 +525,18 @@ export interface ScanSummary {
   new_candidates: number;
 }
 
+export interface FindViralSummary {
+  harvested: number;
+  searched: string[];
+  posts_read: number;
+  new_candidates: number;
+  created: number;
+  merged: number;
+  pending: number;
+  stopped_reason: string | null;
+  message: string;
+}
+
 export interface CreatorSettings {
   similarity_threshold: number;
   max_chars: number;

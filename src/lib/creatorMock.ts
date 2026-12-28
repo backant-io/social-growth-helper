@@ -1,5 +1,5 @@
 import type { CreatorApi } from "./creatorApi";
-import type { BestTimeSuggestion, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
+import type { BestTimeSuggestion, FindViralSummary, FormatBlueprint, FormatCandidate, FormatRecord, OgcDraft, PostQueueItem, SavedComposeDraft, ViralThresholds, WatchEntry } from "./types";
 
 let seq = 0;
 const id = (p: string) => `${p}-${++seq}`;
@@ -121,24 +121,27 @@ export function createMockCreator(): CreatorApi {
   const extractOne = (cid: string) => {
     const c = candidates.find((x) => x.id === cid);
     if (!c) throw new Error("that post is no longer in your list");
-    const f = record(
-      {
-        ...seedBlueprint,
-        name: "Lesson nobody tells you",
-        archetype: "story_lesson",
-        hook_formula: "Open with what you did, then the lesson nobody tells you",
-        skeleton: "I spent {time} {doing}. Here is what nobody tells you: {lesson}.",
-        slots: [
-          { key: "time", label: "How long", hint: "" },
-          { key: "doing", label: "What you did", hint: "" },
-          { key: "lesson", label: "The lesson", hint: "" },
-        ],
-      },
-      { example_texts: [c.text], observed_win_rate: 0.38 },
-    );
-    formats = [f, ...formats];
+    const existing = formats.find((f) => f.name === "Lesson nobody tells you" && f.status === "active");
+    const f = existing
+      ? { ...existing, observation_count: existing.observation_count + 1, example_texts: [...existing.example_texts, c.text].slice(0, 5), updated_at: now() }
+      : record(
+          {
+            ...seedBlueprint,
+            name: "Lesson nobody tells you",
+            archetype: "story_lesson",
+            hook_formula: "Open with what you did, then the lesson nobody tells you",
+            skeleton: "I spent {time} {doing}. Here is what nobody tells you: {lesson}.",
+            slots: [
+              { key: "time", label: "How long", hint: "" },
+              { key: "doing", label: "What you did", hint: "" },
+              { key: "lesson", label: "The lesson", hint: "" },
+            ],
+          },
+          { example_texts: [c.text], observed_win_rate: 0.38 },
+        );
+    formats = existing ? formats.map((x) => (x.id === f.id ? f : x)) : [f, ...formats];
     candidates = candidates.map((x) => (x.id === cid ? { ...x, status: "extracted", format_id: f.id } : x));
-    return { candidate_id: cid, format: f, merged: false, similarity: null };
+    return { candidate_id: cid, format: f, merged: Boolean(existing), similarity: existing ? 1 : null };
   };
   const find = (draftId: string) => {
     const d = drafts.find((x) => x.id === draftId);
@@ -170,12 +173,19 @@ export function createMockCreator(): CreatorApi {
     extract: async (cid) => extractOne(cid),
     extractPending: async () => {
       const pending = candidates.filter((c) => c.status === "pending");
-      pending.forEach((c) => extractOne(c.id));
-      return { created: pending.length, merged: 0, failed: 0, stopped_reason: null };
+      let created = 0;
+      let merged = 0;
+      pending.forEach((c) => {
+        if (extractOne(c.id).merged) merged += 1;
+        else created += 1;
+      });
+      return { created, merged, failed: 0, stopped_reason: null };
     },
     addPost: async (post) => {
       const m = post.url.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)/);
       if (!m) throw new Error("paste a post link like https://x.com/name/status/123456789");
+      const known = candidates.find((c) => c.platform_post_id === m[2]);
+      if (known) return { verdict: { flagged: false, score: 0, reasons: known.reasons }, candidate: null, already_known: true };
       const c: FormatCandidate = {
         id: id("cand"),
         platform_post_id: m[2],
@@ -215,6 +225,20 @@ export function createMockCreator(): CreatorApi {
     watchScan: async (wid) => {
       const w = watch.find((x) => x.id === wid);
       return { handle: w?.handle ?? "", posts_read: 30, flagged: 0, new_candidates: 0 };
+    },
+    findViral: async (): Promise<FindViralSummary> => {
+      const pending = candidates.filter((c) => c.status === "pending");
+      let created = 0;
+      let merged = 0;
+      pending.forEach((c) => {
+        if (extractOne(c.id).merged) merged += 1;
+        else created += 1;
+      });
+      const message =
+        created + merged > 0
+          ? `Prepared ${created} new ${created === 1 ? "template" : "templates"}${merged ? `, ${merged} matched ${merged === 1 ? "one" : "ones"} you have` : ""}.`
+          : "Checked captured posts. Nothing new went viral.";
+      return { harvested: pending.length, searched: [], posts_read: pending.length, new_candidates: pending.length, created, merged, pending: 0, stopped_reason: null, message };
     },
     settings: async () => settings,
     saveSettings: async (s) => (settings = s),

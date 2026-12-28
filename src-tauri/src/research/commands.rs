@@ -15,7 +15,9 @@ pub fn research_last(state: State<'_, AppState>) -> AppResult<Option<ResearchRun
 #[tauri::command]
 pub async fn research_run(state: State<'_, AppState>, topic: String) -> AppResult<ResearchRun> {
     let _job = state.jobs.register("Researching what works in your niche");
-    super::run(&state.db, &state.profile_id, state.llm.as_ref(), &topic).await
+    let run = super::run(&state.db, &state.profile_id, state.llm.as_ref(), &topic).await?;
+    crate::formats::find::harvest_and_prepare(&state.db, &state.profile_id, state.llm.as_ref()).await?;
+    Ok(run)
 }
 
 #[tauri::command]

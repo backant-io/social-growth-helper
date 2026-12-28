@@ -49,6 +49,7 @@ export function templateStat(f: Pick<FormatRecord, "personal_win_rate" | "observ
 interface Props {
   locked: boolean;
   pendingPosts: number;
+  refreshKey?: number;
   request: ComposeRequest | null;
   onRequestHandled: () => void;
   onFindViral: () => void;
@@ -58,7 +59,7 @@ interface Props {
   onHomeChanged?: () => void;
 }
 
-export function ComposeView({ locked, pendingPosts, request, onRequestHandled, onFindViral, onCreateTemplates, onWatchReplies, onWriteIdle, onHomeChanged }: Props) {
+export function ComposeView({ locked, pendingPosts, refreshKey = 0, request, onRequestHandled, onFindViral, onCreateTemplates, onWatchReplies, onWriteIdle, onHomeChanged }: Props) {
   const capi = creatorApi();
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [sort, setSort] = useState<FormatSort>("working");
@@ -95,7 +96,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
 
   useEffect(() => {
     loadFormats().catch((e) => setError(message(e)));
-  }, [loadFormats]);
+  }, [loadFormats, refreshKey]);
 
   useEffect(() => {
     Promise.all([capi.drafts(), capi.settings(), capi.queueList(), capi.savesList()])
@@ -439,7 +440,7 @@ export function ComposeView({ locked, pendingPosts, request, onRequestHandled, o
       <>
         <div className="space-y-3">
           <p className="text-sm font-medium">No templates yet</p>
-          <p className={`text-sm ${muted}`}>Scout a feed or scan a few creators you admire to turn their best posts into templates.</p>
+          <p className={`text-sm ${muted}`}>Search posts, run Scout, or scan Library to turn viral formats into templates.</p>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className={btnPrimary} onClick={onFindViral}>
               Find viral formats

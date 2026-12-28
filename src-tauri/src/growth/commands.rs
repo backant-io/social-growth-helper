@@ -237,8 +237,14 @@ pub async fn growth_library_search(
     let vision = p3.completion();
     match super::library_read::search_posts(&app, &state, &p3.kill, Some(&*vision), &kind).await {
         Ok(posts) => {
+            {
+                let db = state.db.lock().unwrap();
+                super::library_recover::heal_saved(&db, &state.profile_id)?;
+                let thresholds = crate::formats::repo::get_thresholds(&db)?;
+                crate::formats::find::consider_scanned(&db, &state.profile_id, &posts, crate::formats::pipeline::PostSource::Manual, &thresholds)?;
+            }
+            crate::formats::find::prepare_templates(&state.db, &state.profile_id, state.llm.as_ref()).await?;
             let db = state.db.lock().unwrap();
-            super::library_recover::heal_saved(&db, &state.profile_id)?;
             let mut hits = library::to_hits(&db, &state.profile_id, posts, &exclude)?;
             super::library_recover::heal_from_hits(&db, &state.profile_id, &hits)?;
             let saved = library::saved_ids(&db, &state.profile_id)?;

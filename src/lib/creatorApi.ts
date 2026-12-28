@@ -17,6 +17,7 @@ import type {
   PostQueueItem,
   Processed,
   SavedComposeDraft,
+  FindViralSummary,
   ScanSummary,
   ViralThresholds,
   WatchEntry,
@@ -38,6 +39,7 @@ export interface CreatorApi {
   watchAdd(handle: string, followers: number | null): Promise<WatchEntry>;
   watchRemove(id: string): Promise<void>;
   watchScan(id: string): Promise<ScanSummary>;
+  findViral(): Promise<FindViralSummary>;
   settings(): Promise<CreatorSettings>;
   saveSettings(s: CreatorSettings): Promise<CreatorSettings>;
   matchFormats(topic: string): Promise<FormatMatch[]>;
@@ -91,6 +93,7 @@ const tauriCreator: CreatorApi = {
   watchAdd: (handle, followers) => call("formats_watch_add", { handle, followers }),
   watchRemove: (id) => call("formats_watch_remove", { id }),
   watchScan: (id) => call("formats_watch_scan", { id }),
+  findViral: () => call("formats_find_viral"),
   settings: () => call("creator_get_settings"),
   saveSettings: (settings) => call("creator_save_settings", { settings }),
   matchFormats: (topic) => call("creator_match_formats", { topic }),

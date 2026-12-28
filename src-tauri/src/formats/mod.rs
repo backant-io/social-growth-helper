@@ -7,6 +7,7 @@ pub mod cluster;
 pub mod commands;
 pub mod detect;
 pub mod extract;
+pub mod find;
 pub mod llm;
 pub mod pipeline;
 pub mod repo;

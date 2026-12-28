@@ -98,6 +98,9 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
             activity_pause: if background { ActivityPause::ManualOnly } else { ActivityPause::PageInput },
         };
         run_session(&env, &sid, &params).await;
+        if let Err(e) = crate::formats::find::harvest_and_prepare(&state.db, &state.profile_id, state.llm.as_ref()).await {
+            log::warn!("scout could not prepare viral templates: {e}");
+        }
         if guard.release() {
             crate::tray::refresh_all(&handle);
         }

@@ -188,20 +188,13 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
 
   const findViral = () =>
     run("find", async () => {
-      const list = await capi.watchlist();
-      if (list.length === 0) {
-        setPlace("profiles");
-        setNotice("Watch a few profiles first. Posts Scout finds also show up in Viral posts.");
-        return;
-      }
-      let fresh = 0;
-      for (const [i, w] of list.entries()) {
-        setNotice(`Checking @${w.handle} (${i + 1}/${list.length})…`);
-        fresh += (await capi.watchScan(w.id)).new_candidates;
-      }
+      setNotice("Searching posts for viral formats…");
+      const r = await capi.findViral();
       setViralKey((k) => k + 1);
-      setNotice(fresh > 0 ? `Found ${fresh} new viral ${fresh === 1 ? "post" : "posts"}.` : `Checked ${list.length} ${list.length === 1 ? "profile" : "profiles"}. Nothing new went viral.`);
-      if (fresh > 0) setPlace("viral");
+      await loadHome();
+      setPlace(null);
+      if (r.stopped_reason) setError(r.stopped_reason);
+      setNotice(r.message);
     });
 
   const nextInput = { hot, queue, saveCount, writeIdle, pendingViral: pending, whatWorked, formats, pick, pickCount, profile };
@@ -266,6 +259,7 @@ export function CreatorPage({ locked, onGoToSettings, onOpenAnalytics }: { locke
           <ComposeView
             locked={locked}
             pendingPosts={pending}
+            refreshKey={viralKey}
             request={request}
             onRequestHandled={handled}
             onFindViral={() => void findViral()}
