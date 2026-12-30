@@ -80,8 +80,7 @@ pub async fn creator_assist(
         state.llm.as_ref(),
         &format_id,
         kind,
-        &topic,
-        draft_text.as_deref(),
+        draft_text.as_deref().unwrap_or(&topic),
         &change,
     )
     .await

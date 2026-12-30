@@ -158,22 +158,21 @@ pub async fn generate_assist(
     llm: &dyn StructuredLlm,
     format_id: &str,
     kind: AssistKind,
-    topic: &str,
-    draft_text: Option<&str>,
+    text: &str,
     change: &str,
 ) -> AppResult<Generated> {
-    if kind == AssistKind::Rewrite && draft_text.map(str::trim).unwrap_or("").is_empty() {
+    if kind == AssistKind::Rewrite && text.trim().is_empty() {
         return Err(AppError::Validation("add some draft text before asking for an edit assist".into()));
     }
     let topic = {
-        let trimmed = topic.trim();
+        let trimmed = text.trim();
         if trimmed.is_empty() {
             default_topic(&db.lock().unwrap(), profile_id)
         } else {
             trimmed.to_string()
         }
     };
-    let brief = assist_brief(kind, &topic, draft_text);
+    let brief = assist_brief(kind, &topic, Some(text));
     generate_with_label(db, profile_id, llm, format_id, &brief, kind.label(), change).await
 }
 
@@ -337,7 +336,7 @@ mod tests {
         let m = Mutex::new(conn);
         let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(REPLY), Ok(REPLY)]);
 
-        let hooks = generate_assist(&m, &pid, &llm, &fid, AssistKind::Hooks, "shipping weekly", None, "").await.unwrap();
+        let hooks = generate_assist(&m, &pid, &llm, &fid, AssistKind::Hooks, "shipping weekly", "").await.unwrap();
         assert_eq!(hooks.drafts.len(), 3);
         assert!(hooks.drafts.iter().all(|d| {
             d.status == "variant"
@@ -347,7 +346,7 @@ mod tests {
                 && d.topic_seed == "Hook ideas"
         }));
 
-        let outline = generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, "pricing", None, "").await.unwrap();
+        let outline = generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, "pricing", "").await.unwrap();
         assert!(outline.drafts.iter().all(|d| d.status == "variant" && d.topic_seed == "Thread outline"));
 
         let rewrite = generate_assist(
@@ -356,14 +355,13 @@ mod tests {
             &llm,
             &fid,
             AssistKind::Rewrite,
-            "",
-            Some("Unpopular opinion: hustle culture is wrong."),
+            "Unpopular opinion: hustle culture is wrong.",
             "",
         )
         .await
         .unwrap();
         assert!(rewrite.drafts.iter().all(|d| d.status == "variant" && d.topic_seed == "Edit assist"));
-        assert!(generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some("  "), "").await.is_err());
+        assert!(generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "  ", "").await.is_err());
 
         let reqs = llm.requests.lock().unwrap();
         assert!(reqs[0].user.contains("ONLY the hook"));
@@ -386,11 +384,11 @@ mod tests {
         let long = format!("{} the last word", "a lesson from our own work ".repeat(80));
         let llm = ScriptedLlm::with(vec![Ok(REPLY); 5]);
         for kind in [AssistKind::Hooks, AssistKind::ThreadOutline] {
-            generate_assist(&m, &pid, &llm, &fid, kind, &long, None, "").await.unwrap();
+            generate_assist(&m, &pid, &llm, &fid, kind, &long, "").await.unwrap();
         }
-        generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some(&long), "").await.unwrap();
+        generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, &long, "").await.unwrap();
         generate_variants(&m, &pid, &llm, &fid, &long, "").await.unwrap();
-        generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, &"x".repeat(200_000), None, "").await.unwrap();
+        generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, &"x".repeat(200_000), "").await.unwrap();
         let requests = llm.requests.lock().unwrap();
         assert!(requests[..4].iter().all(|r| r.user.contains("the last word")));
         assert!(requests[4].user.chars().count() < 30_000);
