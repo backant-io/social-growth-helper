@@ -3,11 +3,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chromium } from "playwright-core";
+import { webkit } from "playwright-core";
 
 const SUPPORT = path.join(os.homedir(), "Library/Application Support");
 const OWNER_DIRS = [path.join(SUPPORT, "social-growth-helper"), path.join(SUPPORT, "Google/Chrome"), path.join(os.homedir(), ".local/share/social-growth-helper"), path.join(os.homedir(), ".config/google-chrome")];
-const LOCAL_ONLY = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
+const NO_NETWORK = { server: "http://127.0.0.1:9", bypass: "127.0.0.1" };
 
 function ignoreTheNetworkOfThisComputer() {
   Object.defineProperty(Navigator.prototype, "onLine", { get: () => true, configurable: true });
@@ -19,14 +19,21 @@ function listOwnerFiles(profile) {
   const list = pids.trim().split("\n").join(",");
   assert.ok(list, "The process of the test browser is not there");
   const { stdout, error } = spawnSync("lsof", ["-a", "-p", list, "-Fn"], { encoding: "utf8", maxBuffer: 1 << 28 });
-  assert.ok(!error && stdout.includes(profile), "lsof cannot show the files of the test browser");
+  assert.ok(!error && stdout.includes("\nn/"), "lsof cannot show the files of the test browser");
   return stdout.split("\n").filter((line) => OWNER_DIRS.some((dir) => line.startsWith(`n${dir}/`)));
+}
+
+function findHiddenContent() {
+  const dialog = document.querySelector("dialog[open]");
+  const content = dialog?.querySelector("[data-scrolls]");
+  const hasRoom = dialog?.getBoundingClientRect().height < window.innerHeight * 0.85;
+  return content && hasRoom && content.scrollHeight > content.clientHeight + 1 ? `The dialog shows ${content.clientHeight} of ${content.scrollHeight} px of its content` : null;
 }
 
 export async function openApp({ url, dir }) {
   fs.mkdirSync(dir, { recursive: true });
-  const profile = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "sgh-verify-chrome-"));
-  const context = await chromium.launchPersistentContext(profile, { channel: "chrome", headless: true, args: [LOCAL_ONLY], viewport: { width: 1280, height: 900 } });
+  const profile = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "sgh-verify-webkit-"));
+  const context = await webkit.launchPersistentContext(profile, { headless: true, proxy: NO_NETWORK, viewport: { width: 1280, height: 900 } });
   const page = context.pages()[0];
   page.setDefaultTimeout(10_000);
   const notes = [];
@@ -53,6 +60,7 @@ export async function openApp({ url, dir }) {
       await page.screenshot({ path: `${file}.png`, animations: "disabled" });
       fs.writeFileSync(`${file}.aria.txt`, await page.locator("body").ariaSnapshot());
       note(`saved: ${path.basename(file)}`);
+      assert.equal(await page.evaluate(findHiddenContent), null, name);
     },
     open: (section) => page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: section }).click(),
     checkIsolation() {

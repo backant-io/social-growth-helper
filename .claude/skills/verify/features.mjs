@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { driveAnalytics } from "./analytics.mjs";
 import { checkKeyboard, readLook } from "./look.mjs";
-import { button, finishSetup, heading, NICHE, readTheList, tab } from "./page.mjs";
+import { button, finishSetup, heading, NICHE, readTheList, TAB, tab } from "./page.mjs";
 
 const LONG_LINK = `https://example.com/${"abcdefghij".repeat(15)}`;
 const POST = "Local-first apps start fast because no server is in the way.";
@@ -378,7 +378,7 @@ async function driveScout(app) {
   await reply.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("I my own words.");
-  await page.keyboard.press("Home");
+  await page.keyboard.press("Meta+ArrowLeft");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.type(" typed");
   await page.keyboard.press("ControlOrMeta+1");
@@ -538,7 +538,7 @@ async function driveKeyboard(app) {
   const dialog = page.getByRole("dialog", { name: "Post this to X?" });
   await dialog.waitFor();
   assert.equal(await focused(), "Post", "The confirmation has no focus");
-  await press("Shift+Tab");
+  await press(`Shift+${TAB}`);
   assert.equal(await focused(), "Back", "The focus leaves the dialog");
   await save("dialog-with-the-keyboard");
   await press("Escape");
@@ -549,11 +549,11 @@ async function driveKeyboard(app) {
   await dialog.waitFor();
   await page.keyboard.up("ControlOrMeta");
   await stillAsks("Cmd+Enter");
-  while ((await focused()) !== "Post") await press("Tab");
+  while ((await focused()) !== "Post") await press(TAB);
   await page.keyboard.down("Enter");
   await dialog.waitFor();
   await stillAsks("Enter on Post");
-  await press("Shift+Tab");
+  await press(`Shift+${TAB}`);
   assert.equal(await focused(), "Queue");
   await press("Enter");
   await page.getByText("In the queue.").waitFor();
@@ -569,7 +569,7 @@ async function driveKeyboard(app) {
 
   await press("ControlOrMeta+5");
   await heading(page, "Discover").waitFor();
-  await press("Tab");
+  await press(TAB);
   assert.ok(await page.evaluate(() => document.querySelector("main").contains(document.activeElement) && document.activeElement.tagName === "BUTTON"), "The first Tab after a shortcut is not in the new page");
 
   await press("ControlOrMeta+2");

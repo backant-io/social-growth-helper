@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 export const NICHE = "local-first software, rust";
 
+export const TAB = "Alt+Tab";
 export const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 export const tab = (page, name) => page.getByRole("tab", { name, exact: true });
 export const readTheList = (page) => page.waitForTimeout(600);

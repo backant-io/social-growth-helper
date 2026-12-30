@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { readLook } from "./look.mjs";
-import { button, finishSetup, tab } from "./page.mjs";
+import { button, finishSetup, TAB, tab } from "./page.mjs";
 
 const CHART_WINDOWS = [[1000, 700], [1100, 780], [1440, 900]];
 
@@ -46,7 +46,7 @@ async function driveCharts({ page, save }) {
     const isInside = () => builder.evaluate((dialog) => dialog.contains(document.activeElement));
     for (let step = 0; step < 12; step++) {
       assert.ok((await isInside()) || (await page.evaluate(() => document.activeElement === document.body)), "The focus goes behind the chart window");
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(TAB);
     }
     await button(builder, "Funnel of impressions by post type").click();
     await builder.getByRole("heading", { name: "Impressions by Post Type" }).waitFor();

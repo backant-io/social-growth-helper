@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { TAB } from "./page.mjs";
 
 const MIN_CONTRAST = 4.5;
 
@@ -84,7 +85,7 @@ export async function checkKeyboard(page, name) {
   });
   assert.ok(count > 0, `${name} has no controls`);
   for (let step = 0; step < FOCUS_LIMIT; step++) {
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(TAB);
     const { left, unmarked } = await page.evaluate(async () => {
       const element = document.activeElement;
       const before = window.controlsToReach.get(element);

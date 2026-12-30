@@ -259,16 +259,24 @@ export function ScoutPage({ startOpen, go, onFinishSetup }: Props) {
 
   const chooseRepost = (item: QueueItem, choice: RepostChoice) => (choice === "quote" ? quoteInstead(idOf(item)) : repost(item));
 
+  const isOnScreen = (_: QueueItem, i: number) => {
+    const { top, bottom, height } = document.getElementById(`scout-card-${i}`)?.getBoundingClientRect() ?? new DOMRect();
+    return Math.min(bottom, window.innerHeight) - Math.max(top, 0) >= Math.min(height, window.innerHeight) / 2;
+  };
+
   const focusCard = (i: number) => {
     if (visible[i]) setSelection({ id: idOf(visible[i]), index: i });
-    document.getElementById(`scout-card-${i}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    document.getElementById(`scout-card-${i}`)?.scrollIntoView({ block: "center" });
   };
 
   useShortcuts((a) => {
-    if (a === "next") focusCard(Math.min(visible.length - 1, selected + 1));
+    if (a === "help" || a === "palette") return false;
+    const seen = visible.findIndex(isOnScreen);
+    if (seen >= 0 && !isOnScreen(visible[selected], selected)) focusCard(seen);
+    else if (a === "next") focusCard(Math.min(visible.length - 1, selected + 1));
     else if (a === "prev") focusCard(Math.max(0, selected - 1));
     else if (a === "dismiss" && selectedId) skipReply(selectedId, visible[selected].draft_text, () => void dismiss(selectedId));
-    else if (a === "open" && visible[selected]) document.querySelector<HTMLElement>(`#scout-card-${selected} textarea`)?.focus();
+    else if (visible[selected]) document.querySelector<HTMLElement>(`#scout-card-${selected} textarea`)?.focus();
     else return false;
   });
 

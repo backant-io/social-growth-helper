@@ -20,7 +20,10 @@ The features and their ids are in [features/README.md](features/README.md). Each
 ## What runs
 
 - `launch` builds the web side of this checkout and serves it on a free local port. Change code, then `stop` and `launch` again: `drive` refuses an old build.
-- `drive` opens Chrome without a window, with a new empty profile, and uses the app as a user. Then it runs the Rust tests of the same feature with a temporary home directory.
+- `drive` opens WebKit without a window, with a new empty profile, and uses the app as a user. The window of the app is WebKit on macOS and Linux, not Chrome. Install it one time: `npx playwright-core install webkit`.
+- The version of `playwright-core` is fixed at 1.58.2 (WebKit 26.0). WebKit 26.6 of Playwright 1.63 hides a layout fault that WebKit 26.6.1 of macOS has: dialogs with 8 px of content. Before you change the version, put `flex-1` back in `Modal` and see the drive fail.
+- `Tab` in the window of the app reaches all controls. The test browser needs `Alt+Tab` for this (`TAB` in `page.mjs`).
+- Then it runs the Rust tests of the same feature with a temporary home directory.
 - Outside Tauri the web side uses its preview data in place of the Rust side. `contract/` checks that both sides agree.
 
 ## Never
