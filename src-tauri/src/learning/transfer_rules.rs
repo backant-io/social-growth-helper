@@ -1,7 +1,7 @@
 use crate::commands::x_post_permalink;
 use crate::creator::drafts::editable;
 use crate::error::{AppError, AppResult};
-use crate::llm::repo::{list_provider_accounts, upsert_provider_account, ProviderAccountConfig};
+use crate::llm::repo::{list_provider_accounts, upsert_provider_account, ProviderAccount, ProviderAccountConfig};
 use crate::llm::ProviderType;
 use crate::storage::{self, MIGRATIONS};
 use rusqlite::Connection;
@@ -98,6 +98,15 @@ fn schema(conn: &Connection) -> AppResult<Vec<String>> {
     let mut stmt = conn.prepare("SELECT quote(type) || quote(name) || quote(tbl_name) || quote(sql) FROM sqlite_master ORDER BY 1")?;
     let objects = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(objects)
+}
+
+pub fn forget_the_connections(export: &Connection) -> AppResult<()> {
+    for account in list_provider_accounts(export)? {
+        let was_selected = account.config.cli_binary_path.is_some();
+        let config = ProviderAccountConfig { endpoint_override: None, cli_binary_path: was_selected.then(String::new), ..account.config };
+        upsert_provider_account(export, &ProviderAccount { keychain_ref: None, status: "needs_key".into(), last_verified_at: None, last_error: None, config, ..account })?;
+    }
+    Ok(())
 }
 
 pub fn forget_what_the_app_opens(conn: &Connection) -> AppResult<Vec<String>> {
@@ -466,6 +475,51 @@ mod tests {
         assert!(account.last_error.unwrap().contains("Enter the address again."));
         let route = crate::llm::repo::get_task_route(&new.conn, crate::llm::TaskType::ReplyDrafting).unwrap();
         assert_eq!((route.provider_account_id.as_deref(), route.model_id.as_deref()), (Some("openai_compatible"), Some("m1")));
+    }
+
+    #[test]
+    fn an_export_has_no_address_and_no_program_and_the_import_asks_for_both() {
+        let old = Computer::with_settings(&[]);
+        old.conn
+            .execute_batch(
+                "INSERT INTO provider_accounts (id, provider_type, label, billing_lane, status, last_error, config_json) VALUES
+                 ('openai_compatible', 'openai_compatible', 'My server', 'api', 'offline', 'No server answers at http://user:hunter-pass@192.168.1.20:8080/v1.',
+                  '{\"custom_models\":[\"m1\"],\"endpoint_override\":\"http://user:hunter-pass@192.168.1.20:8080/v1\",\"cli_binary_path\":null}'),
+                 ('claude_cli', 'claude_cli', 'My CLI', 'subscription', 'connected', NULL,
+                  '{\"custom_models\":[],\"endpoint_override\":null,\"cli_binary_path\":\"/opt/my-tools/claude\"}');",
+            )
+            .unwrap();
+        let file = old.export();
+        let mut data = vec![];
+        zip::ZipArchive::new(File::open(&file).unwrap()).unwrap().by_name("data.db").unwrap().read_to_end(&mut data).unwrap();
+        let data = String::from_utf8_lossy(&data);
+        for private in ["hunter-pass", "192.168.1.20", "my-tools"] {
+            assert!(!data.contains(private), "{private} is in the export");
+        }
+        let warnings = Computer::with_settings(&[]).import(&file).warnings;
+        for again in ["Enter the address of My server again", "Select the program of My CLI again"] {
+            assert!(warnings.iter().any(|w| w.contains(again)), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn after_an_import_claude_code_still_does_the_work_of_the_own_server() {
+        let old = Computer::with_settings(&[]);
+        old.conn
+            .execute_batch(
+                "INSERT INTO provider_accounts (id, provider_type, label, billing_lane, status) VALUES
+                 ('openai_compatible', 'openai_compatible', 'My server', 'api', 'connected'),
+                 ('claude_cli', 'claude_cli', 'My CLI', 'subscription', 'connected'),
+                 ('xai_oauth', 'xai_oauth', 'My Grok', 'subscription', 'connected');
+                 UPDATE task_model_routes SET provider_account_id = 'openai_compatible', model_id = 'm1' WHERE task_type = 'reply_drafting';",
+            )
+            .unwrap();
+        let new = Computer::with_settings(&[]);
+        new.import(&old.export());
+        let route = crate::llm::repo::get_task_route(&new.conn, crate::llm::TaskType::ReplyDrafting).unwrap();
+        let choices = crate::llm::fallback::choices(&route, &list_provider_accounts(&new.conn).unwrap(), None);
+        let accounts: Vec<&str> = choices.iter().map(|choice| choice.account_id.as_str()).collect();
+        assert_eq!(accounts, ["openai_compatible", "claude_cli"], "Claude Code needs no key, SuperGrok needs a new sign-in");
     }
 
     #[test]

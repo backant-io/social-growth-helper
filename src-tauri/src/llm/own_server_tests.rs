@@ -2,13 +2,14 @@ use super::accounts::{connect_openai_compatible, refresh_provider_models_inner};
 use super::fallback::{choices, ModelFix};
 use super::providers::{mock::MockLlmProvider, openai_compat::OpenAiCompatProvider};
 use super::repo::{self, is_on_own_network, ProviderAccount, ProviderAccountConfig, TaskModelRoutePatch};
-use super::router::LlmRouter;
+use super::router::{LlmRouter, RouteOverride};
 use super::*;
 use crate::commands::{list_provider_views, ProviderAccountView};
 use crate::secrets::{MemoryBackend, Platform, SecretsService};
 use crate::state::{AppPaths, AppState};
 use crate::storage;
 use rusqlite::Connection;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -66,7 +67,9 @@ fn app() -> (tempfile::TempDir, AppState) {
     let paths = AppPaths::under(dir.path().into());
     let (db, _) = storage::open(&paths.db_path, &paths.backup_dir).unwrap();
     let profile = storage::repo::ensure_default_profile(&db, "/tmp/p").unwrap();
-    (dir, AppState::new(paths, db, profile))
+    let mut state = AppState::new(paths, db, profile);
+    state.secrets = no_secrets();
+    (dir, state)
 }
 
 async fn connect(state: &AppState, address: &str, typed: &[&str]) -> ProviderAccountView {
@@ -81,6 +84,11 @@ async fn a_server_that_cannot_work_is_never_connected_and_says_why() {
         ((404, "no"), (404, "no"), vec!["qwen4"], "disconnected", "There is no OpenAI-compatible API at"),
         ((200, page), (200, page), vec![], "disconnected", "Correct the address"),
         ((200, r#"{"error":"Unexpected endpoint"}"#), (200, "{}"), vec![], "disconnected", "It usually ends with /v1."),
+        ((200, r#"{"error":"Unexpected endpoint"}"#), (200, "{}"), vec!["qwen4"], "disconnected", "It usually ends with /v1."),
+        ((200, page), (400, QUESTION_IS_EMPTY), vec!["qwen4"], "disconnected", "Correct the address"),
+        ((200, "{}"), (404, r#"{"detail":"Not Found"}"#), vec!["qwen4"], "disconnected", "Correct the address"),
+        ((404, "no"), (404, "<html>our car models</html>"), vec!["qwen4"], "disconnected", "Correct the address"),
+        ((200, r#"{"models":[{"name":"qwen4"}]}"#), (400, QUESTION_IS_EMPTY), vec![], "disconnected", "type the model IDs"),
         ((200, NO_LIST), (400, QUESTION_IS_EMPTY), vec![], "disconnected", "shows no models"),
         ((404, "no"), (400, QUESTION_IS_EMPTY), vec![], "disconnected", "type the model IDs"),
         ((401, NO_KEY), (401, NO_KEY), vec![], "expired", "did not accept the API key"),
@@ -113,6 +121,26 @@ async fn a_server_without_a_model_list_works_with_the_models_that_the_user_typed
     let (_dir, state) = app();
     let view = connect(&state, &answers((404, "no"), (400, QUESTION_IS_EMPTY)).await, &["my-model"]).await;
     assert_eq!((view.status.as_str(), view.models[0].id.as_str(), view.last_error), ("connected", "my-model", None));
+}
+
+#[tokio::test]
+async fn a_model_list_in_a_different_form_does_not_stop_a_server_that_works() {
+    let no_model = r#"{"error":{"message":"model '' not found"}}"#;
+    for (list, chat) in [
+        ((200, r#"[{"id":"qwen4"}]"#), (400, QUESTION_IS_EMPTY)),
+        ((200, r#"{"models":[{"name":"qwen4"}]}"#), (400, QUESTION_IS_EMPTY)),
+        ((200, "{}"), (400, QUESTION_IS_EMPTY)),
+        ((404, "no"), (404, no_model)),
+    ] {
+        let (_dir, state) = app();
+        let view = connect(&state, &answers(list, chat).await, &["my-model"]).await;
+        assert_eq!((view.status.as_str(), view.last_error), ("connected", None), "{list:?} {chat:?}");
+    }
+    let (_dir, state) = app();
+    let bare = r#"[{"id":"qwen4"},{"id":"qwen4-vl"}]"#;
+    assert_eq!(connect(&state, &answers((200, bare), (400, QUESTION_IS_EMPTY)).await, &[]).await.status, "connected");
+    let models = refresh_provider_models_inner(&state, "openai_compatible").await.unwrap();
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["qwen4", "qwen4-vl"]);
 }
 
 #[tokio::test]
@@ -172,6 +200,23 @@ async fn each_failure_of_the_server_has_the_kind_that_the_fallback_knows() {
     let provider = OpenAiCompatProvider::new("own", nobody_listens().await, None, no_secrets());
     let error = provider.complete(&question(TaskType::PostScoring)).await.unwrap_err();
     assert_eq!(error.kind, LlmErrorKind::Offline);
+}
+
+#[tokio::test]
+async fn the_log_never_shows_the_text_that_a_server_repeats_in_its_refusal() {
+    let post = "PRIVATE WORDS of the user ".repeat(20);
+    let vllm = format!("1 validation error: [{{'type': 'text', 'text': '{post}'}}]");
+    for body in [
+        serde_json::json!({ "detail": [{ "type": "missing", "input": [{ "text": post, "type": "text" }] }] }),
+        serde_json::json!({ "detail": [{ "type": "list_type", "input": post }] }),
+        serde_json::json!({ "object": "error", "message": vllm }),
+    ] {
+        let (base, _) = server(move |_, _| (400, body.to_string())).await;
+        let error = OpenAiCompatProvider::new("own", base, None, no_secrets()).complete(&question(TaskType::PostScoring)).await.unwrap_err();
+        assert!(error.message.contains("PRIVATE"), "the user can read the answer of the server: {}", error.message);
+        let line = crate::logging::redact(&format!("WARN Post Scoring failed: {}", error.message));
+        assert!(!line.contains("PRIVATE") && line.contains("returned HTTP 400"), "{line}");
+    }
 }
 
 struct Rig {
@@ -323,4 +368,29 @@ async fn a_text_only_model_never_gets_a_picture_after_the_server_refused_one() {
 
     rig.route(TaskType::BrowserNavigation, ("claude", "sonnet"), None);
     assert!(!rig.accounts_in_order(TaskType::BrowserNavigation).contains(&"own".to_string()));
+}
+
+#[tokio::test]
+async fn after_save_a_model_that_sees_pictures_now_gets_them_again() {
+    let sees_pictures = Arc::new(AtomicBool::new(false));
+    let is_loaded = sees_pictures.clone();
+    let (base, asked) = server(move |path, question| match path {
+        "/v1/models" => (404, "no".into()),
+        _ if question["messages"].is_null() => (400, QUESTION_IS_EMPTY.into()),
+        _ if question.to_string().contains("image_url") && !is_loaded.load(Ordering::SeqCst) => (500, "image input is not supported".into()),
+        _ => (200, ANSWER.into()),
+    })
+    .await;
+    let (_dir, state) = app();
+    connect(&state, &base, &["my-model"]).await;
+    let own = || Some(RouteOverride { provider_account_id: "openai_compatible".into(), model_id: "my-model".into(), reasoning_effort: None, temperature: None });
+    let look = || state.llm_router.complete(&state.db, question_with_picture(TaskType::BrowserNavigation), own());
+    assert_eq!(look().await.unwrap_err().kind, LlmErrorKind::UnsupportedCapability);
+    assert_eq!((look().await.is_err(), asked.lock().unwrap().len()), (true, 1), "the app knows that this model sees no pictures");
+
+    sees_pictures.store(true, Ordering::SeqCst);
+    let saved = connect(&state, &base, &[]).await;
+
+    assert!(saved.models[0].capabilities.vision);
+    assert_eq!(look().await.unwrap().text, "from my server");
 }

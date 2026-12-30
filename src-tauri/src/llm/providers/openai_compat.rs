@@ -28,6 +28,14 @@ pub fn normalize_base_url(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
 }
 
+fn without_login(address: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(address) else { return address.to_string() };
+    match (url.set_username(""), url.set_password(None)) {
+        (Ok(()), Ok(())) => normalize_base_url(url.as_str()),
+        _ => address.to_string(),
+    }
+}
+
 pub struct ServerModel {
     pub id: String,
     pub is_text_only: bool,
@@ -42,7 +50,8 @@ fn server_model(raw: &Value) -> Option<ServerModel> {
 
 pub struct OpenAiCompatProvider {
     account_id: String,
-    base_url: String,
+    address: String,
+    shown_address: String,
     keychain_ref: Option<String>,
     has_typed_models: bool,
     secrets: Arc<SecretsService>,
@@ -61,9 +70,11 @@ impl OpenAiCompatProvider {
             .timeout(Duration::from_secs(300))
             .build()
             .unwrap_or_else(|_| Client::new());
+        let address = normalize_base_url(&base_url.into());
         Self {
             account_id: account_id.into(),
-            base_url: normalize_base_url(&base_url.into()),
+            shown_address: without_login(&address),
+            address,
             keychain_ref,
             has_typed_models: false,
             secrets,
@@ -76,13 +87,17 @@ impl OpenAiCompatProvider {
     }
 
     fn base(&self) -> Result<&str, LlmError> {
-        if self.base_url.is_empty() {
+        if self.shown_address.is_empty() {
             return Err(LlmError::new(
                 LlmErrorKind::InvalidConfig,
                 "No server URL is configured for this provider. Reconnect it with a URL.",
             ));
         }
-        Ok(&self.base_url)
+        Ok(&self.shown_address)
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.address)
     }
 
     fn auth(&self, rb: RequestBuilder) -> RequestBuilder {
@@ -103,16 +118,17 @@ impl OpenAiCompatProvider {
     }
 
     async fn model_list(&self, base: &str) -> Result<Option<Vec<ServerModel>>, LlmError> {
-        let (status, text) = self.ask(base, self.client.get(format!("{base}/models")).timeout(Duration::from_secs(15))).await?;
+        let (status, text) = self.ask(base, self.client.get(self.url("/models")).timeout(Duration::from_secs(15))).await?;
         if has_no_such_path(status) {
             return Ok(None);
         }
         if !is_success(status) {
             return Err(refusal(base, status, &text));
         }
-        let list = serde_json::from_str::<Value>(&text).ok().filter(|body| body["data"].is_array() || body["object"] == "list");
-        let list = list.ok_or_else(|| wrong_address(base))?;
-        Ok(Some(list["data"].as_array().into_iter().flatten().filter_map(server_model).collect()))
+        let body = serde_json::from_str::<Value>(&text).ok().filter(|body| body["error"].is_null()).ok_or_else(|| wrong_address(base))?;
+        let list = body.as_array().or_else(|| body["data"].as_array());
+        let has_list = list.is_some() || body["object"] == "list";
+        Ok(has_list.then(|| list.into_iter().flatten().filter_map(server_model).collect()))
     }
 
     pub async fn fetch_models(&self) -> Result<Vec<ServerModel>, LlmError> {
@@ -127,11 +143,11 @@ impl OpenAiCompatProvider {
     async fn check(&self) -> Result<String, LlmError> {
         let base = self.base()?;
         let list = self.model_list(base).await?;
-        let empty_question = self.client.post(format!("{base}/chat/completions")).timeout(Duration::from_secs(5)).json(&json!({}));
+        let empty_question = self.client.post(self.url("/chat/completions")).timeout(Duration::from_secs(5)).json(&json!({}));
         let answer = self.ask(base, empty_question).await;
         match answer {
             Ok((status @ (401 | 403), text)) => return Err(refusal(base, status, &text)),
-            Ok((status, _)) if list.is_none() && has_no_such_path(status) => return Err(wrong_address(base)),
+            Ok((status, text)) if list.is_none() && has_no_such_path(status) && !is_about_a_model(&text) => return Err(wrong_address(base)),
             Err(e) if list.is_none() => return Err(e),
             Ok(_) | Err(_) => {}
         }
@@ -148,6 +164,10 @@ fn is_success(status: u16) -> bool {
 
 fn has_no_such_path(status: u16) -> bool {
     matches!(status, 404 | 405)
+}
+
+fn is_about_a_model(refusal: &str) -> bool {
+    !refusal.trim_start().starts_with('<') && refusal.to_lowercase().contains("model")
 }
 
 fn wrong_address(base: &str) -> LlmError {
@@ -225,7 +245,7 @@ impl LlmProvider for OpenAiCompatProvider {
         let base = self.base()?;
         let payload = build_openai_chat_payload(req);
         let t0 = Instant::now();
-        let (status, text) = self.ask(base, self.client.post(format!("{base}/chat/completions")).json(&payload)).await?;
+        let (status, text) = self.ask(base, self.client.post(self.url("/chat/completions")).json(&payload)).await?;
         if !is_success(status) {
             return Err(refusal(base, status, &text));
         }
@@ -314,6 +334,17 @@ mod tests {
         p.complete(&req()).await.unwrap();
         let (line_auth, _) = rx.recv().unwrap();
         assert!(line_auth.contains("Bearer sk-local"), "{line_auth}");
+    }
+
+    #[tokio::test]
+    async fn a_login_in_the_address_goes_to_the_server_and_never_into_a_message() {
+        let (base, rx) = serve_once(r#"{"choices":[{"message":{"content":""}}]}"#);
+        let address = base.replace("http://", "http://user:hunter-pass@");
+        let p = OpenAiCompatProvider::new("acc", address, None, test_secrets());
+        let refused = p.complete(&req()).await.unwrap_err().message;
+        assert_eq!(refused, format!("The server at {base} gave an empty answer."));
+        let (line_auth, _) = rx.recv().unwrap();
+        assert!(line_auth.contains("Basic dXNlcjpodW50ZXItcGFzcw=="), "{line_auth}");
     }
 
     #[tokio::test]

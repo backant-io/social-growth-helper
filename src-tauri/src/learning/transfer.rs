@@ -6,7 +6,7 @@
 
 use super::patch::{active_rubric, active_style};
 use super::transfer_rules::{
-    forget_what_the_app_opens, keep_only_the_settings_of_the_user, refuse_other_tables_than_ours, remove_triggers_and_views, replace_the_settings_of_the_user, rows_to_replace, warnings, EXCLUDED,
+    forget_the_connections, forget_what_the_app_opens, keep_only_the_settings_of_the_user, refuse_other_tables_than_ours, remove_triggers_and_views, replace_the_settings_of_the_user, rows_to_replace, warnings, EXCLUDED,
     FIRST_FORMAT_WITH_SETTINGS,
 };
 use super::versions::examples;
@@ -149,7 +149,7 @@ fn has_table(conn: &Connection, table: &str) -> AppResult<bool> {
 
 /// Strips everything that must not travel: keychain refs, machine paths, machine tables.
 fn sanitize(snap: &Connection) -> AppResult<()> {
-    snap.execute("UPDATE provider_accounts SET keychain_ref=NULL, status='needs_key', last_verified_at=NULL", [])?;
+    forget_the_connections(snap)?;
     snap.execute("UPDATE profiles SET browser_profile_dir=''", [])?;
     snap.execute("DELETE FROM app_acknowledgements", [])?;
     keep_only_the_settings_of_the_user(snap)

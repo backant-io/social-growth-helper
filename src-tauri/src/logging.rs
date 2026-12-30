@@ -36,7 +36,7 @@ fn rules() -> &'static Rules {
         )
         .unwrap(),
         quoted_text: Regex::new(
-            r#"(?i)\b(text|draft|body|content|tweet|reply|prompt|message)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*')"#,
+            r#"(?is)\b(text|draft|body|content|tweet|reply|prompt|message|input)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*(?:"|\\?\z)|'[^']*(?:'|\z))"#,
         )
         .unwrap(),
     })
@@ -203,6 +203,9 @@ mod tests {
         assert!(out.contains("text redacted, 28 chars"), "{out}");
         assert!(out.contains("for post 1"));
         assert!(!redact(r#"Draft { body: "secret plans" }"#).contains("secret plans"));
+        for cut in [r#"400: {"text":"secret pla"#, r#"400: {"content":"a \"secret\" plan\"#, "400: [{'text': 'secret pla"] {
+            assert!(!redact(cut).contains("secret"), "{cut} has no end, because the message was cut");
+        }
     }
 
     #[test]

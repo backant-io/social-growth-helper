@@ -27,8 +27,11 @@ impl ModelChoice {
     }
 }
 
-fn needs_the_user_first(status: &str) -> bool {
-    matches!(status, "disconnected" | "needs_login" | "needs_key" | "expired")
+fn needs_the_user_first(account: &ProviderAccount) -> bool {
+    match account.status.as_str() {
+        "needs_key" => account.provider_type != ProviderType::ClaudeCli,
+        status => matches!(status, "disconnected" | "needs_login" | "expired"),
+    }
 }
 
 fn default_model(account: &ProviderAccount, task: TaskType, except: Option<&str>) -> Option<String> {
@@ -44,7 +47,7 @@ fn unattended_choices(primary: &ModelChoice, accounts: &[ProviderAccount], task:
     let mut usable: Vec<&ProviderAccount> = accounts
         .iter()
         .filter(|a| a.provider_type != ProviderType::GrokWeb)
-        .filter(|a| a.id == primary.account_id || (!needs_the_user_first(&a.status) && may_change_to(a)))
+        .filter(|a| a.id == primary.account_id || (!needs_the_user_first(a) && may_change_to(a)))
         .collect();
     usable.sort_by_key(|a| (a.id != primary.account_id, a.costs_per_request()));
     usable

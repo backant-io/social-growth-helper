@@ -187,9 +187,9 @@ pub(crate) async fn connect_openai_compatible(
     let mut cfg = existing.as_ref().map(|a| a.config.clone()).unwrap_or_default();
     if cfg.endpoint_override.as_deref() != Some(base) {
         cfg.server_models.clear();
-        cfg.text_only_models.clear();
         state.remote_models.lock().unwrap().remove(&id);
     }
+    cfg.text_only_models.clear();
     cfg.endpoint_override = Some(base.to_string());
     for m in models.unwrap_or_default() {
         let t = m.trim();
