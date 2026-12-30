@@ -228,7 +228,7 @@ const VERIFIED_PATH = "M12 2.5 14.4 4l2.8-.2 1 2.6 2.4 1.5-.8 2.7.8 2.7-2.4 1.5-
  */
 export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, media = [], url, metrics, signal, signalTitle, badge, children, compact, selected, onSelect, onRepostChoice, reposted, repostBusy }: XPostCardProps) {
   const when = relativeTime(postedAt ?? null);
-  const stats = (["replies", "reposts", "likes", "views", "bookmarks"] as const).flatMap((k) => (metrics?.[k] == null ? [] : [{ k, count: metrics[k] }]));
+  const stats = (["replies", "reposts", "likes", "views", "bookmarks"] as const).flatMap((k) => (metrics?.[k] == null || (k === "views" && metrics[k] === 0) ? [] : [{ k, count: metrics[k] }]));
   const display = name || `@${handle}`;
 
   return (
