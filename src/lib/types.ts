@@ -138,7 +138,7 @@ export const TASK_METAS: TaskMeta[] = [
 
 export type ProviderType = "claude_cli" | "xai_oauth" | "xai_api" | "anthropic_api" | "grok_web" | "openai_compatible";
 export type BillingLane = "subscription" | "api";
-export type ProviderHealth = "connected" | "needs_login" | "expired" | "offline" | "error" | "disconnected";
+export type ProviderHealth = "connected" | "needs_login" | "expired" | "offline" | "error" | "disconnected" | "needs_key";
 
 export interface ProviderCapabilities {
   vision: boolean;

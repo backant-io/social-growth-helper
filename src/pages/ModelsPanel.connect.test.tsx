@@ -89,6 +89,17 @@ describe("the own server of the user", () => {
     expect([field("Server URL").value, field("Model IDs").value]).toEqual([ADDRESS, "qwen4"]);
   });
 
+  it("asks for its address again after an import", async () => {
+    const last_error = "An import does not take the address of a server. Enter the address again.";
+    answerWith("llmConnectOpenaiCompatible", { id: "openai_compatible", provider_type: "openai_compatible", status: "needs_key", last_error });
+    const [account] = await api.llmListProviders();
+    await show(<ModelsPanel compact providers={[account]} routes={[]} offline={false} onChanged={async () => undefined} />);
+    expect(row("Custom server").textContent).toContain("Needs its address again");
+    await openRow("Custom server");
+    expect(alerts()).toEqual([last_error]);
+    expect(field("Server URL").value).toBe("");
+  });
+
   it("does the work after it connects, with the model that the user typed", async () => {
     await show(<Panel />);
     await connectServer(" qwen4 , ");

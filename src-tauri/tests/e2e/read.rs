@@ -131,17 +131,7 @@ pub async fn scout_watched_profiles(d: Desk) {
     assert_eq!(d.x.opened("/cleo_ships").await, 1);
 }
 
-pub async fn analytics(d: Desk) {
-    d.log_in().await;
-    let text = "Numbers that I can follow beat numbers that I like.";
-    let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
-    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await;
-    assert_eq!(shown["status"], "published", "{shown}");
-    let post = d.x.sent_one_time(text).await;
-
-    let state_of_x = d.x.state().await;
-    let stranger = state_of_x["posts"].as_array().expect("the posts of the copy").iter().find(|p| p["handle"] == "dev_dario").expect("a post of a stranger").clone();
-    d.x.set(json!({ "posts": [{ "handle": state_of_x["me"]["handle"], "text": "I use a small script for that.", "reply_to": stranger["id"], "metrics": { "replies": 0, "reposts": 0, "likes": 1, "bookmarks": 0, "views": 25 } }] })).await;
+pub async fn sync(d: &Desk) -> Vec<TickOutcome> {
     let (state, sink) = (d.state(), TauriSink(d.handle().clone()));
     let env = TickEnv { db: &state.db, profile_id: &state.profile_id, fetcher: &*state.publish_browser, healer: None, sink: &sink };
     let mut done = vec![];
@@ -154,7 +144,23 @@ pub async fn analytics(d: Desk) {
             }
         }
     }
+    done
+}
+
+pub async fn analytics(d: Desk) {
+    d.log_in().await;
+    let text = "Numbers that I can follow beat numbers that I like.";
+    let id = d.call("creator_create_blank", json!({ "formatId": null, "text": text })).await["id"].clone();
+    let shown = d.call("creator_publish", json!({ "id": id, "expectedText": text, "expectedMedia": [] })).await;
+    assert_eq!(shown["status"], "published", "{shown}");
+    let post = d.x.sent_one_time(text).await;
+
+    let state_of_x = d.x.state().await;
+    let stranger = state_of_x["posts"].as_array().expect("the posts of the copy").iter().find(|p| p["handle"] == "dev_dario").expect("a post of a stranger").clone();
+    d.x.set(json!({ "posts": [{ "handle": state_of_x["me"]["handle"], "text": "I use a small script for that.", "reply_to": stranger["id"], "metrics": { "replies": 0, "reposts": 0, "likes": 1, "bookmarks": 0, "views": 25 } }] })).await;
+    let done = sync(&d).await;
     assert!(done.contains(&TickOutcome::Synced) && !done.contains(&TickOutcome::Failed), "{done:?}");
+    let state = d.state();
     let db = state.db.lock().unwrap();
     let periods: Vec<(i64, Option<i64>)> = {
         let mut rows = db.prepare("SELECT DISTINCT period_days, impressions FROM analytics_period_snapshots ORDER BY period_days").expect("a query");

@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { creatorApi } from "../lib/creatorApi";
 import type { Generated } from "../lib/types";
 import { compose, resetCompose } from "../pages/write/compose";
 import { learningApi } from "./api";
@@ -75,19 +76,57 @@ describe("Your data", () => {
   };
 
   it.each([
-    ["an import", importFile],
-    ["the deletion", deleteAll],
-  ])("forgets the text of the Write page after %s, also when the AI answers later", async (_, change) => {
+    ["keeps the text of the Write page after an import", importFile, "A text that I typed."],
+    ["forgets the text of the Write page after the deletion", deleteAll, ""],
+  ])("%s, and shows no answer of the AI that comes later", async (_, change, left) => {
     const [{ key }] = compose().get().parts;
-    compose().write(key, "A text for the old data.");
+    compose().write(key, "A text that I typed.");
     let answer = (_result: Generated) => {};
     const make = () => new Promise<Generated>((resolve) => (answer = resolve));
     const begun = compose().begin({ label: "Hook ideas", source: null, asThread: false, make });
     await change();
-    answer({ batch_id: "b", drafts: [] });
+    const late = await creatorApi().createBlank(null, "An answer that comes late.");
+    answer({ batch_id: "b", drafts: [late] });
     await begun;
+    const expected = { parts: [{ text: left }], versions: { kind: "none" }, removed: [] };
+    expect(compose().get()).toMatchObject(expected);
     resetCompose();
-    expect(compose().get()).toMatchObject({ parts: [{ text: "" }], versions: { kind: "none" }, removed: [] });
+    expect(compose().get()).toMatchObject(expected);
+  });
+
+  it("keeps each part of a thread, the earlier text and Undo after an import, and only the link to a draft that is gone goes away", async () => {
+    const creator = creatorApi();
+    const [one, two, three, version] = await Promise.all(["one", "two", "three", "a version of the AI"].map((words) => creator.createBlank(null, words)));
+    const [{ key }] = compose().get().parts;
+    compose().write(key, "My earlier text.");
+    await compose().begin({ label: "Hook ideas", source: null, asThread: false, make: async () => ({ batch_id: "b", drafts: [version] }) });
+    compose().pick(version);
+    await compose().open([one, two, three]);
+    const [, second, third] = compose().get().parts;
+    compose().write(second.key, "two, but better");
+    compose().removePart(third.key);
+    const linksBefore = compose().get().parts.map(({ draft }) => draft?.id);
+    const allDrafts = creator.drafts.bind(creator);
+    vi.spyOn(creator, "drafts").mockImplementation(async (ids) => (await allDrafts(ids)).filter(({ id }) => id === one.id));
+
+    await importFile();
+
+    const { parts, removed, error } = compose().get();
+    expect(linksBefore).toEqual([one.id, two.id]);
+    expect(parts.map(({ text, draft }) => [text, draft?.id])).toEqual([["one", one.id], ["two, but better", undefined]]);
+    expect(removed).toMatchObject([{ kind: "part", parts: [{ text: "three", draft: null }] }]);
+    expect(JSON.stringify(compose().get().versions)).toContain("My earlier text.");
+    expect(JSON.stringify(compose().get().versions)).not.toContain("a version of the AI");
+    expect(error).toBeNull();
+    compose().undo();
+    expect(compose().get().parts.map((part) => part.text)).toEqual(["one", "two, but better", "three"]);
+  });
+
+  it("says before the deletion that the text in Write goes away, and before an import that it stays", async () => {
+    await click("Delete everything");
+    expect(text()).toContain("Removes your drafts, the text that you typed in Write,");
+    await click("Choose a file");
+    expect(host.querySelector("dialog")?.textContent).toContain("The text that you typed in Write stays.");
   });
 
   it("imports nothing after Keep my data or a closed file window", async () => {

@@ -200,9 +200,9 @@ function AppVersion() {
 }
 
 export function SettingsPage({ tab, go, rules, offline, onReplayTour, onReadRules, onResumeSetup, onDataChanged }: Props) {
-  const [dataChanges, setDataChanges] = useState(0);
-  const readFormsAgain = () => {
-    setDataChanges((count) => count + 1);
+  const [dataVersion, setDataVersion] = useState(0);
+  const readAgain = () => {
+    setDataVersion((version) => version + 1);
     onDataChanged();
   };
   return (
@@ -241,7 +241,8 @@ export function SettingsPage({ tab, go, rules, offline, onReplayTour, onReadRule
 
       {tab === "advanced" && (
         <div className="space-y-8">
-          <Fragment key={dataChanges}>
+          <DataPanel onDataChanged={readAgain} />
+          <Fragment key={dataVersion}>
             <UsagePanel />
             <PublishSettings />
             <Disclosure summary="Viral posts, writing and messages">
@@ -251,11 +252,10 @@ export function SettingsPage({ tab, go, rules, offline, onReplayTour, onReadRule
             <LayoutPanel />
             <SecurityPanel />
             <DiagnosticsPanel />
+            <Disclosure summary="Live action check">
+              <Checklist />
+            </Disclosure>
           </Fragment>
-          <DataPanel onDataChanged={readFormsAgain} />
-          <Disclosure summary="Live action check">
-            <Checklist />
-          </Disclosure>
           <AppVersion />
         </div>
       )}

@@ -5,7 +5,10 @@
 //! rules acknowledgement is not carried over, so a new machine asks for it again.
 
 use super::patch::{active_rubric, active_style};
-use super::transfer_rules::{forget_what_the_app_opens, keep_only_the_settings_of_the_user, remove_triggers_and_views, replace_the_settings_of_the_user, rows_to_replace, warnings, EXCLUDED, FIRST_FORMAT_WITH_SETTINGS};
+use super::transfer_rules::{
+    forget_what_the_app_opens, keep_only_the_settings_of_the_user, refuse_other_tables_than_ours, remove_triggers_and_views, replace_the_settings_of_the_user, rows_to_replace, warnings, EXCLUDED,
+    FIRST_FORMAT_WITH_SETTINGS,
+};
 use super::versions::examples;
 use crate::drafts::attempts;
 use crate::error::{AppError, AppResult};
@@ -277,6 +280,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
         remove_triggers_and_views(&snap)?;
         storage::migrate(&mut snap, MIGRATIONS, None)?;
         remove_triggers_and_views(&snap)?;
+        refuse_other_tables_than_ours(&snap)?;
         for t in user_table_names(&snap, "main")? {
             if columns(&snap, "main", &t)?.iter().any(|c| c == "profile_id") {
                 snap.execute(&format!("UPDATE {} SET profile_id=?1", q(&t)), [profile_id])?;
@@ -323,9 +327,9 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
             copied.insert(t, n as i64);
         }
         copied.insert(SETTINGS_TABLE.to_string(), replace_the_settings_of_the_user(conn, manifest.format_version)?);
-        let again = forget_what_the_app_opens(conn)?;
         copied.insert(ATTEMPTS_TABLE.to_string(), attempts::add_from_import(conn)?);
         outcome::close_drafts_with_a_known_result(conn, profile_id)?;
+        let again = forget_what_the_app_opens(conn)?;
         let indexed = rebuild_example_fts(conn)?;
         if has_table(conn, "style_examples_fts")? {
             copied.insert("style_examples_fts".to_string(), indexed);

@@ -6,7 +6,7 @@ import { publishOwnPost, type PublishOutcome } from "../../lib/publishOwnPost";
 import { splitPost } from "../../lib/splitPost";
 import type { OgcDraft } from "../../lib/types";
 import { afterPublishing, draftsOf, hasContent, isAllPosted, isOwnText, isPosted, isSameMedia, isStarted, newPart, partOf, placesAfter, putBack, withFieldText, withoutParts, type Part } from "./parts";
-import { asClosed, draftsIn, eachPart, ownTextsOf, readWork, without, withNewDrafts, writeWork, type Removed, type Source, type Work, type WriteStart } from "./work";
+import { asClosed, draftsIn, eachPart, ownTextsOf, readWork, without, withNewDrafts, withoutDrafts, writeWork, type Removed, type Source, type Work, type WriteStart } from "./work";
 
 export type { Source } from "./work";
 
@@ -233,6 +233,15 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     if (!isPosting()) showResults(stored);
   }
 
+  async function keepTextAfterImport() {
+    turn++;
+    await ready;
+    const linked = idsOf(draftsIn(state));
+    const inNewData = new Set(idsOf(await api().drafts(linked)));
+    set(withoutDrafts(state, new Set(linked.filter((id) => !inNewData.has(id)))));
+    await refresh();
+  }
+
   const refreshNow = () => {
     ready = refresh().catch(fail);
   };
@@ -252,6 +261,7 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
       };
     },
     refresh,
+    keepTextAfterImport: () => keepTextAfterImport().catch(fail),
     forget: () => {
       isForgotten = true;
     },
@@ -395,6 +405,10 @@ export function forgetCompose(): void {
   instance?.forget();
   localStorage.removeItem(STORE);
   resetCompose();
+}
+
+export async function keepTextAfterImport(): Promise<void> {
+  await instance?.keepTextAfterImport();
 }
 
 export function useCompose(): ComposeState {

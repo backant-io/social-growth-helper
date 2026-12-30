@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Modal } from "../components/ui";
 import { forgetUnsaved } from "../lib/unsaved";
-import { forgetCompose } from "../pages/write/compose";
+import { forgetCompose, keepTextAfterImport } from "../pages/write/compose";
 import { forgetAllReplies } from "../phase3/replies";
 import { learningApi } from "./api";
 import { canConfirmWipe, formatBytes, WIPE_CONFIRMATION } from "./model";
@@ -18,8 +18,7 @@ interface ChosenImport {
   manifest: Manifest;
 }
 
-const forgetTypedText = () => {
-  forgetCompose();
+const forgetFormsAndReplies = () => {
   forgetUnsaved();
   forgetAllReplies();
 };
@@ -63,7 +62,8 @@ export function DataPanel({ onDataChanged }: Props) {
   const importData = async ({ path }: ChosenImport) => {
     setChosen(null);
     setImported(await learningApi.importData(path));
-    forgetTypedText();
+    forgetFormsAndReplies();
+    await keepTextAfterImport();
     onDataChanged();
   };
 
@@ -100,7 +100,7 @@ export function DataPanel({ onDataChanged }: Props) {
             }
           >
             <p className="text-sm">
-              This export is from {chosen.manifest.created_at.slice(0, 10)}, app {chosen.manifest.app_version}, and has {countRecords(chosen.manifest)} records. It replaces all data on this computer.
+              This export is from {chosen.manifest.created_at.slice(0, 10)}, app {chosen.manifest.app_version}, and has {countRecords(chosen.manifest)} records. It replaces all data on this computer. The text that you typed in Write stays.
             </p>
           </Modal>
         )}
@@ -122,7 +122,7 @@ export function DataPanel({ onDataChanged }: Props) {
       <div className="mt-5 space-y-2 border-t border-zinc-200 pt-4 dark:border-zinc-800">
         <h3 className="text-sm font-medium text-red-700 dark:text-red-400">Delete all data</h3>
         <p className="text-xs text-zinc-500">
-          Removes your drafts, history, learned style, saved API keys and the X browser profile from this computer. Your posts on X are not touched. This cannot be undone.
+          Removes your drafts, the text that you typed in Write, your history, learned style, saved API keys and the X browser profile from this computer. Your posts on X are not touched. This cannot be undone.
         </p>
         {!wipeOpen ? (
           <button type="button" className={btn} onClick={() => setWipeOpen(true)}>Delete everything</button>
@@ -145,7 +145,8 @@ export function DataPanel({ onDataChanged }: Props) {
                   run(async () => {
                     const r = await learningApi.wipe(typed, ignoreKeychain);
                     localStorage.clear();
-                    forgetTypedText();
+                    forgetCompose();
+                    forgetFormsAndReplies();
                     setWipeOpen(false);
                     setTyped("");
                     setNotice(`Deleted ${r.rows_deleted} records and ${r.files_removed} files.${r.warnings.length ? ` ${r.warnings.join(" ")}` : ""}`);

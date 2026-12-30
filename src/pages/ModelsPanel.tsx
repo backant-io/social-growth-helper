@@ -49,6 +49,7 @@ const STATUS: Record<ProviderHealth, string> = {
   offline: "Offline",
   error: "Error",
   disconnected: "Not connected",
+  needs_key: "Needs your key or login again",
 };
 
 function Dot({ status }: { status: ProviderHealth | "none" }) {
@@ -122,6 +123,11 @@ function ServerForm({ acct, disabled, onConnect }: { acct: ProviderAccountView |
   );
 }
 
+function statusOf({ status, provider_type, models }: ProviderAccountView): string {
+  if (status === "needs_key" && provider_type === "openai_compatible") return "Needs its address again";
+  return `${STATUS[status]}${models.length ? ` / ${models.length} models` : ""}`;
+}
+
 function ProviderRow({
   def,
   acct,
@@ -144,7 +150,7 @@ function ProviderRow({
           <span className="block text-sm font-medium">
             {def.name} <span className="eyebrow ml-1.5 align-middle">{def.lane}</span>
           </span>
-          <span className={`block text-xs ${muted}`}>{acct ? `${STATUS[acct.status]}${acct.models.length ? ` / ${acct.models.length} models` : ""}` : def.tagline}</span>
+          <span className={`block text-xs ${muted}`}>{acct ? statusOf(acct) : def.tagline}</span>
         </span>
         <span className={btn}>{open ? "Close" : acct ? "Manage" : "Connect"}</span>
       </button>

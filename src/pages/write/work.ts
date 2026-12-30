@@ -60,6 +60,24 @@ export function eachPart({ parts, versions, removed }: Work, change: (part: Part
   };
 }
 
+export function withoutDrafts(work: Work, gone: Set<string>): Work {
+  const isHere = ({ id }: OgcDraft) => !gone.has(id);
+  const { parts, versions, removed } = eachPart(work, (part) => (part.draft && !isHere(part.draft) ? { ...part, draft: null } : part));
+  const left = (list: ClosedList): ClosedList => {
+    if (list.kind !== "ready") return list;
+    const drafts = list.drafts.filter(isHere);
+    return drafts.length ? { ...list, drafts } : { kind: "kept", mine: list.mine };
+  };
+  return { parts, versions: versions.kind === "none" ? versions : withoutFieldText(left(asClosed(versions)), parts), removed: removed.map((entry) => (entry.kind === "list" ? { kind: "list", versions: left(entry.versions) } : entry)) };
+}
+
+function withoutFieldText(list: ClosedList, field: Part[]): Versions {
+  if (list.kind !== "kept") return list;
+  const isInField = (part: Part) => field.some(({ key, text }) => key === part.key && text === part.text);
+  const mine = list.mine.filter((text) => !text.every(isInField));
+  return mine.length ? { kind: "kept", mine } : { kind: "none" };
+}
+
 export const withNewDrafts = (removed: Removed[], takenBy: Part[]) => eachPart({ parts: [], versions: { kind: "none" }, removed }, asNewDraft(takenBy)).removed;
 
 interface SavedDraft {

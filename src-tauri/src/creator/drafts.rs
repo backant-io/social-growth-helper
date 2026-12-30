@@ -117,7 +117,7 @@ fn with_unknown_result(conn: &Connection, profile_id: &str, mut d: OgcDraft) -> 
     Ok(d)
 }
 
-fn editable(status: &str) -> bool {
+pub(crate) fn editable(status: &str) -> bool {
     matches!(status, "variant" | "draft" | "failed")
 }
 

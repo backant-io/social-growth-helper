@@ -355,7 +355,7 @@ async function clickAfterABarMovedThePage(element) {
   const before = element.getBoundingClientRect().top;
   Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
   window.dispatchEvent(new Event("offline"));
-  await new Promise((done) => requestAnimationFrame(done));
+  for (let frame = 0; frame < 120 && element.getBoundingClientRect().top === before; frame++) await new Promise((done) => requestAnimationFrame(done));
   const { x, y, width, height } = element.getBoundingClientRect();
   element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: x + width / 2, clientY: y + height / 2 }));
   return y - before;
