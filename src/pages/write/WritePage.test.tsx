@@ -233,7 +233,7 @@ describe("writing help", () => {
       await press("button", help);
       await press("button", "Use version 1");
       expect(document.querySelectorAll('[aria-label="Attached media"] li')).toHaveLength(1);
-      expect(find("region", region).textContent).toContain("Your text · With 1 image");
+      expect(find("region", region).textContent?.includes("Your text · With 1 image")).toBe(help === "Improve my text");
     }
   });
 

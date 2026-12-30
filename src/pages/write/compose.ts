@@ -286,9 +286,11 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     },
     async begin(start: WriteStart) {
       const mine = ++turn;
-      const [older, last] = [ownTexts().slice(0, -1), ownTexts().slice(-1)];
+      const isNextTry = "start" in state.versions && state.versions.start.make === start.make;
+      const kept = isNextTry ? ownTexts().slice(-1) : withFieldText([], state.parts);
+      const older = ownTexts().filter((text) => !kept.includes(text));
       const removed: Removed[] = older.length ? [...state.removed, { kind: "list", versions: { kind: "kept", mine: older } }] : state.removed;
-      change({ versions: { kind: "writing", start, mine: last }, removed, done: null, error: null });
+      change({ versions: { kind: "writing", start, mine: kept }, removed, done: null, error: null });
       try {
         const { drafts } = await start.make(start.wish ?? "");
         if (mine === turn) set({ versions: { kind: "ready", start, drafts, mine: ownTexts() } });

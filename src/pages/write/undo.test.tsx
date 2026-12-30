@@ -157,6 +157,8 @@ describe("after a restart of the app", () => {
     const [version] = parts();
     await restart();
     expect(parts()).toEqual([version]);
+    expect(text()).not.toContain("my own long story");
+    await press("button", "Undo");
     const list = find("region", "Your earlier text");
     expect(list.textContent).toContain("my own long story");
     await press("button", "Use", list);
@@ -164,7 +166,7 @@ describe("after a restart of the app", () => {
     expect(text()).toContain(version);
     await press("button", "Remove all");
     await press("button", "Undo");
-    expect(find("region", "Your earlier text").textContent).toContain("my own long story");
+    expect(find("region", "Your earlier text").textContent).toContain(version);
   });
 
   it("Undo brings back a removed part, a cleared text and a closed list", async () => {

@@ -46,6 +46,7 @@ export function VersionsList({ go }: { go: Go }) {
   const failure = versions.kind === "failed" ? parseLlmError(versions.reason) : null;
   const isUsed = ({ id }: OgcDraft) => parts.some(({ given }) => given?.version === id);
   const drafts = versions.kind === "ready" ? versions.drafts : [];
+  const mine = versions.mine.filter((text) => !isSameText(text, parts));
 
   return (
     <section aria-label={label} className="space-y-3">
@@ -71,16 +72,16 @@ export function VersionsList({ go }: { go: Go }) {
           )}
         </p>
       )}
-      {versions.mine.length + drafts.length > 0 && (
+      {mine.length + drafts.length > 0 && (
         <ul className={list}>
-          {versions.mine.map((text) => (
+          {mine.map((text) => (
             <li key={text.map(({ key }) => key).join()} className="flex items-start justify-between gap-4 py-3.5">
               <div className="min-w-0">
                 <p className={`text-xs ${muted}`}>{["Your text", postConfirmMediaLine(text.flatMap(({ media }) => media))].filter(Boolean).join(" · ")}</p>
                 <p className="line-clamp-3 text-[15px] leading-[1.45] whitespace-pre-wrap">{text.map((part) => part.text).join("\n\n")}</p>
               </div>
-              <button type="button" className={btn} disabled={job !== null || isSameText(text, parts)} onClick={() => store.pickOwnText(text)}>
-                {isSameText(text, parts) ? "In use" : "Use"}
+              <button type="button" className={btn} disabled={job !== null} onClick={() => store.pickOwnText(text)}>
+                Use
               </button>
             </li>
           ))}

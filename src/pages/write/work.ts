@@ -117,7 +117,7 @@ export function readWork(raw: string | null): SavedWork {
   const parts = readParts(work.parts);
   const mine = readTexts(work.mine);
   const removed = listOf(work.removed).flatMap(readRemoved);
-  return { parts: parts.length ? parts : [newPart()], versions: mine.length ? { kind: "kept", mine } : { kind: "none" }, removed, draftOf };
+  return { parts: parts.length ? parts : [newPart()], versions: { kind: "none" }, removed: mine.length ? [...removed, { kind: "list", versions: { kind: "kept", mine } }] : removed, draftOf };
 }
 
 export function writeWork({ parts, versions, removed }: Work): string {

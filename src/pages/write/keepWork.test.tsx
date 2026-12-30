@@ -71,8 +71,8 @@ it("shows only the last own text next to 3 new versions, so the list does not gr
     await press("button", "3 more");
   }
   const rows = () => [...document.querySelectorAll("section[aria-label='Contrarian take with a reason'] li")];
-  expect(rows()).toHaveLength(4);
-  expect(rows()[0].textContent).toContain("third edit");
+  expect(rows()).toHaveLength(3);
+  expect(area().value).toBe("third edit");
   await press("button", "Remove all");
   expect(rows()).toHaveLength(0);
 });
