@@ -210,8 +210,13 @@ async fn the_log_never_shows_the_text_that_a_server_repeats_in_its_refusal() {
         serde_json::json!({ "detail": [{ "type": "missing", "input": [{ "text": post, "type": "text" }] }] }),
         serde_json::json!({ "detail": [{ "type": "list_type", "input": post }] }),
         serde_json::json!({ "object": "error", "message": vllm }),
-    ] {
-        let (base, _) = server(move |_, _| (400, body.to_string())).await;
+        serde_json::json!({ "error": format!("no template for: {post}") }),
+    ]
+    .map(|body| body.to_string())
+    .into_iter()
+    .chain([format!("Invalid value\n{post}")])
+    {
+        let (base, _) = server(move |_, _| (400, body.clone())).await;
         let error = OpenAiCompatProvider::new("own", base, None, no_secrets()).complete(&question(TaskType::PostScoring)).await.unwrap_err();
         assert!(error.message.contains("PRIVATE"), "the user can read the answer of the server: {}", error.message);
         let line = crate::logging::redact(&format!("WARN Post Scoring failed: {}", error.message));

@@ -9,6 +9,11 @@ const SUPPORT = path.join(os.homedir(), "Library/Application Support");
 const OWNER_DIRS = [path.join(SUPPORT, "social-growth-helper"), path.join(SUPPORT, "Google/Chrome"), path.join(os.homedir(), ".local/share/social-growth-helper"), path.join(os.homedir(), ".config/google-chrome")];
 const LOCAL_ONLY = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
 
+function ignoreTheNetworkOfThisComputer() {
+  Object.defineProperty(Navigator.prototype, "onLine", { get: () => true, configurable: true });
+  for (const name of ["online", "offline"]) window.addEventListener(name, (event) => event.isTrusted && event.stopImmediatePropagation());
+}
+
 function listOwnerFiles(profile) {
   const { stdout: pids } = spawnSync("pgrep", ["-f", profile], { encoding: "utf8" });
   const list = pids.trim().split("\n").join(",");
@@ -36,6 +41,7 @@ export async function openApp({ url, dir }) {
     note(`blocked: ${route.request().url()}`);
     return route.abort();
   });
+  await page.addInitScript(ignoreTheNetworkOfThisComputer);
   await page.goto(url);
 
   return {

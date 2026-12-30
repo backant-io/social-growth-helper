@@ -207,7 +207,7 @@ fn longest_gap(reads: &[i64]) -> i64 {
 }
 
 fn busiest_day(times: &[i64]) -> usize {
-    times.iter().map(|start| times.iter().filter(|at| (*start..start + DAY).contains(at)).count()).max().unwrap()
+    times.iter().map(|start| times.iter().filter(|at| (*start..start + DAY).contains(*at)).count()).max().unwrap()
 }
 
 async fn background_reads(db: &Mutex<Connection>, profile: &str, minutes: std::ops::Range<i64>, x_answers: bool, mut other_work: impl FnMut(i64)) -> Vec<i64> {

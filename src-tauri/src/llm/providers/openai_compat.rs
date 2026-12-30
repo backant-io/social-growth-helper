@@ -194,7 +194,7 @@ fn no_answer(base: &str, error: &reqwest::Error) -> LlmError {
 
 fn refusal(base: &str, status: u16, detail: &str) -> LlmError {
     let lower = detail.to_lowercase();
-    let detail: String = detail.chars().take(300).collect();
+    let detail: String = detail.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
     match status {
         401 | 403 => LlmError::new(LlmErrorKind::AuthExpired, format!("The server at {base} did not accept the API key (HTTP {status}). Enter the correct key.")),
         429 => LlmError::new(LlmErrorKind::RateLimited, "The server rate limit was reached (429)."),

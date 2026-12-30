@@ -178,7 +178,7 @@ impl LlmRouter {
                     });
                 }
                 Err(e) if e.is_retryable_with_fallback() => {
-                    log::warn!("{} with {} of {} failed: {}", req.task_type.label(), choice.model_id, choice.account_id, e.message);
+                    log::warn!("{} with {} of {} failed ({:?}): {}", req.task_type.label(), choice.model_id, choice.account_id, e.kind, e.message);
                     self.resting.rest(choice, &e, Instant::now());
                     cause.get_or_insert(e);
                 }
