@@ -443,6 +443,7 @@ mod tests {
         let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(next), Ok(REPLY), Ok(REPLY)]);
         generate_variants(&m, &pid, &llm, &fid, "sleep").await.unwrap();
         let second = generate_variants(&m, &pid, &llm, &fid, "sleep").await.unwrap();
+        edit_draft(&m.lock().unwrap(), &pid, &second.drafts[0].id, "my private edit").unwrap();
         generate_again(&m, &pid, &llm, &second.drafts[0].id, " Shorter, about my last launch ").await.unwrap();
         generate_variants(&m, &pid, &llm, &fid, "a different topic").await.unwrap();
         let asked = |n: usize| llm.requests.lock().unwrap()[n].user.clone();
@@ -450,6 +451,7 @@ mod tests {
         assert!(asked(1).contains("Sleep is a growth strategy for founders.") && asked(1).contains("clearly different"));
         assert!(asked(2).contains("Second try one.") && asked(2).contains("asks for this change: Shorter, about my last launch"));
         assert!(!asked(2).contains("Sleep is a growth strategy"), "the change is about the versions that the user sees");
+        assert!(!asked(2).contains("my private edit"), "the AI gets only its own text");
         assert!(!asked(3).contains("<earlier>"));
     }
 

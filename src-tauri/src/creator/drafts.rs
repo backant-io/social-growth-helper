@@ -106,7 +106,7 @@ pub fn get_all(conn: &Connection, profile_id: &str, ids: &[String]) -> AppResult
 }
 
 pub fn earlier_versions(conn: &Connection, profile_id: &str, format_id: &str, topic_seed: &str, limit: usize) -> AppResult<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT edited_text FROM ogc_drafts WHERE profile_id=?1 AND viral_format_id=?2 AND topic_seed=?3 AND batch_id IS NOT NULL ORDER BY rowid DESC LIMIT ?4")?;
+    let mut stmt = conn.prepare("SELECT initial_text FROM ogc_drafts WHERE profile_id=?1 AND viral_format_id=?2 AND topic_seed=?3 AND batch_id IS NOT NULL ORDER BY rowid DESC LIMIT ?4")?;
     let texts = stmt.query_map(params![profile_id, format_id, topic_seed, limit as i64], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(texts)
 }
