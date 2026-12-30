@@ -1,7 +1,7 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::{execute, JobResult, PublishEnv};
-use super::fake::{own_card, FakeX, HANDLE};
+use super::fake::{own_card, screenshot, FakeX, SeesTheComposer, HANDLE, POST_BUTTON_X};
 use super::gate::{approve_bundle, approve_top_level};
 use crate::browser::mock::MockDriver;
 use crate::browser::service::BrowserService;
@@ -245,22 +245,18 @@ impl BrowserDriver for Compose {
         let open = self.open.load(SeqCst);
         Ok(if js.contains("toast_link") {
             self.snapshot()
-        } else if js.contains("getBoundingClientRect") {
-            json!({ "x": if js.contains("tweetButton") { 2.0 } else { 1.0 }, "y": 1.0 })
-        } else if js.contains("innerText") {
-            json!(*self.text.lock().unwrap())
         } else {
             json!(open)
         })
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        Ok(vec![])
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
     }
     async fn click_point(&self, x: f64, _: f64) -> Result<(), BrowserError> {
-        if x != 2.0 {
+        if x != POST_BUTTON_X {
             return Ok(());
         }
         self.open.store(false, SeqCst);
@@ -311,7 +307,7 @@ pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, pag
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let ms = Duration::from_millis(5);
-    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&SeesTheComposer), relaunch: None };
     Ok(execute_top_level(&env, &a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await)
 }
 

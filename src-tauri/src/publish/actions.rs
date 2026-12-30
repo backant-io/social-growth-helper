@@ -4,6 +4,7 @@
 
 use super::evidence::Lookout;
 use super::posting::{Ledger, NotPosted, PostButton};
+use super::reply_agent::{model_ready, What, Writer};
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::completion::{CompletionProvider, TaskSlot};
 use crate::control::KillSwitch;
@@ -137,19 +138,6 @@ impl Page<'_> {
         Ok(false)
     }
 
-    async fn wait_eval(&self, script: &str, wanted: impl Fn(&serde_json::Value) -> bool) -> Result<Option<serde_json::Value>, NotPosted> {
-        for _ in 0..self.t.polls {
-            if let Some(v) = self.d.eval_json(script).await.ok().filter(&wanted) {
-                return Ok(Some(v));
-            }
-            if self.kill.is_engaged() {
-                return Err(NotPosted::because("stopped by the kill switch before submitting"));
-            }
-            self.nap(self.t.poll_ms).await;
-        }
-        Ok(None)
-    }
-
     pub async fn perform_toggle(&self, kind: ActionKind, undo: bool) -> Outcome {
         match self.toggle(kind, undo).await {
             Ok(o) => o,
@@ -254,30 +242,21 @@ impl Page<'_> {
     }
 
     async fn write_text(&self, kind: ActionKind, text: &str) -> Result<PostButton, NotPosted> {
-        if kind == ActionKind::Reply {
-            return super::reply_agent::prepare_reply(self.vision, self.d, self.kill, self.handle, self.post_id, text).await;
-        }
-        if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
-            return Err(NotPosted::because("the repost menu was not found"));
-        }
-        if !self.click(None, &sel::QUOTE_ITEM, None).await? && !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
-            return Err(NotPosted::because("the Quote option was not found in the menu"));
-        }
-        let quote_text = selectors::composer_text_js();
-        if self.wait_eval(&quote_text, |v| v.is_string()).await?.is_none() {
-            return Err(NotPosted::because("the quote window did not open; nothing was posted"));
-        }
-        self.d.insert_text(text).await?;
-        self.nap(self.t.settle_ms).await;
-        let Some(button) = self.wait_eval(&selectors::submit_rect_js(), |v| v.is_object()).await? else {
-            return Err(NotPosted::because("the post button never became ready"));
+        let provider = model_ready(self.vision)?;
+        let (handle, post_id) = (self.handle, self.post_id);
+        let (what, wait) = if kind == ActionKind::Reply {
+            (What::Reply { handle, post_id }, Duration::ZERO)
+        } else {
+            if !self.click(Some(post_id), &sel::RETWEET, None).await? {
+                return Err(NotPosted::because("the repost menu was not found"));
+            }
+            if !self.click(None, &sel::QUOTE_ITEM, None).await? && !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
+                return Err(NotPosted::because("the Quote option was not found in the menu"));
+            }
+            (What::Quote { handle, post_id }, Duration::from_secs(12))
         };
-        let (Some(x), Some(y)) = (button.get("x").and_then(|v| v.as_f64()), button.get("y").and_then(|v| v.as_f64())) else {
-            return Err(NotPosted::because("the post button could not be located"));
-        };
-        if self.kill.is_engaged() {
-            return Err(NotPosted::because("stopped by the kill switch before submitting"));
-        }
-        Ok(PostButton { x, y })
+        let writer = Writer { provider, d: self.d, kill: self.kill, what, text, media: 0, wait };
+        writer.write().await?;
+        writer.find_submit().await
     }
 }

@@ -1,7 +1,7 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::{JobResult, PublishEnv};
-use super::fake::own_card;
+use super::fake::{own_card, screenshot, SeesTheComposer, POST_BUTTON_X};
 use super::gate::Approval;
 use super::queue::JobRunner;
 use super::replay_tests::own_post;
@@ -31,7 +31,6 @@ mod progress;
 
 const PARTS: [&str; 3] = ["Three things I learned.", "First: answer people.", "Second: write it down."];
 const REPLY: f64 = 3.0;
-const POST: f64 = 2.0;
 
 #[derive(Clone, Debug, PartialEq)]
 struct OnX {
@@ -106,16 +105,12 @@ impl BrowserDriver for Page {
         } else if js.contains(&json!(sel::REPLY.all()).to_string()) {
             let here = site.posts.iter().any(|p| site.path.ends_with(&format!("/status/{}", p.id)) && js.contains(&format!("articleFor(\"{}\")", p.id)));
             if js.starts_with("!!") { json!(here) } else { json!({ "x": REPLY, "y": 1.0 }) }
-        } else if js.contains("getBoundingClientRect") {
-            json!({ "x": if js.contains("tweetButton") { POST } else { 1.0 }, "y": 1.0 })
-        } else if js.contains("innerText") {
-            json!(site.typed)
         } else {
             json!(open)
         })
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        Ok(vec![])
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
@@ -124,7 +119,7 @@ impl BrowserDriver for Page {
         let mut site = self.0.lock().unwrap();
         if x == REPLY {
             site.window = Some(site.path.rsplit_once("/status/").map(|(_, id)| id.to_string()));
-        } else if x == POST {
+        } else if x == POST_BUTTON_X {
             site.press_post();
         }
         Ok(())
@@ -165,7 +160,7 @@ impl JobRunner for Runner<'_> {
     async fn run(&self, a: &Approval) -> JobResult {
         let browser = BrowserService::new(Box::new(self.2.clone()));
         let ms = Duration::from_millis(2);
-        let env = PublishEnv { db: &self.0.db, browser: &browser, kill: &self.1.kill, sink: &NullSink, profile_id: &self.0.profile_id, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+        let env = PublishEnv { db: &self.0.db, browser: &browser, kill: &self.1.kill, sink: &NullSink, profile_id: &self.0.profile_id, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&SeesTheComposer), relaunch: None };
         let result = execute_top_level(&env, a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await;
         let in_between = self.2 .0.lock().unwrap().after_the_first_part.take();
         if let Some(change) = in_between {

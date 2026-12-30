@@ -40,12 +40,10 @@ pub async fn slow_page(d: Desk) {
 pub async fn changed_selectors(d: Desk) {
     d.log_in().await;
     d.x.fault("selectors", json!(true)).await;
-    let text = "This post must stay on this computer.";
+    let text = "X changed its page and the post goes out.";
     let shown = own_post(&d, text).await;
-    assert_eq!(shown["status"], "failed", "{shown}");
-    assert!(shown["error_message"].as_str().is_some_and(|m| m.contains("compose box")), "{shown}");
-    let (posts, clicks) = d.x.posts_and_clicks(text).await;
-    assert_eq!((posts.len(), clicks.len()), (0, 0));
+    assert_eq!(shown["status"], "published", "{shown}");
+    d.x.sent_one_time(text).await;
 }
 
 pub async fn no_confirmation(d: Desk) {

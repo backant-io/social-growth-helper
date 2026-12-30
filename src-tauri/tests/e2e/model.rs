@@ -26,9 +26,16 @@ impl Model {
 
     async fn point(&self, prompt: &str) -> Value {
         let part = |pattern: &str| Regex::new(pattern).expect("a pattern").captures(prompt).map(|c| c[1].to_string()).unwrap_or_default();
-        let (post_id, approved) = (part(r"/ status (\d+)"), part(r"never invent text\): (.+)"));
+        let (mut post_id, approved) = (part(r"/ status (\d+)"), part(r"never invent text\): (.+)"));
+        if prompt.contains("This is a new post") {
+            post_id = "/compose/post".into();
+        }
         if post_id.is_empty() {
             return json!({ "action": "give_up", "reason": "not visible" });
+        }
+        if prompt.contains("See the window") || prompt.contains("See the open quote window") {
+            let eyes = self.seen(&post_id, |e| e["seen"]["focused"] == true).await;
+            return if eyes["seen"]["focused"] == true { json!({ "action": "composer_ready" }) } else { json!({ "action": "give_up", "reason": "no window" }) };
         }
         if prompt.contains("Click Reply if needed") {
             let eyes = self.seen(&post_id, |e| e["seen"]["box"].is_object()).await;
@@ -38,7 +45,12 @@ impl Model {
             let eyes = self.seen(&post_id, |e| e["seen"]["text"] == approved.as_str()).await;
             return if eyes["seen"]["text"] == approved.as_str() { json!({ "action": "text_ok" }) } else { json!({ "action": "give_up", "reason": "the text is different" }) };
         }
-        let eyes = self.seen(&post_id, |e| e["seen"]["send"].is_object()).await;
+        let media: u64 = part(r"its (\d+) media files").parse().unwrap_or(0);
+        let ready = |e: &Value| e["seen"]["ready"] == true && e["seen"]["media"].as_u64() == Some(media);
+        let eyes = self.seen(&post_id, ready).await;
+        if !ready(&eyes) {
+            return json!({ "action": "give_up", "reason": "the button is grey" });
+        }
         json!({ "action": "submit", "x": eyes["seen"]["send"]["x"], "y": eyes["seen"]["send"]["y"] })
     }
 }

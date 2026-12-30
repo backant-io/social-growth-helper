@@ -30,6 +30,7 @@ impl From<AppError> for NotPosted {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub struct PostButton {
     pub x: f64,
     pub y: f64,

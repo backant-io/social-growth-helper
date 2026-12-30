@@ -1,11 +1,13 @@
 use super::*;
 use crate::browser::service::BrowserService;
 use crate::browser::{ChromeLaunchConfig, WindowBounds};
-use crate::control::NullSink;
+use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts::{insert, NewDraft};
 use crate::drafts::repo::testutil::{acknowledge, db};
 use crate::publish::actions::Timing;
 use crate::drafts::attempts::{self, TextKind};
+use crate::completion::{CompletionProvider, ScriptedProvider};
+use crate::publish::fake::{screenshot, SeesTheComposer};
 use crate::publish::gate::approve_top_level;
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -51,7 +53,7 @@ impl BrowserDriver for PageDriver {
         Ok((self.script)(expression, &calls))
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        Ok(vec![])
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
@@ -110,6 +112,10 @@ fn approval(h: &Harness, text: &str) -> Approval {
 }
 
 async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> JobResult {
+    run_with(h, d, a, kill, &SeesTheComposer).await
+}
+
+async fn run_with(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch, model: &dyn CompletionProvider) -> JobResult {
     let browser = BrowserService::new(Box::new(d.clone()));
     let sink = NullSink;
     let env = PublishEnv {
@@ -121,7 +127,7 @@ async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> Jo
         timing: Timing::INSTANT,
         step_gap_ms: (0, 0),
         shots_dir: None,
-        vision: None,
+        vision: Some(model),
         relaunch: None,
     };
     execute_top_level(&env, a, fast()).await
@@ -139,31 +145,18 @@ fn clicks(calls: &[String]) -> usize {
     calls.iter().filter(|c| c.starts_with("click")).count()
 }
 
-fn typed(calls: &[String]) -> String {
-    calls.iter().rev().find_map(|c| c.strip_prefix("insert ").map(str::to_string)).unwrap_or_default()
-}
-
 fn healthy() -> PageDriver {
     PageDriver::new(|expr, calls| {
         if expr.contains("toast_link") {
-            let link = (clicks(calls) >= 2).then_some("/me/status/99");
+            let link = (clicks(calls) >= 1).then_some("/me/status/99");
             return serde_json::json!({ "path": "/home", "me": "me", "toast_link": link });
-        }
-        if expr.contains("getBoundingClientRect") {
-            return serde_json::json!({ "x": 10.0, "y": 20.0 });
-        }
-        if expr.contains("innerText") {
-            return Value::String(typed(calls));
-        }
-        if expr.contains("aria-disabled") || expr.contains("attachments") {
-            return Value::Bool(true);
         }
         Value::Bool(true)
     })
 }
 
 #[tokio::test]
-async fn happy_path_types_verifies_then_posts_and_marks_published() {
+async fn a_post_goes_out_when_the_browser_model_sees_the_window() {
     let h = harness("Hello\nworld", &[]);
     let a = approval(&h, "Hello\nworld");
     let d = healthy();
@@ -174,7 +167,7 @@ async fn happy_path_types_verifies_then_posts_and_marks_published() {
     let calls = d.calls();
     assert_eq!(calls[0], "navigate https://x.com/compose/post");
     assert!(calls.iter().any(|c| c == "insert Hello\nworld"));
-    assert_eq!(clicks(&calls), 2, "one click into the composer, one on Post");
+    assert_eq!(clicks(&calls), 1, "one click on Post");
 }
 
 #[tokio::test]
@@ -185,7 +178,7 @@ async fn a_published_post_lands_in_the_ledger_and_tells_analytics_without_any_fe
     let browser = BrowserService::new(Box::new(d.clone()));
     let sink = crate::control::CollectSink::default();
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&SeesTheComposer), relaunch: None };
     let out = execute_top_level(&env, &a, fast()).await;
     assert!(out.ok, "{out:?}");
 
@@ -238,16 +231,17 @@ async fn media_is_attached_before_posting() {
     let last_click = calls.iter().rposition(|c| c.starts_with("click")).unwrap();
     assert!(files < last_click);
     assert_eq!((status(&h).as_str(), link(&h).as_deref()), ("published", Some("https://x.com/me/status/99")));
-    assert_eq!(clicks(&calls), 2);
+    assert_eq!(clicks(&calls), 1);
 }
 
 #[tokio::test]
-async fn missing_composer_fails_safely() {
+async fn a_window_that_does_not_open_shows_the_reason_of_the_model() {
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");
-    let d = PageDriver::new(|_, _| Value::Bool(false));
-    let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
-    assert!(!out.ok && out.message.unwrap().contains("compose box"));
+    let d = healthy();
+    let model = ScriptedProvider::new(vec![r#"{"action":"wait"}"#, r#"{"action":"give_up","reason":"X asks for a login"}"#]);
+    let out = run_with(&h, &d, &a, &KillSwitch::new(false), &model).await;
+    assert!(!out.ok && out.message.unwrap().contains("X asks for a login"));
     assert_eq!(clicks(&d.calls()), 0);
     assert_eq!(status(&h), "failed");
 }
@@ -273,10 +267,6 @@ async fn a_post_without_a_link_message_gets_its_link_from_the_profile() {
             let on_profile = calls.iter().rev().find(|c| c.starts_with("navigate")).is_some_and(|c| c.ends_with("x.com/me"));
             let cards = if on_profile { vec![crate::publish::fake::own_card("99", "Hi", crate::util::now_epoch_secs())] } else { vec![] };
             serde_json::json!({ "path": if on_profile { "/me" } else { "/home" }, "me": "me", "cards": cards })
-        } else if expr.contains("getBoundingClientRect") {
-            serde_json::json!({ "x": 1.0, "y": 1.0 })
-        } else if expr.contains("innerText") {
-            Value::String(typed(calls))
         } else {
             Value::Bool(true)
         }

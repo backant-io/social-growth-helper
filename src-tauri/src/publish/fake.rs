@@ -23,7 +23,6 @@ pub struct FakeState {
     pub menu_open: bool,
     pub repost_menu: bool,
     pub composer_open: bool,
-    pub hide_composer_probe: bool,
     pub composer_text: String,
     pub published: Vec<(String, String)>,
     pub calls: Vec<String>,
@@ -77,6 +76,13 @@ const TARGETS: &[(f64, &str)] = &[
 
 fn has(js: &str, s: &crate::selectors::Selector) -> bool {
     js.contains(&json!(s.all()).to_string())
+}
+
+pub fn screenshot() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(100u32.to_be_bytes());
+    png.extend(100u32.to_be_bytes());
+    png
 }
 
 pub fn own_card(id: &str, text: &str, at: i64) -> Value {
@@ -308,14 +314,6 @@ impl BrowserDriver for FakeX {
                 }
                 None => Value::Null,
             });
-        } else if js.contains("return c ? c.innerText : null") {
-            if s.composer_open && s.quoting && !s.hide_composer_probe {
-                json!(s.composer_text)
-            } else {
-                Value::Null
-            }
-        } else if js.contains("composeWindow.querySelectorAll") {
-            if s.composer_open && s.quoting && !s.composer_text.is_empty() { json!({ "x": 17.0, "y": 5.0 }) } else { Value::Null }
         } else if js.contains("menuitem") && js.contains("map(e =>") {
             if s.menu_open {
                 json!([if s.follow { format!("Unfollow @{HANDLE}") } else { format!("Follow @{HANDLE}") }])
@@ -330,10 +328,7 @@ impl BrowserDriver for FakeX {
         Ok(out)
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend(100u32.to_be_bytes());
-        png.extend(100u32.to_be_bytes());
-        Ok(png)
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _max_depth: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
@@ -397,11 +392,35 @@ impl crate::completion::CompletionProvider for FakeReplyAgent {
             r#"{"action":"type"}"#
         } else if req.system.contains("Point at the Reply") {
             r#"{"action":"submit","x":17,"y":5}"#
+        } else if req.system.contains("Quoted post") && !s.quoting {
+            r#"{"action":"give_up","reason":"the quote window did not open"}"#
         } else if !s.composer_open {
             r#"{"action":"click","x":13,"y":5}"#
         } else {
             r#"{"action":"composer_ready"}"#
         };
         Ok(crate::completion::Completion { text: text.into(), model: "fake-reply-agent".into() })
+    }
+}
+
+pub const POST_BUTTON_X: f64 = 2.0;
+
+pub struct SeesTheComposer;
+
+#[async_trait::async_trait]
+impl crate::completion::CompletionProvider for SeesTheComposer {
+    fn is_configured(&self, _task: crate::completion::TaskSlot) -> bool {
+        true
+    }
+
+    async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
+        let answer = if req.system.contains("Confirm that exact text") {
+            json!({ "action": "text_ok" })
+        } else if req.system.contains("submit button.\n") {
+            json!({ "action": "submit", "x": POST_BUTTON_X, "y": 1 })
+        } else {
+            json!({ "action": "composer_ready" })
+        };
+        Ok(crate::completion::Completion { text: answer.to_string(), model: "sees-the-composer".into() })
     }
 }

@@ -206,8 +206,8 @@ async fn text_that_does_not_read_back_identically_is_never_submitted() {
 }
 
 #[tokio::test]
-async fn reply_heals_through_the_agent_when_the_composer_detector_misses() {
-    let r = rig(&["like", "reply"], |s| s.hide_composer_probe = true);
+async fn a_like_and_a_reply_go_out_with_the_browser_model() {
+    let r = rig(&["like", "reply"], |_| {});
     let res = r.publish().await;
     assert!(res.ok, "{:?}", res.message);
     assert_eq!(r.status(), "published");

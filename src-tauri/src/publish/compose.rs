@@ -3,27 +3,20 @@ use super::executor::{emit_ledger, now_unix, JobResult, PublishEnv};
 use super::gate::Approval;
 use super::outcome::{self, Shown};
 use super::pacing;
-use super::posting::{Ledger, NotPosted, PostButton};
+use super::posting::{Ledger, NotPosted};
+use super::reply_agent::{model_ready, What, Writer};
 use super::repo as prepo;
 use crate::browser::{BrowserDriver, BrowserError};
-use crate::control::KillSwitch;
 use crate::creator::drafts;
 use crate::drafts::attempts::Submission;
 use crate::selectors::{rect_js, sel};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 pub const COMPOSE_URL: &str = "https://x.com/compose/post";
-macro_rules! in_the_window_or_on_the_page {
-    ($element:literal) => {
-        concat!("[role=\"dialog\"] ", $element, ", html:not(:has([role=\"dialog\"] ", $element, ")) ", $element)
-    };
-}
-const COMPOSER: &str = in_the_window_or_on_the_page!("[data-testid=\"tweetTextarea_0\"]");
-const FILE_INPUT: &str = in_the_window_or_on_the_page!("input[data-testid=\"fileInput\"]");
-const ATTACHMENTS: &str = in_the_window_or_on_the_page!("[data-testid=\"attachments\"]");
-const POST_BUTTON: &str = in_the_window_or_on_the_page!("[data-testid=\"tweetButton\"]");
+const FILE_INPUT: &str = "[role=\"dialog\"] input[type=\"file\"], html:not(:has([role=\"dialog\"] input[type=\"file\"])) input[type=\"file\"]";
 
 #[derive(Clone, Copy)]
 pub struct ComposeTiming {
@@ -44,6 +37,17 @@ impl Default for ComposeTiming {
     }
 }
 
+impl ComposeTiming {
+    fn for_media(&self, media: &[PathBuf]) -> Duration {
+        let is_video = |p: &PathBuf| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_lowercase().as_str(), "mp4" | "mov"));
+        match media {
+            [] => self.composer_wait,
+            _ if media.iter().any(is_video) => self.video_wait,
+            _ => self.image_wait,
+        }
+    }
+}
+
 pub async fn execute_top_level(env: &PublishEnv<'_>, a: &Approval, t: ComposeTiming) -> JobResult {
     let (Some((draft_id, text, media)), Some(submission)) = (a.top_level(), Submission::of(a)) else {
         return JobResult { ok: false, message: Some("This approval is not an original post.".into()), published_post_id: None };
@@ -58,6 +62,7 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
         return Err(NotPosted::because("Stopped by the kill switch before anything ran."));
     }
     ledger.refuse_a_repeat()?;
+    let provider = model_ready(env.vision)?;
     let post_to_answer = ledger.submission.answers_a_post().then_some(ledger.submission.target_post_id.as_str());
     if post_to_answer.is_none() {
         pacing::check_original_post(&env.db.lock().unwrap(), env.profile_id, now_unix())?.map_err(NotPosted::because)?;
@@ -71,11 +76,20 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
         return Err(NotPosted::because("The X window is not open. Open it from the sidebar and try again."));
     }
     let eyes = Lookout { d: &*d, kill: env.kill, t: env.timing };
-    if let Some(post_id) = post_to_answer {
-        open_reply_window(&*d, post_id, t).await?;
+    let what = match post_to_answer {
+        Some(post_id) => {
+            open_reply_window(&*d, post_id, t).await?;
+            What::Reply { handle: &ledger.submission.target_handle, post_id }
+        }
+        None => What::Post,
+    };
+    env.kill.sleep(Duration::from_millis(env.timing.settle_ms * 3), &AtomicBool::new(false)).await;
+    let writer = Writer { provider, d: &*d, kill: env.kill, what, text, media: media.len(), wait: t.for_media(media) };
+    writer.write().await?;
+    if !media.is_empty() {
+        d.set_file_input_files(FILE_INPUT, media).await?;
     }
-    let button = write_post(&*d, env.kill, text, media, t).await?;
-    ledger.press(&*d, button, &eyes).await
+    ledger.press(&*d, writer.find_submit().await?, &eyes).await
 }
 
 pub(super) fn record(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, result: &Result<(), NotPosted>) -> JobResult {
@@ -105,10 +119,6 @@ pub(super) fn record(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, r
     job
 }
 
-fn q(selector: &str) -> String {
-    serde_json::to_string(selector).unwrap()
-}
-
 async fn wait_for(d: &dyn BrowserDriver, js: &str, limit: Duration, poll: Duration) -> Result<bool, BrowserError> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
@@ -120,15 +130,6 @@ async fn wait_for(d: &dyn BrowserDriver, js: &str, limit: Duration, poll: Durati
         }
         tokio::time::sleep(poll).await;
     }
-}
-
-async fn center(d: &dyn BrowserDriver, selector: &str) -> Result<Option<(f64, f64)>, BrowserError> {
-    let js = format!(
-        "(() => {{ const e = document.querySelector({}); if (!e) return null; e.scrollIntoView({{block: 'center'}}); \
-         const r = e.getBoundingClientRect(); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()",
-        q(selector)
-    );
-    Ok(point(&d.eval_json(&js).await?))
 }
 
 async fn open_reply_window(d: &dyn BrowserDriver, post_id: &str, t: ComposeTiming) -> Result<(), NotPosted> {
@@ -145,42 +146,6 @@ async fn open_reply_window(d: &dyn BrowserDriver, post_id: &str, t: ComposeTimin
 
 fn point(v: &Value) -> Option<(f64, f64)> {
     v.get("x").and_then(Value::as_f64).zip(v.get("y").and_then(Value::as_f64))
-}
-
-async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<PostButton, NotPosted> {
-    let present = format!("!!document.querySelector({})", q(COMPOSER));
-    if !wait_for(d, &present, t.composer_wait, t.poll).await? {
-        return Err(NotPosted::because("The compose box did not appear. Check that you are logged in to X in the X window."));
-    }
-    let Some((x, y)) = center(d, COMPOSER).await? else {
-        return Err(NotPosted::because("The compose box could not be located."));
-    };
-    d.click_point(x, y).await?;
-    d.insert_text(text).await?;
-
-    let mut button_wait = Duration::from_secs(5);
-    if !media.is_empty() {
-        d.set_file_input_files(FILE_INPUT, media).await?;
-        let video = media.iter().any(|p| p.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_lowercase().as_str(), "mp4" | "mov")).unwrap_or(false));
-        let limit = if video { t.video_wait } else { t.image_wait };
-        let attached = format!("!!document.querySelector({})", q(ATTACHMENTS));
-        if !wait_for(d, &attached, limit, t.poll).await? {
-            return Err(NotPosted::because("The media did not finish attaching, so nothing was posted."));
-        }
-        button_wait = limit;
-    }
-
-    let enabled = format!("(() => {{ const b = document.querySelector({}); return !!b && b.getAttribute('aria-disabled') !== 'true' && !b.disabled; }})()", q(POST_BUTTON));
-    if !wait_for(d, &enabled, button_wait, t.poll).await? {
-        return Err(NotPosted::because("The Post button is not available (the text may be too long for your X account, or media is still processing)."));
-    }
-    let Some((bx, by)) = center(d, POST_BUTTON).await? else {
-        return Err(NotPosted::because("The Post button could not be located."));
-    };
-    if kill.is_engaged() {
-        return Err(NotPosted::because("Stopped by the kill switch before posting."));
-    }
-    Ok(PostButton { x: bx, y: by })
 }
 
 #[cfg(test)]

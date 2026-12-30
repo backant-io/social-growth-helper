@@ -328,7 +328,7 @@ const middle = (el) => {
 function look() {
   const forms = [...document.querySelectorAll("[data-composer]")];
   const form = forms.find((f) => f.closest('[role="dialog"]')) ?? forms[0];
-  const seen = form && { box: middle(form.querySelector("[contenteditable]")), text: [...form.querySelectorAll("[contenteditable]")].map((b) => b.innerText.trim()).join("\n"), focused: form.contains(document.activeElement), send: middle(form.querySelector(".send")) };
+  const seen = form && { box: middle(form.querySelector("[contenteditable]")), text: [...form.querySelectorAll("[contenteditable]")].map((b) => b.innerText.trim()).join("\n"), focused: form.contains(document.activeElement), send: middle(form.querySelector(".send")), ready: form.querySelector(".send").getAttribute("aria-disabled") === "false", media: form.querySelectorAll("img").length };
   tell("/__test/eyes", { path: root.dataset.path, seen: seen ?? null });
 }
 

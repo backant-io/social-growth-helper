@@ -202,7 +202,7 @@ async fn an_own_post_that_quotes_a_post_by_its_link_is_posted_one_time_with_a_li
     let approval = super::gate::approve_top_level(&db.lock().unwrap(), &pid, &id, text, &[], 280, false).unwrap();
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+    let env = PublishEnv { db: &db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: &pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&super::fake::SeesTheComposer), relaunch: None };
     assert!(execute_top_level(&env, &approval, ComposeTiming::default()).await.ok);
     let shown = ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap();
     assert_eq!((shown.status.as_str(), shown.published_url.as_deref()), ("published", Some("https://x.com/me/status/700")));
