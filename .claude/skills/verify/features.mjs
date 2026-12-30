@@ -218,7 +218,7 @@ async function driveWrite(app) {
   await button(page, "Save").click();
   await page.getByRole("status").filter({ hasText: "Saved in Drafts." }).waitFor();
   assert.equal(await text.inputValue(), "", "The field is not empty after Save");
-  await button(page.getByRole("region", { name: "Hook ideas" }), "Close").click();
+  await button(page.getByRole("region", { name: "Hook ideas" }), "Remove all").click();
 
   const menu = page.getByLabel("More for Contrarian take with a reason");
   const archive = button(page, "Archive");

@@ -162,7 +162,7 @@ describe("after a restart of the app", () => {
     await press("button", "Use", list);
     expect(parts()).toEqual(["my own long story"]);
     expect(text()).toContain(version);
-    await press("button", "Close");
+    await press("button", "Remove all");
     await press("button", "Undo");
     expect(find("region", "Your earlier text").textContent).toContain("my own long story");
   });
@@ -176,7 +176,7 @@ describe("after a restart of the app", () => {
     await focus(area("Part 3"));
     await press("button", "Improve my text");
     await press("button", "Use version 1");
-    await press("button", "Close");
+    await press("button", "Remove all");
     await press("button", "Clear");
     await restart();
     await press("button", "Undo");

@@ -63,6 +63,20 @@ it("writes about the topic that the user gives, from a template and from a picke
   expect(variation.mock.calls[0][1]).toBe("our local dashboard");
 });
 
+it("shows only the last own text next to 3 new versions, so the list does not grow", async () => {
+  await press("button", "Use Contrarian take with a reason");
+  for (const edit of ["first edit", "second edit", "third edit"]) {
+    await press("button", "Use version 1");
+    await type(area(), edit);
+    await press("button", "3 more");
+  }
+  const rows = () => [...document.querySelectorAll("section[aria-label='Contrarian take with a reason'] li")];
+  expect(rows()).toHaveLength(4);
+  expect(rows()[0].textContent).toContain("third edit");
+  await press("button", "Remove all");
+  expect(rows()).toHaveLength(0);
+});
+
 describe("a version of the AI that the user took", () => {
   it.each([
     ["Queue", queued],
@@ -73,7 +87,7 @@ describe("a version of the AI that the user took", () => {
     await press("button", button);
     await press("button", "3 more");
     expect(await list()).toEqual(["my own edit of version 1"]);
-    await press("button", "Close");
+    await press("button", "Remove all");
     expect(await list()).toEqual(["my own edit of version 1"]);
   });
 
@@ -97,7 +111,7 @@ describe("a version of the AI that the user took", () => {
   it("is deleted when the user did not take it", async () => {
     await press("button", "Hook ideas");
     expect(api.allDrafts()).toHaveLength(3);
-    await press("button", "Close");
+    await press("button", "Remove all");
     expect(api.allDrafts()).toEqual([]);
     expect(text()).not.toContain("Undo");
   });
@@ -127,11 +141,11 @@ describe("the text of the user", () => {
     await type(area(), "version 1 with my edit");
     await press("button", "Use version 2");
     expect(usesInList()).toEqual(["my own long text", "version 1 with my edit"]);
-    await press("button", "Close");
+    await press("button", "Remove all");
     expect(usesInList()).toEqual([]);
     await press("button", "Undo");
     expect(usesInList()).toEqual(["my own long text", "version 1 with my edit"]);
-    await press("button", "Close");
+    await press("button", "Remove all");
     const version2 = area().value;
     await press("button", "Save");
     expect(api.allDrafts().map(({ edited_text }) => edited_text)).toEqual([version2]);

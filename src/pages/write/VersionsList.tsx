@@ -52,7 +52,7 @@ export function VersionsList({ go }: { go: Go }) {
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-base font-semibold">{label}</h2>
         <button type="button" className={btnGhost} onClick={store.closeVersions}>
-          Close
+          Remove all
         </button>
       </div>
       {start?.source && <SourceQuote source={start.source} />}

@@ -286,7 +286,9 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
     },
     async begin(start: WriteStart) {
       const mine = ++turn;
-      change({ versions: { kind: "writing", start, mine: ownTexts() }, done: null, error: null });
+      const [older, last] = [ownTexts().slice(0, -1), ownTexts().slice(-1)];
+      const removed: Removed[] = older.length ? [...state.removed, { kind: "list", versions: { kind: "kept", mine: older } }] : state.removed;
+      change({ versions: { kind: "writing", start, mine: last }, removed, done: null, error: null });
       try {
         const { drafts } = await start.make(start.wish ?? "");
         if (mine === turn) set({ versions: { kind: "ready", start, drafts, mine: ownTexts() } });
