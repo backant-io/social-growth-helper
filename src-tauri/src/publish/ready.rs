@@ -52,17 +52,6 @@ pub async fn choose_surface(handle: &AppHandle, state: &AppState) -> Result<Publ
     if let Err(e) = crate::commands::ensure_scout_browser_ready(state).await {
         log::warn!("publish: scout browser not ready for fallback ({e})");
     }
-    match state.scout_browser.export_cookies().await {
-        Ok(cookies) if !cookies.is_empty() => {
-            if let Err(e) = state.publish_browser.import_cookies(&cookies).await {
-                log::warn!("publish: could not import Scout cookies into x-publish ({e})");
-            } else if can_open_x(&state.publish_browser).await {
-                return Ok(PublishSurface::Publish);
-            }
-        }
-        Ok(_) => {}
-        Err(e) => log::warn!("publish: could not export Scout cookies ({e})"),
-    }
     let scout_ok = can_open_x(&state.scout_browser).await;
     if scout_ok {
         log::warn!("publish: falling back to the working x-scout Chrome");
@@ -72,7 +61,7 @@ pub async fn choose_surface(handle: &AppHandle, state: &AppState) -> Result<Publ
         log::warn!("publish: visible X window not ready for fallback ({e})");
     }
     let visible_ok = can_open_x(&state.browser).await;
-    pick_surface(false, false, visible_ok).ok_or_else(|| "navigation failed: net::ERR_INVALID_RESPONSE".into())
+    pick_surface(false, false, visible_ok).ok_or_else(|| "X does not open. Check the internet connection, then try again.".into())
 }
 
 pub fn browser_for(state: &AppState, surface: PublishSurface) -> &BrowserService {

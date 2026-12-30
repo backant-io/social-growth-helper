@@ -5,12 +5,17 @@ use crate::error::{AppError, AppResult};
 use crate::util::{format_unix, new_id, now_epoch_secs, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProviderAccountConfig {
     pub custom_models: Vec<String>,
     pub endpoint_override: Option<String>,
     pub cli_binary_path: Option<String>,
+    #[serde(default)]
+    pub server_models: Vec<String>,
+    #[serde(default)]
+    pub text_only_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +29,23 @@ pub struct ProviderAccount {
     pub last_verified_at: Option<String>,
     pub last_error: Option<String>,
     pub config: ProviderAccountConfig,
+}
+
+impl ProviderAccount {
+    pub fn costs_per_request(&self) -> bool {
+        let is_own_server = self.provider_type == ProviderType::OpenAiCompatible && self.config.endpoint_override.as_deref().is_some_and(is_on_own_network);
+        self.billing_lane == BillingLane::Api && !is_own_server
+    }
+}
+
+pub fn is_on_own_network(address: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(address.trim()) else { return false };
+    let host = url.host_str().unwrap_or_default();
+    match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => host == "localhost" || host.ends_with(".local"),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,12 +218,17 @@ pub fn add_custom_model(conn: &Connection, id: &str, model_id: &str) -> AppResul
     if trimmed.is_empty() || trimmed.len() > 120 {
         return Err(AppError::Validation("model id must be 1..120 characters".into()));
     }
-    let mut acct = get_provider_account(conn, id)?
-        .ok_or_else(|| AppError::Validation("provider account not found".into()))?;
-    if !acct.config.custom_models.iter().any(|m| m == trimmed) {
-        acct.config.custom_models.push(trimmed.to_string());
-        upsert_provider_account(conn, &acct)?;
-    }
+    change_config(conn, id, |config| {
+        if !config.custom_models.iter().any(|m| m == trimmed) {
+            config.custom_models.push(trimmed.to_string());
+        }
+    })
+}
+
+pub fn change_config(conn: &Connection, id: &str, change: impl FnOnce(&mut ProviderAccountConfig)) -> AppResult<ProviderAccount> {
+    let mut acct = get_provider_account(conn, id)?.ok_or_else(|| AppError::Validation("provider account not found".into()))?;
+    change(&mut acct.config);
+    upsert_provider_account(conn, &acct)?;
     Ok(acct)
 }
 

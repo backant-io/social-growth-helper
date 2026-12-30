@@ -16,16 +16,19 @@ use super::sandbox::{canonical_period_days, execute_widget, WidgetQueryResult};
 use super::schedule::{compute_schedule, now_unix_secs, ScheduleSummary};
 use super::spec::{parse_untrusted_spec_json, WidgetPosition, WidgetSpec};
 use super::views::{list_view_schemas, ViewSchemaInfo};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use crate::util::format_unix;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
+use std::path::PathBuf;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PeriodOverview {
     pub period_days: u32,
     pub period_label: String,
+    pub since: Option<String>,
     pub captured_at: String,
     pub impressions: Option<i64>,
     pub engagements: Option<i64>,
@@ -33,6 +36,8 @@ pub struct PeriodOverview {
     pub profile_visits: Option<i64>,
     pub followers_total: Option<i64>,
     pub follower_delta: Option<i64>,
+    pub followers_since: Option<String>,
+    pub followers_at: Option<String>,
     pub new_follows: Option<i64>,
     pub unfollows: Option<i64>,
     pub likes: Option<i64>,
@@ -86,7 +91,7 @@ pub fn load_period_overview(
         .query_row(
             "SELECT period_days, period_label, captured_at, impressions, engagements, engagement_rate,
                     profile_visits, followers_total, follower_delta, new_follows, unfollows,
-                    likes, replies, reposts, bookmarks, source
+                    likes, replies, reposts, bookmarks, source, followers_since, since, followers_at
              FROM v_analytics_account_overview
              WHERE profile_id = ?1 AND period_days = ?2
              LIMIT 1",
@@ -109,22 +114,31 @@ pub fn load_period_overview(
                     reposts: r.get(13)?,
                     bookmarks: r.get(14)?,
                     source: r.get(15)?,
+                    followers_since: r.get(16)?,
+                    since: r.get(17)?,
+                    followers_at: r.get(18)?,
                 })
             },
         )
         .optional()?)
 }
 
-pub fn compute_activity_summary(conn: &rusqlite::Connection, profile_id: &str) -> AppResult<ActivitySummary> {
+pub fn compute_activity_summary(conn: &rusqlite::Connection, profile_id: &str, window_days: u32) -> AppResult<ActivitySummary> {
+    let since = format_unix(now_unix_secs() - i64::from(window_days) * 86_400);
     let count_one = |sql: &str| -> AppResult<usize> {
         let n: i64 = conn.query_row(sql, [profile_id], |r| r.get(0))?;
         Ok(n.max(0) as usize)
     };
 
+    let count_since = |sql: &str| -> AppResult<usize> {
+        let n: i64 = conn.query_row(sql, rusqlite::params![profile_id, since], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    };
+
     let count_action = |action: &str| -> AppResult<usize> {
         let n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM action_events WHERE profile_id = ?1 AND ok = 1 AND action = ?2",
-            rusqlite::params![profile_id, action],
+            "SELECT COUNT(*) FROM action_events WHERE profile_id = ?1 AND ok = 1 AND created_at >= ?2 AND action = ?3",
+            rusqlite::params![profile_id, since, action],
             |r| r.get(0),
         )?;
         Ok(n.max(0) as usize)
@@ -133,27 +147,27 @@ pub fn compute_activity_summary(conn: &rusqlite::Connection, profile_id: &str) -
     super::views::ensure_views(conn)?;
 
     Ok(ActivitySummary {
-        scouted_posts: count_one("SELECT COUNT(*) FROM observed_posts WHERE profile_id = ?1")?,
-        evaluated_posts: count_one(
+        scouted_posts: count_since("SELECT COUNT(*) FROM observed_posts WHERE profile_id = ?1 AND first_seen_at >= ?2")?,
+        evaluated_posts: count_since(
             "SELECT COUNT(*) FROM scout_evaluations se
              JOIN observed_posts op ON op.id = se.observed_post_id
-             WHERE op.profile_id = ?1",
+             WHERE op.profile_id = ?1 AND se.created_at >= ?2",
         )?,
-        queued_posts: count_one(
+        queued_posts: count_since(
             "SELECT COUNT(*) FROM scout_evaluations se
              JOIN observed_posts op ON op.id = se.observed_post_id
-             WHERE op.profile_id = ?1 AND se.status = 'queued'",
+             WHERE op.profile_id = ?1 AND se.created_at >= ?2 AND se.status = 'queued'",
         )?,
-        drafted_replies: count_one("SELECT COUNT(*) FROM reply_drafts WHERE profile_id = ?1")?,
+        drafted_replies: count_since("SELECT COUNT(*) FROM reply_drafts WHERE profile_id = ?1 AND created_at >= ?2")?,
         published_replies: count_one(
             "SELECT COUNT(*) FROM reply_drafts WHERE profile_id = ?1 AND status = 'published'",
         )?,
-        drafted_ogc: count_one("SELECT COUNT(*) FROM ogc_drafts WHERE profile_id = ?1")?,
+        drafted_ogc: count_since("SELECT COUNT(*) FROM ogc_drafts WHERE profile_id = ?1 AND created_at >= ?2")?,
         published_ogc: count_one(
             "SELECT COUNT(*) FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published'",
         )?,
-        engagement_actions: count_one(
-            "SELECT COUNT(*) FROM action_events WHERE profile_id = ?1 AND ok = 1 AND action IN ('like','bookmark','repost','follow','quote')",
+        engagement_actions: count_since(
+            "SELECT COUNT(*) FROM action_events WHERE profile_id = ?1 AND ok = 1 AND created_at >= ?2 AND action IN ('like','bookmark','repost','follow','quote')",
         )?,
         likes_given: count_action("like")?,
         bookmarks_saved: count_action("bookmark")?,
@@ -193,7 +207,7 @@ pub fn analytics_get_dashboard(
     let sync_status = load_status(&conn);
     let builder_route = get_builder_route_status(&conn)?;
     let period_overview = load_period_overview(&conn, &state.profile_id, eff_window)?;
-    let activity_summary = compute_activity_summary(&conn, &state.profile_id)?;
+    let activity_summary = compute_activity_summary(&conn, &state.profile_id, eff_window)?;
 
     Ok(DashboardSnapshot {
         active_layout,
@@ -359,8 +373,36 @@ pub fn analytics_export_widget_csv(
     state: State<'_, AppState>,
     spec: WidgetSpec,
     window_days: Option<u32>,
-) -> AppResult<String> {
-    let conn = state.db.lock().unwrap();
-    let result = execute_widget(&conn, &state.profile_id, &spec, window_days)?;
-    Ok(to_csv(&result))
+    file_name: String,
+) -> AppResult<Option<String>> {
+    let csv = {
+        let conn = state.db.lock().unwrap();
+        to_csv(&execute_widget(&conn, &state.profile_id, &spec, window_days)?)
+    };
+    save_text(&csv, || rfd::FileDialog::new().set_title("Save the numbers").set_file_name(&file_name).add_filter("CSV", &["csv"]).save_file())
+}
+
+fn save_text(text: &str, ask_where: impl FnOnce() -> Option<PathBuf>) -> AppResult<Option<String>> {
+    let Some(path) = ask_where() else { return Ok(None) };
+    std::fs::write(&path, text).map_err(|e| AppError::Other(format!("Could not save {}: {e}", path.display())))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_go_into_the_file_that_the_user_selects() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Numbers of May.csv");
+        let saved = save_text("model,posts\r\nClaude,3", || Some(file.clone())).unwrap();
+        assert_eq!(saved, Some(file.display().to_string()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "model,posts\r\nClaude,3");
+        assert_eq!(save_text("x", || None).unwrap(), None, "Cancel saves nothing");
+
+        let missing = dir.path().join("no folder/a.csv");
+        let error = save_text("x", || Some(missing.clone())).unwrap_err().to_string();
+        assert!(error.contains(&missing.display().to_string()), "{error}");
+    }
 }

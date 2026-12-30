@@ -7,9 +7,11 @@ Covers LRN-01 to LRN-14, SHL-12 (export/import) and SHL-13 (wipe). STY-07 style 
 - Compares what the app drafted with what you posted (edits), what you skipped (dismissals) and how replies performed (impressions normalized by author reach and your own median).
 - Turns repeated patterns into insight cards. Each card carries a structured patch (scout rubric, style guide or example promotion), evidence and a confidence.
 - Nothing changes until you press Apply. You can edit the text first. Every rubric apply creates an immutable new version, and Roll back restores an older one. Style changes create a new `style_guides` version that is managed on the Style page.
+- When a pass finds nothing new, it says what it examined and what is missing: view counts from 24 hours or more after the reply (10 are necessary) or changed drafts (3 are necessary).
+- Each topic and each phrase is suggested one time. A rejected one does not come back in a different order or as a part of a longer phrase.
 - Below the minimum sample (default 30 published replies, adjustable) cards are marked low confidence.
 - Learning never writes to X. Passes run on app open (at most every 12 hours) or when you press Quick or Deep reflect. There is no background daemon.
-- Deep reflect also asks an analysis model: `RouterLlm` sends the prompt through `LlmRouter::complete_json_for_task("learning_analysis")`. Its proposals are parsed, validated, capped at 0.8 confidence and limited to rubric and style patches. If the route is unset or the call fails, the pass still lands the rule-based suggestions and says why in the run note. Quick reflect never calls a model.
+- Deep reflect also asks an analysis model: `RouterLlm` sends the prompt through `LlmRouter::complete_json_for_task("learning_analysis")`. Its proposals are parsed, validated, capped at 0.8 confidence and limited to rubric and style patches. If the route is unset or the call fails, the pass still lands the rule-based suggestions and says why in the run note. Quick reflect uses the same rules on edits, dismissals and results, and never calls a model.
 
 ## Data
 
@@ -17,14 +19,16 @@ Migration `0006_learning.sql` (0003 is Phase 2, 0004 is Phase 3, 0005 is Phase 4
 
 ## Export, import, wipe
 
-- Export writes a zip with `manifest.json`, `README.txt`, `style.json` and a sanitized `data.db`. API key references, cookies, the browser profile, app settings and acknowledgements are never included. Imported accounts are marked `needs_key`.
-- Import checks the manifest and schema version, takes a safety backup, remaps the profile id and replaces the data in one transaction, rolling back on any integrity violation.
-- Wipe requires typing `DELETE`, removes saved API keys from local app data first (aborts if that fails unless overridden), clears all rows, vacuums, deletes backups and the browser profile, and returns the app to onboarding.
+- Export writes a zip with `manifest.json`, `README.txt`, `style.json` and a sanitized `data.db`. It has all settings of the user. API key references, cookies, the browser profile, acknowledgements, the settings of one computer and the media files of drafts are never included. `SETTINGS_OF_THE_USER` in `transfer_rules.rs` names each setting that moves; a test fails when a new setting is in no list. Imported accounts are marked `needs_key`.
+- An export file is data from outside. Import removes its triggers and views and reads it with `trusted_schema=OFF`. After the migration, each table and index of the file must have the same statement as in a new database of the app. If not, the import stops before it copies data. It copies each setting in `SETTINGS_OF_THE_USER` by the name in this list, and the columns of the tables of the app.
+- Import never takes a program path, a server address, a file path or a link outside X. The user selects the program of an AI account and the media files again, and enters the address of an own server again. The import names them, and each task keeps its model. A post that went out keeps the number of its media files, so What worked stays correct.
+- Import checks the manifest and schema version, takes a safety backup, remaps the profile id and replaces the data in one transaction, rolling back on any integrity violation. It names the backup, and an old export that has no settings.
+- Wipe requires typing `DELETE`, closes the three browsers and keeps them closed until it ends, removes saved API keys from local app data (aborts if that fails unless overridden), clears all rows, vacuums, deletes backups and the browser profile, and returns the app to onboarding.
 
 ## UI
 
 - Learning section: Suggestions, What I noticed, History (versions with rollback, kept examples, change log).
-- Settings, Your data: export, import (with a file check first) and delete everything.
+- Settings, Advanced, Your data: export and import (the file window of the system selects the file, and the page asks before it replaces data) and delete everything. After an import or a deletion, the app reads all shown data again. An import keeps the text in Write: only a link to a draft that is not in the new data goes away. The deletion deletes this text also.
 - Outside the desktop app the UI runs against a localStorage preview backend (`src/learning/mock.ts`).
 
 ## STY-07 dedupe with Phase 2

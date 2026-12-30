@@ -14,6 +14,7 @@ pub mod layout;
 pub mod creator;
 pub mod formats;
 pub mod growth;
+pub mod inbox;
 pub mod lifecycle;
 pub mod llm;
 pub mod logging;
@@ -21,6 +22,7 @@ pub mod logging;
 mod menu;
 pub mod onboarding;
 pub mod phase3;
+pub mod post_length;
 #[cfg(test)]
 mod property_tests;
 pub mod publish;
@@ -33,6 +35,7 @@ pub mod selectors;
 pub mod state;
 pub mod storage;
 pub mod style;
+pub mod today;
 mod tray;
 pub mod util;
 
@@ -66,7 +69,7 @@ pub fn run() {
     let builder = builder
         .menu(menu::build)
         .on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
-    let app = builder
+    start(builder
         .setup(|app| {
             #[cfg(not(target_os = "macos"))]
             {
@@ -98,6 +101,7 @@ pub fn run() {
             publish::commands::spawn_worker(app.handle());
             analytics::worker::spawn(app.handle());
             growth::worker::spawn(app.handle());
+            creator::reminder::spawn(app.handle());
             if let Err(e) = tray::install(app.handle()) {
                 log::warn!("tray unavailable: {e}");
             }
@@ -114,7 +118,11 @@ pub fn run() {
             // Profiles stay app-owned under browser-profiles/; cookies are not shared with the user's
             // everyday Chrome profile unless they override the binary path in Settings.
             Ok(())
-        })
+        }));
+}
+
+pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::open_external,
@@ -186,7 +194,8 @@ pub fn run() {
             learning::commands::learning_examples,
             learning::commands::learning_remove_example,
             learning::commands::learning_set_min_sample,
-            learning::commands::data_default_export_path,
+            learning::commands::data_pick_export_file,
+            learning::commands::data_pick_import_file,
             learning::commands::data_export,
             learning::commands::data_inspect_export,
             learning::commands::data_import,
@@ -212,10 +221,9 @@ pub fn run() {
             phase3::get_notifications,
             phase3::set_notifications,
             phase3::completion_status,
+            phase3::llm_task_problem,
             phase3::retention_get,
             phase3::retention_set,
-            phase3::watchlist_get,
-            phase3::watchlist_set,
             phase3::activity_list,
             scout::commands::scout_status,
             scout::commands::scout_start,
@@ -230,7 +238,6 @@ pub fn run() {
             drafts::commands::draft_select_variant,
             drafts::commands::draft_set_mode,
             drafts::commands::draft_discard,
-            drafts::commands::draft_check,
             drafts::commands::draft_generate,
             drafts::commands::draft_model_options,
             replyvoice::commands::reply_voice_get,
@@ -240,6 +247,7 @@ pub fn run() {
             replyvoice::commands::reply_formats_fetch,
             research::commands::research_last,
             research::commands::research_run,
+            research::commands::research_template,
             research::commands::research_add_meta,
             research::commands::research_learned,
             research::commands::research_retire_meta,
@@ -264,8 +272,6 @@ pub fn run() {
             formats::commands::formats_get_thresholds,
             formats::commands::formats_set_thresholds,
             formats::commands::formats_watchlist,
-            formats::commands::formats_watch_add,
-            formats::commands::formats_watch_remove,
             formats::commands::formats_watch_scan,
             formats::commands::formats_find_viral,
             creator::commands::creator_get_settings,
@@ -277,18 +283,19 @@ pub fn run() {
             creator::commands::creator_create_blank,
             creator::commands::creator_drafts,
             creator::commands::creator_edit,
+            creator::commands::creator_check_media,
             creator::commands::creator_set_media,
             creator::commands::creator_pick_media_files,
             creator::commands::creator_discard,
             publish::commands::needs_answer,
-            publish::commands::publish_is_on_x,
-            publish::commands::publish_is_not_on_x,
             creator::commands::creator_publish,
+            creator::commands::creator_publish_thread,
+            creator::commands::creator_thread_progress,
+            creator::commands::creator_stop_thread,
             creator::commands::creator_best_time,
             creator::commands::creator_queue_list,
             creator::commands::creator_queue_add,
             creator::commands::creator_queue_add_thread,
-            creator::commands::creator_queue_remove,
             creator::commands::creator_queue_reschedule,
             creator::commands::creator_saves_list,
             creator::commands::creator_draft_save,
@@ -319,14 +326,26 @@ pub fn run() {
             growth::commands::growth_library_candidate,
             growth::commands::growth_what_worked,
             growth::commands::growth_own_post_candidate,
+            growth::commands::growth_follow_up,
+            today::commands::today_summary,
+            today::commands::today_set_goals,
+            inbox::commands::inbox_list,
+            inbox::commands::inbox_check,
+            inbox::commands::inbox_dismiss,
+            inbox::commands::inbox_restore,
             auto_dm::commands::auto_dm_get_settings,
             auto_dm::commands::auto_dm_save_settings,
             auto_dm::commands::auto_dm_queue,
             auto_dm::commands::auto_dm_suggest,
+            auto_dm::commands::auto_dm_open_x,
             auto_dm::commands::auto_dm_edit,
             auto_dm::commands::auto_dm_discard,
             auto_dm::commands::auto_dm_send,
         ])
+}
+
+fn start(builder: tauri::Builder<tauri::Wry>) {
+    let app = with_commands(builder)
         .build(tauri::generate_context!())
         .expect("error while building Social Growth Helper");
 

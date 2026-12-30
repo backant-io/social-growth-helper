@@ -133,6 +133,46 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "publish_attempts",
         sql: include_str!("migrations/0024_publish_attempts.sql"),
     },
+    Migration {
+        version: 25,
+        name: "analytics_repair",
+        sql: include_str!("migrations/0025_analytics_repair.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "account_history_view",
+        sql: include_str!("migrations/0026_account_history_view.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "inbox_and_messages",
+        sql: include_str!("migrations/0027_inbox_and_messages.sql"),
+    },
+    Migration {
+        version: 28,
+        name: "analytics_known_values",
+        sql: include_str!("migrations/0028_analytics_known_values.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "analytics_own_numbers",
+        sql: include_str!("migrations/0029_analytics_own_numbers.sql"),
+    },
+    Migration {
+        version: 30,
+        name: "one_watchlist",
+        sql: include_str!("migrations/0030_one_watchlist.sql"),
+    },
+    Migration {
+        version: 31,
+        name: "skipped_replies",
+        sql: include_str!("migrations/0031_skipped_replies.sql"),
+    },
+    Migration {
+        version: 32,
+        name: "a_click_is_sent",
+        sql: include_str!("migrations/0032_a_click_is_sent.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

@@ -4,14 +4,25 @@
 //! with the system Google Chrome binary (not Chrome for Testing). Cookie encryption therefore matches
 //! Google Chrome's Safe Storage key on this machine.
 
+use super::service::BrowserService;
+use crate::error::{AppError, AppResult};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Calm status when Scout / View on X needs the user to sign in once in the managed window.
-pub const NEED_X_LOGIN: &str = "Log in to X in the app window, then try again.";
+pub const NEED_X_LOGIN: &str = "Sign in to X in the X window, then try again.";
 
 /// X's login flow; open this when the managed profile has no usable session.
 pub const X_LOGIN_URL: &str = "https://x.com/i/flow/login";
+
+pub async fn open_login_page(browser: &BrowserService) -> AppResult<()> {
+    browser.navigate(X_LOGIN_URL).await.map_err(|e| {
+        log::warn!("the login page of X did not open: {e}");
+        AppError::Validation("The login page of X did not open. Open the X window again.".into())
+    })?;
+    browser.bring_to_front().await?;
+    Ok(())
+}
 
 /// Cookie database the system Chrome binary can decrypt for this profile on this OS.
 ///
@@ -117,6 +128,13 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_login_page_that_does_not_open_gives_plain_words() {
+        let closed = BrowserService::new(Box::new(crate::browser::mock::MockDriver::new()));
+        let error = open_login_page(&closed).await.unwrap_err().to_string();
+        assert_eq!(error, "The login page of X did not open. Open the X window again.");
     }
 
     #[test]

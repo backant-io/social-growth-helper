@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, LoadingBlock, Notice, Page, PageHeader } from "../components/ui";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { NotRead, ReadFailure } from "../components/ReadFailure";
+import { btn, btnGhost, btnPrimary, Disclosure, EmptyBlock, Notice, Page, PageHeader } from "../components/ui";
 import { listen } from "../lib/api";
-import type { SectionId } from "../lib/types";
+import { errorText } from "../lib/errors";
+import type { Go } from "../lib/place";
 import { analyticsApi } from "./api";
-import { formatCompact } from "./charts/ChartPrimitives";
-import { downloadCsv } from "./csv";
+import { csvFileName } from "./csv";
+import { coveredNote, formatCompact, onDay } from "./labels";
 import { LayoutControls } from "./LayoutControls";
 import { RepromptBuilderModal } from "./RepromptBuilderModal";
-import { syncStatusLine } from "./syncStatus";
+import { blockedLine } from "./syncStatus";
 import type {
   ActivitySummary,
   DashboardSnapshot,
@@ -20,7 +22,8 @@ import type {
 import { WidgetCard } from "./WidgetCard";
 
 interface AnalyticsPageProps {
-  onNavigate?: (section: SectionId) => void;
+  go: Go;
+  tabs?: ReactNode;
 }
 
 export function hasPerformanceData(snapshot: DashboardSnapshot): boolean {
@@ -56,13 +59,13 @@ function hasLocalActivity(a?: ActivitySummary): boolean {
   );
 }
 
-function CollectedActivity({ activity }: { activity: ActivitySummary }) {
+function CollectedActivity({ activity, days }: { activity: ActivitySummary; days: number }) {
   const items = [
     { label: "Scouted posts", value: activity.scouted_posts },
     { label: "Evaluated", value: activity.evaluated_posts },
     { label: "Queued", value: activity.queued_posts },
     { label: "Reply drafts", value: activity.drafted_replies },
-    { label: "Creator drafts", value: activity.drafted_ogc },
+    { label: "Post drafts", value: activity.drafted_ogc },
     { label: "Likes", value: activity.likes_given },
     { label: "Saved", value: activity.bookmarks_saved },
     { label: "Reposts", value: activity.reposts_made },
@@ -70,7 +73,7 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
   ];
 
   return (
-    <Disclosure summary="Your activity">
+    <Disclosure summary={`Your activity in ${days} days`}>
       <dl className="grid gap-x-10 sm:grid-cols-2">
         {items.map((stat) => (
           <div
@@ -86,19 +89,21 @@ function CollectedActivity({ activity }: { activity: ActivitySummary }) {
   );
 }
 
-/** One quiet line under the title: X period totals, then when the numbers last refreshed. */
-export function headerLine(
-  overview: PeriodOverview | null | undefined,
-  hasData: boolean,
-  syncLine: string | null,
-): string {
-  const parts: Array<string | null> = [];
-  if (hasData && overview) {
-    if (overview.engagements != null) parts.push(`${formatCompact(overview.engagements)} engagements`);
-    if (overview.profile_visits != null) parts.push(`${formatCompact(overview.profile_visits)} profile visits`);
-  }
-  parts.push(syncLine);
-  return parts.filter(Boolean).join(" · ");
+export function headerLine(overview: PeriodOverview | null | undefined, hasData: boolean, now: number = Date.now()): string {
+  if (!hasData || !overview) return "";
+  const { followers_total, followers_at, engagements, profile_visits, since, captured_at } = overview;
+  const totals = [
+    engagements === null ? null : `${formatCompact(engagements)} engagements`,
+    profile_visits === null ? null : `${formatCompact(profile_visits)} profile visits`,
+  ].filter(Boolean);
+  const followersDay = followers_at && onDay(followers_at, now);
+  return [
+    followers_total === null ? null : [`${formatCompact(followers_total)} followers`, followersDay === "today" ? null : followersDay].filter(Boolean).join(" "),
+    ...totals,
+    totals.length > 0 && since ? coveredNote({ since, until: captured_at }, now) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 type WidgetRun =
@@ -111,6 +116,11 @@ export function isPeriodTotalKpi(item: EvaluatedWidget): boolean {
   return item.widget.spec.chart_type === "kpi" && item.widget.spec.view === "v_analytics_account_overview";
 }
 
+function hasStoredFollowerChange(item: EvaluatedWidget): boolean {
+  const metric = item.widget.spec.metrics[0];
+  return metric?.column === "follower_delta" && item.data?.rows[0]?.[metric.alias] != null;
+}
+
 /**
  * Groups consecutive KPI widgets so they read as one row of numbers, keeping the saved order.
  * Without a period snapshot for the window, the period-total KPIs collapse into one waiting run.
@@ -119,7 +129,7 @@ export function groupWidgets(widgets: EvaluatedWidget[], hasPeriodSnapshot = tru
   const runs: WidgetRun[] = [];
   let waitingAdded = false;
   widgets.forEach((item, index) => {
-    if (!hasPeriodSnapshot && isPeriodTotalKpi(item)) {
+    if (!hasPeriodSnapshot && isPeriodTotalKpi(item) && !hasStoredFollowerChange(item)) {
       if (!waitingAdded) {
         runs.push({ kind: "waiting", key: item.widget.id });
         waitingAdded = true;
@@ -148,14 +158,15 @@ function WaitingForCapture({ windowDays }: { windowDays: number }) {
   );
 }
 
-export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
+export function AnalyticsPage({ go, tabs }: AnalyticsPageProps) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [windowDays, setWindowDays] = useState<number>(30);
   const [customizeMode, setCustomizeMode] = useState(false);
-  const [showEmptyWidgets, setShowEmptyWidgets] = useState(false);
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [savedAs, setSavedAs] = useState<string | null>(null);
   const [builderTarget, setBuilderTarget] = useState<{ open: boolean; widget: DashboardWidget | null }>({
     open: false,
     widget: null,
@@ -178,9 +189,10 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
       const next = await analyticsApi.getDashboard(days);
       if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setSnapshot(next);
+      setReadError(null);
     } catch (e) {
       if (!mountedRef.current || reqId !== requestIdRef.current) return;
-      setError((e as Error).message);
+      setReadError(errorText(e));
     }
   }, []);
 
@@ -224,14 +236,15 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
     } else {
       await analyticsApi.addWidget(snapshot.active_layout.id, spec, undefined, sourcePrompt);
     }
-    setShowEmptyWidgets(true);
     await loadDashboard(windowDays);
   }
 
   async function handleExportCsv(widget: DashboardWidget) {
+    setSavedAs(null);
+    setError(null);
     try {
-      const csv = await analyticsApi.exportWidgetCsv(widget.spec, windowDays);
-      downloadCsv(`${widget.title}-${windowDays}d`, csv);
+      const fileName = csvFileName(widget.title, widget.spec.window_days ?? windowDays);
+      setSavedAs(await analyticsApi.exportWidgetCsv(widget.spec, windowDays, fileName));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -311,16 +324,8 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
     return (
       <Page wide>
         <PageHeader title="Analytics" />
-        {error ? (
-          <div className="space-y-3">
-            <Notice tone="error">{error}</Notice>
-            <button type="button" onClick={() => void loadDashboard(windowDays)} className={btn}>
-              Retry
-            </button>
-          </div>
-        ) : (
-          <LoadingBlock label="Loading analytics" rows={4} />
-        )}
+        {tabs}
+        <NotRead what="your numbers" error={readError} reload={() => loadDashboard(windowDays)} rows={4} />
       </Page>
     );
   }
@@ -354,14 +359,10 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
 
   const hasData = hasPerformanceData(snapshot);
   const localActivity = hasLocalActivity(snapshot.activity_summary);
-  const showGettingStarted = !hasData && !customizeMode && !showEmptyWidgets;
-  const hasPeriodSnapshot = snapshot.period_overview != null;
-  const syncBlocked = Boolean(snapshot.sync_status?.blocked);
-  const description = headerLine(
-    snapshot.period_overview,
-    hasData,
-    syncBlocked ? null : syncStatusLine(snapshot.sync_status),
-  );
+  const showGettingStarted = !hasData && !customizeMode;
+  const hasPeriodSnapshot = snapshot.period_overview != null && snapshot.period_overview.source !== "profile_header";
+  const blocked = blockedLine(snapshot.sync_status);
+  const description = headerLine(snapshot.period_overview, hasData);
 
   return (
     <Page wide>
@@ -390,12 +391,21 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
         onResetStarter={() => void handleLayoutAction(() => analyticsApi.resetStarterLayout())}
       />
 
-      {syncBlocked && <Notice tone="warn">{syncStatusLine(snapshot.sync_status)}</Notice>}
+      {tabs}
+
+      {blocked && <Notice tone="warn">{blocked}</Notice>}
+
+      {savedAs && (
+        <Notice tone="ok">
+          Saved as <span className="break-all">{savedAs}</span>
+        </Notice>
+      )}
 
       {customizeMode && (
         <Notice tone="info">Drag to reorder or resize. Changes save as you go.</Notice>
       )}
 
+      {readError && <ReadFailure what="your numbers" error={readError} reload={() => loadDashboard(windowDays)} />}
       {error && <Notice tone="error">{error}</Notice>}
 
       {showGettingStarted ? (
@@ -403,27 +413,15 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
           <EmptyBlock
             title="Nothing here yet"
             action={
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {onNavigate && (
-                  <>
-                    <button type="button" onClick={() => onNavigate("scout")} className={btnPrimary}>
-                      Open Scout
-                    </button>
-                    <button type="button" onClick={() => onNavigate("creator")} className={btn}>
-                      Open Creator
-                    </button>
-                  </>
-                )}
-                <button type="button" onClick={() => setShowEmptyWidgets(true)} className={btnGhost}>
-                  Show starter widgets
-                </button>
-              </div>
+              <button type="button" onClick={() => go({ section: "scout", setup: false })} className={btnPrimary}>
+                Open Scout
+              </button>
             }
           >
             Your numbers appear here after your first reply or post.
           </EmptyBlock>
           {localActivity && snapshot.activity_summary && (
-            <CollectedActivity activity={snapshot.activity_summary} />
+            <CollectedActivity activity={snapshot.activity_summary} days={snapshot.window_days} />
           )}
         </div>
       ) : snapshot.widgets.length === 0 ? (
@@ -452,19 +450,6 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
         </EmptyBlock>
       ) : (
         <div className="space-y-4">
-          {!hasData && showEmptyWidgets && !customizeMode && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-              <span>Previewing the starter layout.</span>
-              <button
-                type="button"
-                onClick={() => setShowEmptyWidgets(false)}
-                className="underline hover:text-zinc-900 dark:hover:text-zinc-100"
-              >
-                Back
-              </button>
-            </div>
-          )}
-
           <div className="grid grid-cols-12 gap-x-10 gap-y-10 [&>*]:min-w-0">
             {(customizeMode
               ? snapshot.widgets.map((item, index) => ({ kind: "chart" as const, item, index }))
@@ -488,10 +473,10 @@ export function AnalyticsPage({ onNavigate }: AnalyticsPageProps) {
       )}
 
       {!showGettingStarted && !customizeMode && localActivity && snapshot.activity_summary && (
-        <CollectedActivity activity={snapshot.activity_summary} />
+        <CollectedActivity activity={snapshot.activity_summary} days={snapshot.window_days} />
       )}
 
-      {!customizeMode && (
+      {!showGettingStarted && !customizeMode && (
         <div className="flex justify-end">
           <button type="button" onClick={() => setCustomizeMode(true)} className={btnGhost}>
             Customize

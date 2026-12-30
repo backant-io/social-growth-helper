@@ -304,8 +304,7 @@ pub async fn x_login_is_usable(state: &AppState) -> bool {
 pub async fn open_x_for_login(app: &AppHandle, state: &AppState) -> AppResult<()> {
     let launched = ensure_x_browser_open_at(app, state, X_LOGIN_URL).await?;
     if !launched {
-        state.browser.navigate(X_LOGIN_URL).await?;
-        state.browser.bring_to_front().await?;
+        x_login::open_login_page(&state.browser).await?;
     }
     Ok(())
 }
@@ -535,16 +534,13 @@ pub async fn ensure_scout_browser_ready(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-/// Opens the dedicated X Chrome window. Blocked until the rules of engagement are acknowledged, because
-/// the next step is logging in and working inside X. When the managed profile has no usable login, opens
-/// the login page and returns a calm status so Settings / Scout can show it.
 #[tauri::command]
-pub async fn browser_launch_x(app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
+pub async fn browser_launch_x(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     if x_login_is_usable(&state).await {
-        return ensure_x_browser_open(&app, &state).await;
+        ensure_x_browser_open(&app, &state).await?;
+        return Ok(());
     }
-    open_x_for_login(&app, &state).await?;
-    Err(AppError::Validation(NEED_X_LOGIN.into()))
+    open_x_for_login(&app, &state).await
 }
 
 const MAIN_WINDOW: &str = "main";
@@ -825,7 +821,7 @@ pub(crate) fn to_account_view(state: &AppState, acct: ProviderAccount, remote_mo
         .is_some_and(|k| !k.trim().is_empty());
     let cached = state.remote_models.lock().unwrap().get(&acct.id).cloned().unwrap_or_default();
     let remote = if remote_models.is_empty() { cached.as_slice() } else { remote_models };
-    let models = catalog::merge_catalog(acct.provider_type, remote, &acct.config.custom_models);
+    let models = catalog::models_of(&acct, remote);
     let personal_use_notice = (acct.provider_type == ProviderType::ClaudeCli)
         .then(|| PERSONAL_USE_NOTICE.to_string());
     ProviderAccountView {
@@ -1790,7 +1786,7 @@ mod tests {
             .unwrap();
             let _candidates =
                 crate::formats::repo::list_candidates(&conn, &state.profile_id, "pending", 20).unwrap();
-            let _drafts = crate::creator::drafts::list_recent(&conn, &state.profile_id, 20).unwrap();
+            let _drafts = crate::creator::saves::list(&conn, &state.profile_id).unwrap();
             let _guide = style_repo::get_active_style_guide(&conn, &state.profile_id).unwrap();
             let _versions = style_repo::list_style_guide_versions(&conn, &state.profile_id).unwrap();
             let _examples = style_repo::list_style_examples(&conn, &state.profile_id, None).unwrap();

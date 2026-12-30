@@ -1,8 +1,8 @@
 //! OGC drafts: storage, editing, media validation, and the claim step the publish gate uses after a user click.
 //! Publishing itself only happens through `publish::gate::approve_top_level` and the Phase 3 executor (DRF-04, OGC-09).
 
-use crate::drafts::attempts::{unknown_result, UnknownResult};
 use crate::error::{AppError, AppResult};
+use crate::post_length::post_length;
 use crate::util::{new_id, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
@@ -27,7 +27,6 @@ pub struct OgcDraft {
     pub edit_distance: i64,
     pub media_paths: Vec<String>,
     pub model_used: String,
-    /// variant | draft | publishing | published | failed | unconfirmed | discarded
     pub status: String,
     pub similarity: Option<f64>,
     pub published_url: Option<String>,
@@ -35,7 +34,6 @@ pub struct OgcDraft {
     pub user_approved_at: Option<String>,
     pub published_at: Option<String>,
     pub created_at: String,
-    pub unknown_result: Option<UnknownResult>,
 }
 
 const COLS: &str = "id, viral_format_id, batch_id, topic_seed, initial_text, edited_text, edit_distance, media_paths_json, \
@@ -60,7 +58,6 @@ fn row(r: &Row) -> rusqlite::Result<OgcDraft> {
         user_approved_at: r.get(13)?,
         published_at: r.get(14)?,
         created_at: r.get(15)?,
-        unknown_result: None,
     })
 }
 
@@ -100,26 +97,21 @@ pub fn insert(conn: &Connection, profile_id: &str, d: &NewDraft) -> AppResult<Og
 }
 
 pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<OgcDraft>> {
-    conn.query_row(&format!("SELECT {COLS} FROM ogc_drafts WHERE id=?1 AND profile_id=?2"), params![id, profile_id], row)
-        .optional()?
-        .map(|d| with_unknown_result(conn, profile_id, d))
-        .transpose()
+    Ok(conn.query_row(&format!("SELECT {COLS} FROM ogc_drafts WHERE id=?1 AND profile_id=?2"), params![id, profile_id], row).optional()?)
 }
 
-pub fn list_recent(conn: &Connection, profile_id: &str, limit: usize) -> AppResult<Vec<OgcDraft>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLS} FROM ogc_drafts WHERE profile_id=?1 AND status != 'discarded' ORDER BY created_at DESC, rowid DESC LIMIT ?2"
-    ))?;
-    let rows = stmt.query_map(params![profile_id, limit as i64], row)?;
-    rows.map(|d| with_unknown_result(conn, profile_id, d?)).collect()
+pub fn get_all(conn: &Connection, profile_id: &str, ids: &[String]) -> AppResult<Vec<OgcDraft>> {
+    let found = ids.iter().map(|id| get(conn, profile_id, id)).collect::<AppResult<Vec<_>>>()?;
+    Ok(found.into_iter().flatten().filter(|d| d.status != "discarded").collect())
 }
 
-fn with_unknown_result(conn: &Connection, profile_id: &str, mut d: OgcDraft) -> AppResult<OgcDraft> {
-    d.unknown_result = unknown_result(conn, profile_id, &d.id, &d.status, &d.edited_text)?;
-    Ok(d)
+pub fn earlier_versions(conn: &Connection, profile_id: &str, format_id: &str, topic_seed: &str, limit: usize) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT initial_text FROM ogc_drafts WHERE profile_id=?1 AND viral_format_id=?2 AND topic_seed=?3 AND batch_id IS NOT NULL ORDER BY rowid DESC LIMIT ?4")?;
+    let texts = stmt.query_map(params![profile_id, format_id, topic_seed, limit as i64], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(texts)
 }
 
-fn editable(status: &str) -> bool {
+pub(crate) fn editable(status: &str) -> bool {
     matches!(status, "variant" | "draft" | "failed")
 }
 
@@ -134,7 +126,7 @@ pub fn update_text(conn: &Connection, profile_id: &str, id: &str, text: &str, si
     }
     let distance = edit_distance(&d.initial_text, text) as i64;
     conn.execute(
-        "UPDATE ogc_drafts SET edited_text=?1, edit_distance=?2, similarity=?3, status='draft' WHERE id=?4 AND profile_id=?5",
+        "UPDATE ogc_drafts SET edited_text=?1, edit_distance=?2, similarity=?3, status=CASE status WHEN 'failed' THEN 'failed' ELSE 'draft' END WHERE id=?4 AND profile_id=?5",
         params![text, distance, similarity, id, profile_id],
     )?;
     must_get(conn, profile_id, id)
@@ -239,21 +231,9 @@ impl ClaimedOgc {
 /// Records the user's approval and claims the draft for publishing in one atomic update, so two clicks can never
 /// publish twice. `expected_text` is what the user was looking at; if it differs from what is stored the
 /// approval is refused rather than publishing something they did not see.
-pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text: &str, max_chars: usize) -> AppResult<ClaimedOgc> {
+pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text: &str, expected_media: &[String], max_chars: usize) -> AppResult<ClaimedOgc> {
     let d = must_get(conn, profile_id, id)?;
-    if d.edited_text != expected_text {
-        return Err(AppError::Validation("the draft changed since you last looked at it; review it and publish again".into()));
-    }
-    let text = d.edited_text.trim().to_string();
-    if text.is_empty() {
-        return Err(AppError::Validation("the post is empty".into()));
-    }
-    if text.chars().count() > max_chars {
-        return Err(AppError::Validation(format!("the post is {} characters; the limit is {max_chars}", text.chars().count())));
-    }
-    let media: Vec<PathBuf> = d.media_paths.iter().map(PathBuf::from).collect();
-    validate_media(&media)?;
-
+    let (text, media) = check_claim(&d, expected_text, expected_media, max_chars)?;
     let claimed = conn.execute(
         "UPDATE ogc_drafts SET status='publishing', user_approved_at=?1, error_message=NULL \
          WHERE id=?2 AND profile_id=?3 AND status IN ('variant','draft','failed')",
@@ -265,14 +245,27 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
     Ok(ClaimedOgc { draft_id: id.to_string(), text, media })
 }
 
-/// Texts of the most recent published original posts, newest first, for the duplicate check.
-pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
-    let mut st = conn.prepare(
-        "SELECT edited_text FROM ogc_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0) \
-         ORDER BY published_at DESC LIMIT ?2",
-    )?;
-    let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+pub(crate) fn check_claim(d: &OgcDraft, expected_text: &str, expected_media: &[String], max_chars: usize) -> AppResult<(String, Vec<PathBuf>)> {
+    if d.edited_text != expected_text {
+        return Err(AppError::Validation("the draft changed since you last looked at it; review it and publish again".into()));
+    }
+    if d.media_paths != expected_media {
+        return Err(AppError::Validation("the media changed since you last looked at the post; review it and publish again".into()));
+    }
+    let text = d.edited_text.trim().to_string();
+    if text.is_empty() {
+        return Err(AppError::Validation("the post is empty".into()));
+    }
+    let length = post_length(&text);
+    if length > max_chars {
+        return Err(AppError::Validation(format!("the post is {length} characters; the limit is {max_chars}")));
+    }
+    let media: Vec<PathBuf> = d.media_paths.iter().map(PathBuf::from).collect();
+    validate_media(&media)?;
+    if !editable(&d.status) {
+        return Err(AppError::Validation(format!("a {} draft cannot be published", d.status)));
+    }
+    Ok((text, media))
 }
 
 /// Extracts a numeric X status ID from a post URL like `https://x.com/handle/status/1234567890?s=20`.
@@ -291,11 +284,10 @@ pub fn mark_published(conn: &Connection, profile_id: &str, id: &str, url: Option
     Ok(())
 }
 
-/// `unconfirmed` means the post button was clicked but success was not seen: it may be live, so it is never retried automatically.
-pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str, unconfirmed: bool) -> AppResult<()> {
+pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str) -> AppResult<()> {
     conn.execute(
-        "UPDATE ogc_drafts SET status=?1, error_message=?2 WHERE id=?3 AND profile_id=?4",
-        params![if unconfirmed { "unconfirmed" } else { "failed" }, message, id, profile_id],
+        "UPDATE ogc_drafts SET status='failed', error_message=?1 WHERE id=?2 AND profile_id=?3 AND status NOT IN ('discarded', 'published')",
+        params![message, id, profile_id],
     )?;
     Ok(())
 }
@@ -354,44 +346,47 @@ mod tests {
     fn approval_refuses_stale_empty_overlong_and_duplicate_publishes() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        assert!(claim(&conn, &pid, &d.id, "something else", 280).unwrap_err().to_string().contains("changed"));
+        assert!(claim(&conn, &pid, &d.id, "something else", &[], 280).unwrap_err().to_string().contains("changed"));
         let empty = update_text(&conn, &pid, &d.id, "   ", None).unwrap();
-        assert!(claim(&conn, &pid, &empty.id, "   ", 280).unwrap_err().to_string().contains("empty"));
+        assert!(claim(&conn, &pid, &empty.id, "   ", &[], 280).unwrap_err().to_string().contains("empty"));
         let long = update_text(&conn, &pid, &d.id, &"x".repeat(281), None).unwrap();
-        assert!(claim(&conn, &pid, &long.id, &long.edited_text, 280).unwrap_err().to_string().contains("281"));
+        assert!(claim(&conn, &pid, &long.id, &long.edited_text, &[], 280).unwrap_err().to_string().contains("281"));
+        let link = update_text(&conn, &pid, &d.id, &format!("Read https://example.com/{}", "p".repeat(400)), None).unwrap();
+        assert!(check_claim(&link, &link.edited_text, &[], 280).is_ok(), "X counts a link as 23");
+        let emoji = update_text(&conn, &pid, &d.id, &"\u{1f600}".repeat(141), None).unwrap();
+        assert!(check_claim(&emoji, &emoji.edited_text, &[], 280).unwrap_err().to_string().contains("282"), "X counts an emoji as 2");
         update_text(&conn, &pid, &d.id, "ok", None).unwrap();
-        let a = claim(&conn, &pid, &d.id, "ok", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "ok", &[], 280).unwrap();
         assert_eq!(a.text(), "ok");
         assert_eq!(get(&conn, &pid, &d.id).unwrap().unwrap().status, "publishing");
-        assert!(claim(&conn, &pid, &d.id, "ok", 280).is_err(), "a second approval must not claim it again");
+        assert!(claim(&conn, &pid, &d.id, "ok", &[], 280).is_err(), "a second approval must not claim it again");
         assert!(update_text(&conn, &pid, &d.id, "edit while publishing", None).is_err());
         assert!(discard(&conn, &pid, &d.id).is_err());
     }
 
     #[test]
-    fn unconfirmed_is_never_retried_until_the_owner_decides() {
+    fn an_old_draft_is_found_and_a_discarded_one_is_not() {
         let (conn, pid, _d) = db();
-        let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
-        mark_failed(&conn, &pid, a.draft_id(), "unsure", true).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).is_err());
-        conn.execute("UPDATE ogc_drafts SET status = 'draft' WHERE id = ?1", [&d.id]).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).is_ok());
+        let (old, gone) = (draft(&conn, &pid, "old"), draft(&conn, &pid, "gone"));
+        (0..80).for_each(|i| drop(draft(&conn, &pid, &format!("newer {i}"))));
+        discard(&conn, &pid, &gone.id).unwrap();
+        let found = get_all(&conn, &pid, &[gone.id, old.id.clone(), "unknown".into()]).unwrap();
+        assert_eq!(found.iter().map(|d| &d.id).collect::<Vec<_>>(), [&old.id]);
     }
 
     #[test]
     fn failed_drafts_can_be_retried_and_published_ones_cannot() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
-        mark_failed(&conn, &pid, a.draft_id(), "composer never appeared", false).unwrap();
-        let a2 = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
+        mark_failed(&conn, &pid, a.draft_id(), "composer never appeared").unwrap();
+        let a2 = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         mark_published(&conn, &pid, a2.draft_id(), Some("https://x.com/a/status/12345?s=20")).unwrap();
         let post_id: Option<String> = conn
             .query_row("SELECT published_post_id FROM ogc_drafts WHERE id=?1", [&d.id], |r| r.get(0))
             .unwrap();
         assert_eq!(post_id.as_deref(), Some("12345"));
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).is_err());
+        assert!(claim(&conn, &pid, &d.id, "hello", &[], 280).is_err());
         assert!(discard(&conn, &pid, &d.id).is_err());
     }
 
@@ -399,7 +394,7 @@ mod tests {
     fn audit_row_carries_the_approval_reference() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", 280).unwrap();
+        let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         write_audit(&conn, &pid, a.draft_id(), "ref-1", true, Some("/a.png"), None).unwrap();
         let (kind, appr, ok): (String, String, i64) = conn
             .query_row("SELECT target_kind, approval_ref, success FROM publish_audit_log", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -430,7 +425,7 @@ mod tests {
         let d = set_media(&conn, &pid, &d.id, std::slice::from_ref(&img)).unwrap();
         assert_eq!(d.media_paths, vec![img.display().to_string()]);
         std::fs::remove_file(&img).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", 280).unwrap_err().to_string().contains("does not exist"));
+        assert!(claim(&conn, &pid, &d.id, "hello", &d.media_paths, 280).unwrap_err().to_string().contains("does not exist"));
         assert_eq!(get(&conn, &pid, &d.id).unwrap().unwrap().status, "variant", "a refused approval claims nothing");
     }
 }

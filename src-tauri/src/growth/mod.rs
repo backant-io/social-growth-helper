@@ -4,12 +4,18 @@
 //! invisible publish browser.
 
 pub mod commands;
+mod depth;
 pub mod first_hour;
+pub mod follow_up;
 pub mod library;
 pub mod library_agent;
+pub mod library_picks;
 pub mod library_read;
 pub mod library_recover;
 pub mod profiles;
+#[cfg(test)]
+mod suggestion_tests;
+pub mod topics;
 pub mod what_worked;
 pub mod worker;
 

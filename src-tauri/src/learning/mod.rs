@@ -5,11 +5,15 @@
 
 pub mod analyzers;
 pub mod commands;
+#[cfg(test)]
+mod import_attempts_tests;
 pub mod outcomes;
 pub mod patch;
+pub mod readiness;
 pub mod reflection;
 pub mod store;
 pub mod textdiff;
 pub mod transfer;
+mod transfer_rules;
 pub mod versions;
 pub mod wipe;

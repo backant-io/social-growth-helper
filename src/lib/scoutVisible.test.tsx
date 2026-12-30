@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ScoutVisibleToggle } from "../pages/SettingsPage";
+import { ScoutVisibleToggle } from "../pages/settings/BrowserPanel";
 import {
   SCOUT_VISIBLE_ON,
   SCOUT_VISIBLE_SETTING,

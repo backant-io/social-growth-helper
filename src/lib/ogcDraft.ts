@@ -1,12 +1,4 @@
-export type DraftStatus = "variant" | "draft" | "publishing" | "published" | "failed" | "unconfirmed" | "discarded";
-
-export interface UnknownResult {
-  draft_id: string;
-  what: string;
-  look_url: string;
-  text_known: boolean;
-  can_deny: boolean;
-}
+export type DraftStatus = "variant" | "draft" | "publishing" | "published" | "failed" | "discarded";
 
 export interface OgcDraft {
   id: string;
@@ -25,5 +17,4 @@ export interface OgcDraft {
   user_approved_at: string | null;
   published_at: string | null;
   created_at: string;
-  unknown_result?: UnknownResult | null;
 }

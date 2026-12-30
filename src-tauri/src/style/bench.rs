@@ -145,7 +145,7 @@ pub fn check_text_constraints(
     emoji_policy: EmojiPolicy,
     hashtag_policy: HashtagPolicy,
 ) -> ConstraintCheck {
-    let char_count = text.chars().count();
+    let char_count = crate::post_length::post_length(text);
     let mut banned_hits = Vec::new();
     for pat in banned_patterns {
         if contains_phrase(text, pat) {

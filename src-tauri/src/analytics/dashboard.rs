@@ -275,7 +275,7 @@ pub fn evaluate_layout(
                     filters: vec![],
                     sort: None,
                     limit: 10,
-                    window_days: window_override_days.unwrap_or(30),
+                    window_days: None,
                     options: Default::default(),
                 };
                 out.push(EvaluatedWidget {
@@ -542,8 +542,8 @@ mod tests {
         let starter_count = starter_list.len();
         assert_eq!(starter_count, starter_widgets().len());
         assert!(
-            starter_list.iter().any(|w| w.title == "OGC Published" && w.spec.chart_type == ChartType::Kpi),
-            "starter layout must include OGC Published KPI card"
+            starter_list.iter().any(|w| w.title == "Posts Published" && w.spec.chart_type == ChartType::Kpi),
+            "starter layout must include the Posts Published KPI card"
         );
 
         // Save a new version before editing (ANL-21)
@@ -570,7 +570,7 @@ mod tests {
                 filters: vec![],
                 sort: None,
                 limit: 10,
-                window_days: 7,
+                window_days: Some(7),
                 options: WidgetOptions::default(),
             },
             Some(WidgetPosition { x: 0, y: 12, w: 6, h: 2 }),
@@ -669,13 +669,13 @@ mod tests {
         let replies_kpi = by_title("Replies Published").data.as_ref().unwrap();
         assert_eq!(replies_kpi.rows[0]["reply_count"], serde_json::json!(1));
 
-        let ogc_kpi = by_title("OGC Published").data.as_ref().unwrap();
+        let ogc_kpi = by_title("Posts Published").data.as_ref().unwrap();
         assert_eq!(ogc_kpi.rows[0]["ogc_count"], serde_json::json!(1));
 
         let by_model = by_title("Claude vs Grok Performance").data.as_ref().unwrap();
         assert_eq!(by_model.row_count, 2, "both Claude and Grok published drafts should appear");
 
-        let by_format = by_title("OGC Performance by Viral Format").data.as_ref().unwrap();
+        let by_format = by_title("Posts by Template").data.as_ref().unwrap();
         assert_eq!(by_format.row_count, 1);
         assert_eq!(by_format.rows[0]["viral_format_name"], serde_json::json!("Contrarian Truth"));
         assert_eq!(by_format.rows[0]["posts"], serde_json::json!(1));
@@ -690,7 +690,7 @@ mod tests {
         assert!(sched.items.iter().any(|i| i.platform_post_id == "90002" && i.draft_kind == "ogc"));
 
         // Activity summary reflects local + unsynced counts accurately.
-        let summary = crate::analytics::commands::compute_activity_summary(&conn, &pid).unwrap();
+        let summary = crate::analytics::commands::compute_activity_summary(&conn, &pid, 30).unwrap();
         assert_eq!(summary.scouted_posts, 1);
         assert_eq!(summary.published_replies, 1);
         assert_eq!(summary.published_ogc, 1);
@@ -717,7 +717,7 @@ mod tests {
             find_after("Avg Impressions / Reply").data.as_ref().unwrap().rows[0]["avg_reply_impressions"],
             serde_json::json!(2500.0)
         );
-        let summary_after = crate::analytics::commands::compute_activity_summary(&conn, &pid).unwrap();
+        let summary_after = crate::analytics::commands::compute_activity_summary(&conn, &pid, 30).unwrap();
         assert_eq!(summary_after.synced_post_snapshots, 1);
         assert_eq!(summary_after.unsynced_published_posts, 1);
     }
@@ -785,13 +785,13 @@ mod tests {
 
         assert_eq!(val(&eval_7, "Impressions", "total_impressions"), serde_json::json!(31500));
         assert_eq!(val(&eval_7, "Engagement Rate", "avg_engagement_rate"), serde_json::json!(4.9));
-        assert_eq!(val(&eval_7, "Follower Delta", "net_followers"), serde_json::json!(25));
+        assert_eq!(val(&eval_7, "Follower Change", "net_followers"), serde_json::json!(25));
         assert_eq!(val(&eval_7, "Replies Published", "reply_count"), serde_json::json!(1));
         assert_eq!(val(&eval_7, "Avg Impressions / Reply", "avg_reply_impressions"), serde_json::json!(1200.0));
 
         assert_eq!(val(&eval_30, "Impressions", "total_impressions"), serde_json::json!(142300));
         assert_eq!(val(&eval_30, "Engagement Rate", "avg_engagement_rate"), serde_json::json!(4.2));
-        assert_eq!(val(&eval_30, "Follower Delta", "net_followers"), serde_json::json!(127));
+        assert_eq!(val(&eval_30, "Follower Change", "net_followers"), serde_json::json!(127));
         assert_eq!(val(&eval_30, "Replies Published", "reply_count"), serde_json::json!(2));
         assert_eq!(val(&eval_30, "Avg Impressions / Reply", "avg_reply_impressions"), serde_json::json!(5350.0));
 

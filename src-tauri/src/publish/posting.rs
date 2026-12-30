@@ -1,6 +1,6 @@
 use super::evidence::Lookout;
 use crate::browser::{BrowserDriver, BrowserError};
-use crate::drafts::attempts::{self, Attempt, Submission};
+use crate::drafts::attempts::{self, Submission};
 use crate::error::AppError;
 use rusqlite::Connection;
 use std::sync::Mutex;
@@ -30,24 +30,10 @@ impl From<AppError> for NotPosted {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PostResult {
-    Posted,
-    Unconfirmed,
-}
-
+#[derive(Debug, PartialEq)]
 pub struct PostButton {
     pub x: f64,
     pub y: f64,
-}
-
-#[must_use]
-pub struct Pressed(Attempt);
-
-impl Pressed {
-    pub fn attempt(&self) -> &Attempt {
-        &self.0
-    }
 }
 
 pub struct Ledger<'a> {
@@ -64,7 +50,7 @@ impl Ledger<'_> {
         }
     }
 
-    pub async fn press(&self, d: &dyn BrowserDriver, button: PostButton, eyes: &Lookout<'_>) -> Result<Pressed, NotPosted> {
+    pub async fn press(&self, d: &dyn BrowserDriver, button: PostButton, eyes: &Lookout<'_>) -> Result<(), NotPosted> {
         let account = eyes.account().await;
         let attempt = attempts::record_click(&self.db.lock().unwrap(), self.profile_id, &self.submission, account.as_deref())?;
         if eyes.kill.is_engaged() {
@@ -74,24 +60,11 @@ impl Ledger<'_> {
         if let Err(e) = d.click_point(button.x, button.y).await {
             log::warn!("the answer to the click on Post is lost for draft {}: {e}", self.submission.draft_id);
         }
-        Ok(Pressed(attempt))
-    }
-
-    pub async fn result(&self, pressed: Pressed, eyes: &Lookout<'_>) -> PostResult {
-        let proof = eyes.proof_of(pressed.attempt()).await;
-        self.finish(&pressed, proof)
-    }
-
-    pub fn finish(&self, pressed: &Pressed, proof: Option<super::evidence::Proof>) -> PostResult {
-        let Some(proof) = proof else {
-            return PostResult::Unconfirmed;
-        };
-        match attempts::mark_on_x(&self.db.lock().unwrap(), &pressed.attempt().id, proof.url.as_deref()) {
-            Ok(()) => PostResult::Posted,
-            Err(e) => {
-                log::error!("could not store that draft {} is on X: {e}", self.submission.draft_id);
-                PostResult::Unconfirmed
+        if let Some(url) = eyes.link_of(&attempt).await {
+            if let Err(e) = attempts::set_url(&self.db.lock().unwrap(), &attempt.id, &url) {
+                log::error!("could not store the link of draft {}: {e}", self.submission.draft_id);
             }
         }
+        Ok(())
     }
 }

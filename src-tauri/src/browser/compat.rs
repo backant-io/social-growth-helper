@@ -2,9 +2,11 @@
 //! build older than the minimum tested one gets a visible warning instead of silent flakiness.
 
 use serde::Serialize;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Oldest Chromium major the app has been exercised against. Phase 0 and Phase 1 runs used Chrome 157 and 158.
 pub const MIN_TESTED_CHROME_MAJOR: u32 = 140;
@@ -121,7 +123,7 @@ pub fn assess_with_policy(version: Option<ChromeVersion>, policy: VersionPolicy)
 }
 
 /// Runs `<binary> --version` with a short timeout; any failure yields `None` (reported as `Unknown`).
-pub fn detect(binary: &Path) -> Option<ChromeVersion> {
+fn ask_for_version(binary: &Path) -> Option<ChromeVersion> {
     let mut child = Command::new(binary)
         .arg("--version")
         .stdin(Stdio::null())
@@ -144,6 +146,19 @@ pub fn detect(binary: &Path) -> Option<ChromeVersion> {
     let mut out = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
     parse_version(&out)
+}
+
+static KNOWN_VERSIONS: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, ChromeVersion)>>> = LazyLock::new(Mutex::default);
+
+pub fn detect(binary: &Path) -> Option<ChromeVersion> {
+    let modified = std::fs::metadata(binary).and_then(|file| file.modified()).ok()?;
+    let known = || KNOWN_VERSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, version)) = known().get(binary).filter(|(at, _)| *at == modified) {
+        return Some(version.clone());
+    }
+    let version = ask_for_version(binary)?;
+    known().insert(binary.to_path_buf(), (modified, version.clone()));
+    Some(version)
 }
 
 pub fn check_binary(binary: &Path) -> VersionCheck {
@@ -222,5 +237,26 @@ mod tests {
         let c = check_binary(&bin);
         assert_eq!(c.version.as_deref(), Some("99.0.1.2"));
         assert_eq!(c.status, CompatStatus::TooOld);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_the_browser_for_its_version_again_only_after_an_update() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-chrome");
+        let starts = dir.path().join("starts");
+        let install = |version: &str, age: u64| {
+            std::fs::write(&bin, format!("#!/bin/sh\necho x >> '{}'\necho 'Google Chrome {version}'\n", starts.display())).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let at = SystemTime::now() - Duration::from_secs(age);
+            std::fs::File::options().write(true).open(&bin).unwrap().set_modified(at).unwrap();
+        };
+        let read = || (check_binary(&bin).version, std::fs::read_to_string(&starts).unwrap().lines().count());
+        install("150.0.1.2", 60);
+        assert_eq!(read(), (Some("150.0.1.2".to_string()), 1));
+        assert_eq!(read(), (Some("150.0.1.2".to_string()), 1));
+        install("151.0.1.2", 0);
+        assert_eq!(read(), (Some("151.0.1.2".to_string()), 2));
     }
 }

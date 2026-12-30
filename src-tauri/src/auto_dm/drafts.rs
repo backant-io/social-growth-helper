@@ -7,8 +7,11 @@ use crate::util::{new_id, now_epoch_secs, now_rfc3339};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-const MAX_CHARS: usize = 1000;
-const DEFAULT_TEMPLATE: &str = "Thanks for writing — happy to continue here.";
+pub const MAX_CHARS: usize = 1000;
+const SENT_SHOWN: u32 = 50;
+const NOT_CONFIRMED: &str = "X did not show this message yet. Select Send again: the app looks in the chat first and sends it only if it is not there.";
+const STOPPED: &str = "The app stopped before it sent this message.";
+const NO_QUESTION: &str = "Write what this person asked you. The app drafts messages only to people who wrote first.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AutoDmDraft {
@@ -30,7 +33,6 @@ pub struct SuggestInput {
     pub recipient_handle: String,
     pub trigger_kind: String,
     pub trigger_note: String,
-    /// When set, used as the draft body; otherwise a short calm template.
     pub text: Option<String>,
 }
 
@@ -98,8 +100,19 @@ pub fn list_queue(conn: &Connection, profile_id: &str) -> AppResult<Vec<AutoDmDr
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Suggest a draft into the review queue. Never sets approval or sent. Refuses when Auto DM is off.
-pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> AppResult<AutoDmDraft> {
+pub fn list_sent(conn: &Connection, profile_id: &str) -> AppResult<Vec<AutoDmDraft>> {
+    let mut st = conn.prepare(&format!("SELECT {COLS} FROM auto_dm_drafts WHERE profile_id = ?1 AND status = 'sent' ORDER BY sent_at DESC LIMIT ?2"))?;
+    let rows = st.query_map(params![profile_id, SENT_SHOWN], row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub struct Asked {
+    pub handle: String,
+    pub kind: &'static str,
+    pub question: String,
+}
+
+pub fn who_asked(conn: &Connection, input: &SuggestInput) -> AppResult<Asked> {
     require_enabled(conn)?;
     let handle = normalize_handle(&input.recipient_handle)?;
     let kind = match input.trigger_kind.trim() {
@@ -107,13 +120,15 @@ pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> App
         "prior_ask" | "" => "prior_ask",
         _ => return Err(AppError::Validation("pick a consent reason: they messaged first, or a keyword reply".into())),
     };
-    let text = input
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .unwrap_or(DEFAULT_TEMPLATE)
-        .to_string();
+    let question = input.trigger_note.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Validation(NO_QUESTION.into()));
+    }
+    Ok(Asked { handle, kind, question })
+}
+
+pub fn insert(conn: &Connection, profile_id: &str, asked: &Asked, text: &str) -> AppResult<AutoDmDraft> {
+    let text = text.trim();
     if text.chars().count() > MAX_CHARS {
         return Err(AppError::Validation(format!("keep the DM under {MAX_CHARS} characters")));
     }
@@ -123,7 +138,7 @@ pub fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> App
         "INSERT INTO auto_dm_drafts \
          (id, profile_id, recipient_handle, trigger_kind, trigger_note, initial_text, edited_text, status, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'draft', ?7)",
-        params![id, profile_id, handle, kind, input.trigger_note.trim(), text, created],
+        params![id, profile_id, asked.handle, asked.kind, asked.question, text, created],
     )?;
     must_get(conn, profile_id, &id)
 }
@@ -136,6 +151,12 @@ pub fn edit(conn: &Connection, profile_id: &str, id: &str, text: &str) -> AppRes
     let text = text.trim();
     if text.is_empty() {
         return Err(AppError::Validation("write something before saving".into()));
+    }
+    if text == d.edited_text {
+        return Ok(d);
+    }
+    if last_click(conn, id)?.is_some() {
+        return Err(AppError::Validation("This text is possibly on X already. Select Send first: the app looks in the chat.".into()));
     }
     if text.chars().count() > MAX_CHARS {
         return Err(AppError::Validation(format!("keep the DM under {MAX_CHARS} characters")));
@@ -161,22 +182,26 @@ pub fn discard(conn: &Connection, profile_id: &str, id: &str) -> AppResult<()> {
 
 /// Confirmed sends today (UTC day), for the daily cap.
 pub fn confirmed_today(conn: &Connection, profile_id: &str) -> AppResult<u32> {
+    confirmed_today_without(conn, profile_id, "")
+}
+
+fn confirmed_today_without(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<u32> {
     let now = now_epoch_secs();
     let day_start = now - now.rem_euclid(86_400);
     let start = crate::util::format_unix(day_start);
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM auto_dm_drafts \
-         WHERE profile_id = ?1 AND user_approved_at IS NOT NULL AND user_approved_at >= ?2 \
-           AND status IN ('sending', 'confirmed', 'sent')",
-        params![profile_id, start],
+         WHERE profile_id = ?1 AND id <> ?3 AND user_approved_at >= ?2 \
+           AND (status IN ('sending', 'sent') OR (status IN ('failed', 'discarded') AND clicked_at IS NOT NULL))",
+        params![profile_id, start, draft_id],
         |r| r.get(0),
     )?;
     Ok(n as u32)
 }
 
-pub fn require_under_cap(conn: &Connection, profile_id: &str) -> AppResult<()> {
+pub fn require_under_cap(conn: &Connection, profile_id: &str, draft_id: &str) -> AppResult<()> {
     let s = get_settings(conn);
-    let used = confirmed_today(conn, profile_id)?;
+    let used = confirmed_today_without(conn, profile_id, draft_id)?;
     if used >= s.daily_cap {
         return Err(AppError::Validation(format!(
             "Daily DM cap reached ({used}/{}). Nothing else sends today.",
@@ -239,29 +264,60 @@ pub(crate) fn claim(conn: &Connection, profile_id: &str, id: &str, expected_text
     })
 }
 
-/// PR1: after ownership gate, hold as confirmed. Live Messages delivery is a follow-up.
-pub fn mark_confirmed(conn: &Connection, profile_id: &str, id: &str) -> AppResult<AutoDmDraft> {
+pub(super) struct Click {
+    pub seen_before: Option<u32>,
+}
+
+pub(super) fn last_click(conn: &Connection, id: &str) -> AppResult<Option<Click>> {
+    let mut st = conn.prepare("SELECT seen_before_click FROM auto_dm_drafts WHERE id = ?1 AND clicked_at IS NOT NULL")?;
+    Ok(st.query_row([id], |r| Ok(Click { seen_before: r.get(0)? })).optional()?)
+}
+
+pub(super) fn record_click(conn: &Connection, id: &str, seen_before: Option<u32>) -> AppResult<()> {
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    let written = conn.execute("UPDATE auto_dm_drafts SET clicked_at = ?1, seen_before_click = ?2 WHERE id = ?3 AND status = 'sending'", params![now_rfc3339(), seen_before, id]);
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    if written? == 0 {
+        return Err(AppError::Validation("This message is not ready to send.".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn forget_click(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("UPDATE auto_dm_drafts SET clicked_at = NULL, seen_before_click = NULL WHERE id = ?1 AND status = 'sending'", [id])?;
+    Ok(())
+}
+
+pub(super) fn mark_sent(conn: &Connection, profile_id: &str, id: &str) -> AppResult<AutoDmDraft> {
     conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'confirmed', error_message = NULL WHERE id = ?1 AND profile_id = ?2 AND status = 'sending'",
+        "UPDATE auto_dm_drafts SET status = 'sent', sent_at = clicked_at, error_message = NULL WHERE id = ?1 AND profile_id = ?2 AND status = 'sending'",
         params![id, profile_id],
     )?;
     must_get(conn, profile_id, id)
 }
 
-pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str) -> AppResult<AutoDmDraft> {
+pub fn close(conn: &Connection, profile_id: &str, id: &str, problem: &str) -> AppResult<AutoDmDraft> {
+    let clicked = last_click(conn, id)?.is_some();
+    refuse(conn, profile_id, id, if clicked { NOT_CONFIRMED } else { problem })
+}
+
+pub(super) fn refuse(conn: &Connection, profile_id: &str, id: &str, why: &str) -> AppResult<AutoDmDraft> {
     conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'failed', error_message = ?1, user_approved_at = NULL \
+        "UPDATE auto_dm_drafts SET status = 'failed', error_message = ?1, \
+             user_approved_at = CASE WHEN clicked_at IS NULL THEN NULL ELSE user_approved_at END \
          WHERE id = ?2 AND profile_id = ?3 AND status = 'sending'",
-        params![message, id, profile_id],
+        params![why, id, profile_id],
     )?;
     must_get(conn, profile_id, id)
 }
 
-pub fn recover_interrupted(conn: &Connection) -> AppResult<usize> {
-    Ok(conn.execute(
-        "UPDATE auto_dm_drafts SET status = 'failed', error_message = NULL, user_approved_at = NULL WHERE status = 'sending'",
-        [],
-    )?)
+pub fn recover_interrupted(conn: &Connection) -> AppResult<()> {
+    let mut st = conn.prepare("SELECT id, profile_id FROM auto_dm_drafts WHERE status = 'sending'")?;
+    let open: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (id, profile_id) in open {
+        close(conn, &profile_id, &id, STOPPED)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -276,12 +332,35 @@ mod tests {
     }
 
     fn input(handle: &str) -> SuggestInput {
-        SuggestInput {
-            recipient_handle: handle.into(),
-            trigger_kind: "prior_ask".into(),
-            trigger_note: "they DMed first".into(),
-            text: None,
+        SuggestInput { recipient_handle: handle.into(), trigger_kind: "prior_ask".into(), trigger_note: "they asked for the list".into(), text: None }
+    }
+
+    fn suggest(conn: &Connection, profile_id: &str, input: &SuggestInput) -> AppResult<AutoDmDraft> {
+        insert(conn, profile_id, &who_asked(conn, input)?, "Here is the list.")
+    }
+
+    #[test]
+    fn nobody_gets_a_draft_without_a_question() {
+        let (conn, _) = db();
+        on(&conn);
+        for note in ["", "  "] {
+            let why = who_asked(&conn, &SuggestInput { trigger_note: note.into(), ..input("alice") }).err().unwrap().to_string();
+            assert!(why.contains("what this person asked"), "{why}");
         }
+    }
+
+    #[test]
+    fn a_sent_message_stays_in_the_history() {
+        let (conn, pid) = db();
+        on(&conn);
+        acknowledge(&conn);
+        let d = suggest(&conn, &pid, &input("alice")).unwrap();
+        gate::approve_dm(&conn, &pid, &d.id, &d.edited_text, false).unwrap();
+        record_click(&conn, &d.id, Some(0)).unwrap();
+        assert!(list_sent(&conn, &pid).unwrap().is_empty());
+        mark_sent(&conn, &pid, &d.id).unwrap();
+        assert!(list_queue(&conn, &pid).unwrap().is_empty());
+        assert_eq!(list_sent(&conn, &pid).unwrap()[0].recipient_handle, "alice");
     }
 
     #[test]
@@ -350,7 +429,8 @@ mod tests {
         acknowledge(&conn);
         let a = suggest(&conn, &pid, &input("one")).unwrap();
         gate::approve_dm(&conn, &pid, &a.id, &a.edited_text, false).unwrap();
-        mark_confirmed(&conn, &pid, &a.id).unwrap();
+        record_click(&conn, &a.id, Some(0)).unwrap();
+        assert_eq!(mark_sent(&conn, &pid, &a.id).unwrap().status, "sent");
         let b = suggest(&conn, &pid, &input("two")).unwrap();
         let err = gate::approve_dm(&conn, &pid, &b.id, &b.edited_text, false).unwrap_err().to_string();
         assert!(err.contains("Daily DM cap"), "{err}");
@@ -375,7 +455,7 @@ mod tests {
 
         let listed = list_queue(&conn, &pid).unwrap();
         assert_eq!(listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), [id.as_str()], "the owner sees the message again");
-        assert_eq!(listed[0].status, "failed", "nothing was sent");
+        assert_eq!((listed[0].status.as_str(), listed[0].error_message.as_deref()), ("failed", Some(STOPPED)), "nothing was sent");
         assert_eq!(confirmed_today(&conn, &pid).unwrap(), 0, "a message that was not sent does not use the daily limit");
         discard(&conn, &pid, &id).unwrap();
     }

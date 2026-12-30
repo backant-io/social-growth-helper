@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MIN_PHRASE_COUNT: usize = 3;
+pub const MIN_SCORED: usize = 10;
 const MIN_BUCKET: usize = 3;
 const TOP_NORMALIZED: f64 = 1.5;
 const FLOP_NORMALIZED: f64 = 0.6;
@@ -475,15 +476,19 @@ pub fn model_report(samples: &[EditSample], outcomes: &[OutcomeItem]) -> Vec<Mod
 pub struct BucketStat {
     pub label: String,
     pub n: usize,
-    pub mean_normalized: f64,
+    pub typical_normalized: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TimingReport {
     pub age: Vec<BucketStat>,
     pub tier: Vec<BucketStat>,
-    pub overall_mean: Option<f64>,
+    pub overall_typical: Option<f64>,
     pub scored_items: usize,
+}
+
+fn enough_support(group: usize, share: usize) -> usize {
+    MIN_BUCKET.max(group / share)
 }
 
 fn age_bucket(m: f64) -> &'static str {
@@ -512,40 +517,39 @@ fn buckets<'a>(pairs: impl Iterator<Item = (&'static str, f64)> + 'a, order: &[&
     for (k, v) in pairs {
         m.entry(k).or_default().push(v);
     }
-    order
-        .iter()
-        .filter_map(|k| m.get(k).map(|v| BucketStat { label: (*k).to_string(), n: v.len(), mean_normalized: v.iter().sum::<f64>() / v.len() as f64 }))
-        .collect()
+    let stat = |k: &&str| m.remove(*k).and_then(|mut v| Some(BucketStat { label: (*k).to_string(), n: v.len(), typical_normalized: median(&mut v)? }));
+    order.iter().filter_map(stat).collect()
 }
 
 pub fn timing_report(items: &[OutcomeItem]) -> TimingReport {
     let scored: Vec<&OutcomeItem> = items.iter().filter(|i| i.normalized.is_some()).collect();
-    let all: Vec<f64> = scored.iter().filter_map(|i| i.normalized).collect();
+    let mut all: Vec<f64> = scored.iter().filter_map(|i| i.normalized).collect();
     TimingReport {
         age: buckets(scored.iter().filter_map(|i| Some((age_bucket(i.reply_age_minutes?), i.normalized?))), &AGE_ORDER),
         tier: buckets(scored.iter().filter_map(|i| Some((tier_bucket(i.author_followers?), i.normalized?))), &TIER_ORDER),
-        overall_mean: avg(&all),
+        overall_typical: median(&mut all),
         scored_items: scored.len(),
     }
 }
 
 pub fn timing_insights(rep: &TimingReport, rubric_text: &str) -> Vec<InsightDraft> {
     let mut out = vec![];
-    let Some(overall) = rep.overall_mean.filter(|_| rep.scored_items >= 8) else { return out };
+    let Some(overall) = rep.overall_typical.filter(|_| rep.scored_items >= 8) else { return out };
     let present = |t: &str| rubric_text.to_lowercase().contains(&t.to_lowercase());
+    let min_bucket = enough_support(rep.scored_items, 20);
     let best = |b: &[BucketStat]| {
         b.iter()
-            .filter(|s| s.n >= MIN_BUCKET && s.mean_normalized >= 1.25 && s.mean_normalized >= overall * 1.2)
-            .max_by(|a, b| a.mean_normalized.partial_cmp(&b.mean_normalized).unwrap())
+            .filter(|s| s.n >= min_bucket && s.typical_normalized >= 1.25 && s.typical_normalized >= overall * 1.2)
+            .max_by(|a, b| a.typical_normalized.total_cmp(&b.typical_normalized))
             .cloned()
     };
     if let Some(b) = best(&rep.age) {
-        let text = format!("Prefer posts you can answer within {} of when they were posted", b.label);
+        let text = format!("Prefer posts that are {} old", b.label);
         if !present(&text) {
             out.push(InsightDraft {
                 category: "scout_timing",
-                hypothesis: format!("Replies sent {} after the original averaged {:.1}x your baseline ({} replies, overall {:.1}x).", b.label, b.mean_normalized, b.n, overall),
-                evidence: Evidence { support: b.n, total: rep.scored_items, items: vec![EvidenceItem { label: b.label.clone(), draft_id: None, detail: format!("{:.2}x over {} replies", b.mean_normalized, b.n) }] },
+                hypothesis: format!("Replies sent {} after the post typically get {:.1}x your usual views ({} replies, all replies {:.1}x).", b.label, b.typical_normalized, b.n, overall),
+                evidence: Evidence { support: b.n, total: rep.scored_items, items: vec![EvidenceItem { label: b.label.clone(), draft_id: None, detail: format!("{:.2}x over {} replies", b.typical_normalized, b.n) }] },
                 confidence: (0.3 + 0.1 * (b.n as f64).min(6.0)).min(0.85),
                 patch: rubric_patch(vec![PatchOp::AddCriterion { text }]),
                 dedupe_key: format!("timing:{}", b.label),
@@ -558,8 +562,8 @@ pub fn timing_insights(rep: &TimingReport, rubric_text: &str) -> Vec<InsightDraf
         if !present(&text) {
             out.push(InsightDraft {
                 category: "author_tier",
-                hypothesis: format!("Replies to authors with {} followers averaged {:.1}x your baseline ({} replies, overall {:.1}x).", b.label, b.mean_normalized, b.n, overall),
-                evidence: Evidence { support: b.n, total: rep.scored_items, items: vec![EvidenceItem { label: b.label.clone(), draft_id: None, detail: format!("{:.2}x over {} replies", b.mean_normalized, b.n) }] },
+                hypothesis: format!("Replies to authors with {} followers typically get {:.1}x your usual views ({} replies, all replies {:.1}x).", b.label, b.typical_normalized, b.n, overall),
+                evidence: Evidence { support: b.n, total: rep.scored_items, items: vec![EvidenceItem { label: b.label.clone(), draft_id: None, detail: format!("{:.2}x over {} replies", b.typical_normalized, b.n) }] },
                 confidence: (0.3 + 0.1 * (b.n as f64).min(6.0)).min(0.85),
                 patch: rubric_patch(vec![PatchOp::AddCriterion { text }]),
                 dedupe_key: format!("tier:{}", b.label),
@@ -602,17 +606,17 @@ fn term_set(text: &str) -> HashSet<String> {
     tokens(text).into_iter().filter(|w| wordlike(w) && w.chars().count() >= 5 && !is_stop(w)).collect()
 }
 
-pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String]) -> Vec<InsightDraft> {
+pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String], raised_topics: &HashSet<String>) -> Vec<InsightDraft> {
     let mut out = vec![];
     let scored: Vec<&OutcomeItem> = items.iter().filter(|i| i.normalized.is_some()).collect();
-    if scored.len() < 10 {
+    if scored.len() < MIN_SCORED {
         return out;
     }
     let top: Vec<&&OutcomeItem> = scored.iter().filter(|i| i.normalized.unwrap() >= TOP_NORMALIZED).collect();
     let flop: Vec<&&OutcomeItem> = scored.iter().filter(|i| i.normalized.unwrap() <= FLOP_NORMALIZED).collect();
     let present = |t: &str| rubric_text.to_lowercase().contains(&t.to_lowercase());
     let corr = rubric_correlation(items);
-    let corr_note = corr.map(|c| format!(" The current rubric score correlates only {c:.2} with results.")).unwrap_or_default();
+    let corr_note = corr.filter(|c| *c < 0.3).map(|c| format!(" The Scout score agrees with your results only a little ({c:.2}).")).unwrap_or_default();
 
     if top.len() >= 3 && flop.len() >= 3 {
         let top_sets: Vec<HashSet<String>> = top.iter().map(|i| term_set(&i.target_text)).collect();
@@ -625,19 +629,21 @@ pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String
         }
         let mut terms: Vec<(&String, usize)> = counts
             .into_iter()
-            .filter(|(t, c)| *c >= 3 && !flop_sets.iter().any(|s| s.contains(*t)) && !niche.iter().any(|n| n.to_lowercase() == **t))
+            .filter(|(t, c)| *c >= enough_support(top.len(), 8) && !flop_sets.iter().any(|s| s.contains(*t)) && !niche.iter().any(|n| n.to_lowercase() == **t))
             .collect();
         terms.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         terms.truncate(3);
+        terms.retain(|(t, _)| !raised_topics.contains(*t));
         if !terms.is_empty() {
             let words: Vec<String> = terms.iter().map(|t| t.0.clone()).collect();
             let text = format!("Favor posts about {}", words.join(", "));
             if !present(&text) {
+                let about = top_sets.iter().filter(|s| words.iter().any(|w| s.contains(w))).count();
                 let ids: Vec<String> = top.iter().filter(|i| term_set(&i.target_text).contains(&words[0])).map(|i| i.draft_id.clone()).collect();
                 out.push(InsightDraft {
                     category: "rubric_evolution",
-                    hypothesis: format!("Your best replies ({} at 1.5x baseline or more) were all to posts mentioning {}; none of your {} weakest were.{}", top.len(), words.join(", "), flop.len(), corr_note),
-                    evidence: Evidence { support: terms[0].1, total: scored.len(), items: ids.iter().take(5).map(|id| EvidenceItem { label: "top reply".into(), draft_id: Some(id.clone()), detail: String::new() }).collect() },
+                    hypothesis: format!("{} of your {} best replies were to posts about {}. None of your {} weakest replies were.{}", about, top.len(), words.join(" or "), flop.len(), corr_note),
+                    evidence: Evidence { support: about, total: scored.len(), items: ids.iter().take(5).map(|id| EvidenceItem { label: "top reply".into(), draft_id: Some(id.clone()), detail: String::new() }).collect() },
                     confidence: (0.3 + 0.08 * terms[0].1 as f64).min(0.8),
                     patch: rubric_patch(vec![PatchOp::AddCriterion { text }]),
                     dedupe_key: format!("rubric_terms:{}", words.join(",")),
@@ -647,13 +653,10 @@ pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String
         }
     }
 
-    let (with, without): (Vec<f64>, Vec<f64>) = {
-        let w: Vec<f64> = scored.iter().filter(|i| i.has_media).filter_map(|i| i.normalized).collect();
-        let wo: Vec<f64> = scored.iter().filter(|i| !i.has_media).filter_map(|i| i.normalized).collect();
-        (w, wo)
-    };
-    if with.len() >= MIN_BUCKET && without.len() >= MIN_BUCKET {
-        let (mw, mo) = (avg(&with).unwrap(), avg(&without).unwrap());
+    let results = |has_media: bool| scored.iter().filter(|i| i.has_media == has_media).filter_map(|i| i.normalized).collect::<Vec<f64>>();
+    let (mut with, mut without) = (results(true), results(false));
+    if with.len().min(without.len()) >= enough_support(scored.len(), 20) {
+        let (mw, mo) = (median(&mut with).unwrap_or(0.0), median(&mut without).unwrap_or(0.0));
         let (text, label) = if mw >= mo * 1.4 && mw >= 1.2 {
             ("Favor posts with an image or chart", "with media")
         } else if mo >= mw * 1.4 && mo >= 1.2 {
@@ -664,7 +667,7 @@ pub fn rubric_insights(items: &[OutcomeItem], rubric_text: &str, niche: &[String
         if !text.is_empty() && !present(text) {
             out.push(InsightDraft {
                 category: "rubric_evolution",
-                hypothesis: format!("Replies to posts {label} did better: {:.1}x vs {:.1}x your baseline.{corr_note}", mw.max(mo), mw.min(mo)),
+                hypothesis: format!("Replies to posts {label} do better: {:.1}x against {:.1}x your usual views.{corr_note}", mw.max(mo), mw.min(mo)),
                 evidence: Evidence { support: with.len().min(without.len()), total: scored.len(), items: vec![EvidenceItem { label: "with media".into(), draft_id: None, detail: format!("{mw:.2}x over {} replies", with.len()) }, EvidenceItem { label: "text only".into(), draft_id: None, detail: format!("{mo:.2}x over {} replies", without.len()) }] },
                 confidence: 0.55,
                 patch: rubric_patch(vec![PatchOp::AddCriterion { text: text.into() }]),
@@ -692,14 +695,11 @@ fn bigrams(text: &str) -> HashSet<String> {
 /// Phrases that show up in several of your weakest replies and in none of your best (LRN-14).
 pub fn flop_insights(items: &[OutcomeItem], style: &StyleState) -> Vec<InsightDraft> {
     let scored: Vec<&OutcomeItem> = items.iter().filter(|i| i.normalized.is_some()).collect();
-    if scored.len() < 10 {
+    let flop: Vec<&&OutcomeItem> = scored.iter().filter(|i| i.normalized.is_some_and(|n| n <= FLOP_NORMALIZED)).collect();
+    if scored.len() < MIN_SCORED || flop.len() < 4 {
         return vec![];
     }
-    let flop: Vec<&&OutcomeItem> = scored.iter().filter(|i| i.normalized.unwrap() <= FLOP_NORMALIZED).collect();
     let top: Vec<HashSet<String>> = scored.iter().filter(|i| i.normalized.unwrap() >= TOP_NORMALIZED).map(|i| bigrams(&i.final_text)).collect();
-    if flop.len() < 4 {
-        return vec![];
-    }
     let banned: HashSet<String> = style.banned.iter().map(|b| b.to_lowercase()).collect();
     let mut counts: HashMap<String, Vec<String>> = HashMap::new();
     for i in &flop {
@@ -709,7 +709,7 @@ pub fn flop_insights(items: &[OutcomeItem], style: &StyleState) -> Vec<InsightDr
     }
     let mut cands: Vec<(String, Vec<String>)> = counts
         .into_iter()
-        .filter(|(g, ids)| ids.len() >= MIN_PHRASE_COUNT && !top.iter().any(|s| s.contains(g)) && !banned.contains(g))
+        .filter(|(g, ids)| ids.len() >= enough_support(flop.len(), 8) && !top.iter().any(|s| s.contains(g)) && !banned.contains(g))
         .collect();
     cands.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(b.0.len().cmp(&a.0.len())).then(a.0.cmp(&b.0)));
     let mut out: Vec<InsightDraft> = vec![];
@@ -902,7 +902,7 @@ mod tests {
         for i in 0..3 {
             items.push(out_item(&format!("m{i}"), 1000, 30.0, 1.0, "random chatter", false, "m"));
         }
-        let ins = rubric_insights(&items, "base", &[]);
+        let ins = rubric_insights(&items, "base", &[], &HashSet::new());
         let t = ins.iter().find(|i| i.dedupe_key.starts_with("rubric_terms")).expect("term proposal");
         assert!(matches!(&t.patch.ops[0], PatchOp::AddCriterion { text } if text.contains("bootstrapped") && text.contains("startups")));
         assert!(!matches!(&t.patch.ops[0], PatchOp::AddCriterion { text } if text.contains("gossip")));

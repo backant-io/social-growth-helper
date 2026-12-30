@@ -34,6 +34,11 @@ export function findSelectedModel(
   return { account, model };
 }
 
+function billingOf({ provider_type, billing_lane }: ProviderAccountView): string {
+  if (provider_type === "openai_compatible") return "Custom server";
+  return billing_lane === "subscription" ? "Subscription" : "API billing";
+}
+
 export function encodeModelChoice(providerAccountId: string | null, modelId: string | null): string {
   if (!providerAccountId || !modelId) return "";
   return `${providerAccountId}::${modelId}`;
@@ -140,7 +145,7 @@ export function ModelPicker({
 
       {selected && !compact && (
         <p className={`text-xs ${muted}`}>
-          {selected.account.billing_lane === "subscription" ? "Subscription" : "API billing"}
+          {billingOf(selected.account)}
           {selected.model.capabilities.vision ? " / Vision" : ""}
           {selected.model.capabilities.thinking ? " / Thinking" : ""}
         </p>

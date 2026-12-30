@@ -1,4 +1,3 @@
-use super::attempts::{unknown_result, UnknownResult};
 use super::bundle::{self, ActionKind};
 use super::edit::edit_distance;
 use super::generate::{StyleContext, StyleShot, Variant};
@@ -71,7 +70,6 @@ pub struct DraftView {
     pub variants: Vec<VariantView>,
     pub steps: Vec<StepView>,
     pub created_at: String,
-    pub unknown_result: Option<UnknownResult>,
 }
 
 pub fn load_style(conn: &Connection, profile_id: &str) -> AppResult<StyleContext> {
@@ -160,7 +158,7 @@ pub fn create(conn: &Connection, profile_id: &str, observed_post_id: &str, evalu
     conn.execute(
         "INSERT INTO reply_drafts (id, profile_id, observed_post_id, evaluation_id, initial_text, edited_text, model_used,
             style_guide_version, draft_kind, actions_json, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, '', '', '', ?5, 'reply', '[\"like\",\"reply\"]', 'draft', ?6)",
+         VALUES (?1, ?2, ?3, ?4, '', '', '', ?5, 'reply', '[\"reply\"]', 'draft', ?6)",
         params![id, profile_id, observed_post_id, evaluation_id, style.version, now_rfc3339()],
     )?;
     if let Some(e) = evaluation_id {
@@ -229,6 +227,14 @@ pub fn select_variant(conn: &Connection, draft_id: &str, variant_id: &str) -> Ap
     Ok(())
 }
 
+pub fn replace_unchanged_text(conn: &Connection, draft_id: &str, variant_id: &str, seen: &str) -> AppResult<()> {
+    let is_unchanged = conn.query_row("SELECT edited_text = ?2 AND status IN ('draft', 'failed') FROM reply_drafts WHERE id = ?1", [draft_id, seen], |r| r.get(0))?;
+    if is_unchanged {
+        select_variant(conn, draft_id, variant_id)?;
+    }
+    Ok(())
+}
+
 /// Saves the user's edits. The distance to the generated text is kept current (DRF-07).
 pub fn save_edit(conn: &Connection, draft_id: &str, text: &str) -> AppResult<i64> {
     require_editable(conn, draft_id)?;
@@ -251,7 +257,7 @@ pub fn set_actions(conn: &Connection, draft_id: &str, actions: &[String]) -> App
 
 pub fn set_mode(conn: &Connection, draft_id: &str, mode: bundle::TextMode) -> AppResult<()> {
     if bundle::draft_kind(&bundle_of(conn, draft_id)?) != mode.as_str() {
-        set_actions(conn, draft_id, &mode.actions().iter().map(|a| a.to_string()).collect::<Vec<_>>())?;
+        set_actions(conn, draft_id, &[mode.as_str().to_string()])?;
     }
     Ok(())
 }
@@ -284,21 +290,12 @@ pub fn bundle_of(conn: &Connection, draft_id: &str) -> AppResult<Vec<ActionKind>
     bundle::normalize(&names)
 }
 
-pub fn recent_published_texts(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<String>> {
-    let mut st = conn.prepare(
-        "SELECT edited_text FROM reply_drafts WHERE profile_id = ?1 AND status = 'published' AND edited_text <> '' AND id NOT IN (SELECT draft_id FROM publish_attempts WHERE outcome = 'on_x' AND text_known = 0)
-         ORDER BY published_at DESC LIMIT ?2",
-    )?;
-    let rows = st.query_map(params![profile_id, limit], |r| r.get::<_, String>(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
 pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {
-    let (mut view, profile_id) = conn
+    let mut view = conn
         .query_row(
             "SELECT d.id, d.evaluation_id, d.observed_post_id, d.draft_kind, d.initial_text, d.edited_text, d.edit_distance, d.tone_tag,
                     d.model_used, d.actions_json, d.status, d.error_message, d.published_url, d.created_at,
-                    e.angle_summary, e.reasoning, e.potential_score, e.outlier_score, e.breakout_flags_json, o.author_followers, d.profile_id
+                    e.angle_summary, e.reasoning, e.potential_score, e.outlier_score, e.breakout_flags_json, o.author_followers
              FROM reply_drafts d
              LEFT JOIN scout_evaluations e ON e.id = d.evaluation_id
              LEFT JOIN observed_posts o ON o.id = d.observed_post_id
@@ -307,39 +304,34 @@ pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {
             |r| {
                 let actions: String = r.get(9)?;
                 let flags_raw: String = r.get::<_, Option<String>>(18)?.unwrap_or_else(|| "[]".into());
-                Ok((
-                    DraftView {
-                        id: r.get(0)?,
-                        evaluation_id: r.get(1)?,
-                        post: PostView { observed_id: r.get(2)?, platform_post_id: String::new(), handle: String::new(), author_name: String::new(), avatar_url: None, text: String::new(), has_media: false, url: String::new(), media: vec![] },
-                        kind: r.get(3)?,
-                        initial_text: r.get(4)?,
-                        edited_text: r.get(5)?,
-                        edit_distance: r.get(6)?,
-                        tone_tag: r.get(7)?,
-                        model_used: r.get(8)?,
-                        actions: serde_json::from_str(&actions).unwrap_or_default(),
-                        status: r.get(10)?,
-                        error_message: r.get(11)?,
-                        published_url: r.get(12)?,
-                        created_at: r.get(13)?,
-                        angle: r.get(14)?,
-                        reasoning: r.get(15)?,
-                        score: r.get(16)?,
-                        outlier_score: r.get(17)?,
-                        breakout_flags: serde_json::from_str(&flags_raw).unwrap_or_default(),
-                        author_followers: r.get(19)?,
-                        variants: vec![],
-                        steps: vec![],
-                        unknown_result: None,
-                    },
-                    r.get::<_, String>(20)?,
-                ))
+                Ok(DraftView {
+                    id: r.get(0)?,
+                    evaluation_id: r.get(1)?,
+                    post: PostView { observed_id: r.get(2)?, platform_post_id: String::new(), handle: String::new(), author_name: String::new(), avatar_url: None, text: String::new(), has_media: false, url: String::new(), media: vec![] },
+                    kind: r.get(3)?,
+                    initial_text: r.get(4)?,
+                    edited_text: r.get(5)?,
+                    edit_distance: r.get(6)?,
+                    tone_tag: r.get(7)?,
+                    model_used: r.get(8)?,
+                    actions: serde_json::from_str(&actions).unwrap_or_default(),
+                    status: r.get(10)?,
+                    error_message: r.get(11)?,
+                    published_url: r.get(12)?,
+                    created_at: r.get(13)?,
+                    angle: r.get(14)?,
+                    reasoning: r.get(15)?,
+                    score: r.get(16)?,
+                    outlier_score: r.get(17)?,
+                    breakout_flags: serde_json::from_str(&flags_raw).unwrap_or_default(),
+                    author_followers: r.get(19)?,
+                    variants: vec![],
+                    steps: vec![],
+                })
             },
         )
         .optional()?
         .ok_or_else(|| AppError::Validation("draft not found".into()))?;
-    view.unknown_result = unknown_result(conn, &profile_id, draft_id, &view.status, &view.edited_text)?;
     view.post = post_by_observed(conn, &view.post.observed_id)?;
     let mut st = conn.prepare("SELECT id, text, tone, model_used FROM draft_variants WHERE draft_id = ?1 ORDER BY created_at, rowid")?;
     view.variants = st
@@ -581,6 +573,8 @@ mod tests {
             model_hint: None,
             context: None,
             why_working: None,
+            media: &[],
+            image: None,
         };
         let g = generate(&provider, &r).await.unwrap();
         assert_eq!(g.variants.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), vec!["Use PgBouncer, transaction mode.", "Cap the pool."]);

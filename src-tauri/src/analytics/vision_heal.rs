@@ -84,7 +84,8 @@ fn account_period_system_prompt(period_days: u32) -> String {
          Reply with only one JSON object: {{\"action\":\"extract\",\"period_label\":\"7D|4W|30D\",\"metrics\":{{\"impressions\":<int|null>,\"engagements\":<int|null>,\
          \"engagement_rate\":<float|null>,\"profile_visits\":<int|null>,\"followers_total\":<int|null>,\"follower_delta\":<int|null>,\
          \"new_follows\":<int|null>,\"unfollows\":<int|null>,\"likes\":<int|null>,\"replies\":<int|null>,\"reposts\":<int|null>,\"bookmarks\":<int|null>}}}} \
-         using null for anything not visible and plain numbers only (turn 142.3K into 142300, turn 4.2% into 4.2), \
+         using null for anything not visible (followers_total counts all followers: use null when only verified followers are visible) \
+         and plain numbers only (turn 142.3K into 142300, turn 4.2% into 4.2), \
          or {{\"action\":\"give_up\",\"reason\":\"...\"}} when metrics are not visible."
     )
 }
@@ -280,11 +281,11 @@ mod tests {
 
     #[test]
     fn reads_counters_and_tags_the_source() {
-        let m = parse_heal_response(r#"{"action":"extract","metrics":{"impressions":1200,"likes":30,"replies":2,"reposts":null,"bookmarks":4}}"#, "9").unwrap();
-        assert_eq!((m.impressions, m.likes, m.replies, m.reposts, m.bookmarks), (Some(1200), Some(30), Some(2), None, Some(4)));
+        let m = parse_heal_response(r#"{"action":"extract","metrics":{"impressions":1200,"likes":30,"replies":2,"reposts":0,"bookmarks":null}}"#, "9").unwrap();
+        assert_eq!((m.impressions, m.likes, m.replies, m.reposts, m.bookmarks), (Some(1200), Some(30), Some(2), Some(0), None));
         assert_eq!(m.source, "vision_heal");
         assert_eq!(m.platform_post_id, "9");
-        assert!(m.engagement_rate.is_some());
+        assert_eq!(m.engagement_rate, Some(2.67));
     }
 
     #[test]
@@ -311,6 +312,7 @@ mod tests {
             assert!(p.contains("never click, type"));
             assert!(!p.contains("\"action\":\"click\""), "no click action is offered to the model");
         }
+        assert!(account_period_system_prompt(7).contains("use null when only verified followers are visible"));
     }
 
     #[test]

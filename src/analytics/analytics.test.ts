@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { groupWidgets, hasPerformanceData, headerLine } from "./AnalyticsPage";
 import { analyticsApi, evaluatePreviewSpec, resetPreviewStore, validatePreviewSpec } from "./api";
-import { formatCompact, formatMetricValue } from "./charts/ChartPrimitives";
-import { serializeWidgetCsv } from "./csv";
-import { syncStatusLine } from "./syncStatus";
+import { chartNote, WidgetChartRenderer } from "./charts/ChartPrimitives";
+import { csvFileName, serializeWidgetCsv } from "./csv";
+import { blockedLine } from "./syncStatus";
 import type { ActivitySummary, DashboardSnapshot } from "./types";
 
 describe("Phase 4 analytics frontend", () => {
@@ -16,7 +18,7 @@ describe("Phase 4 analytics frontend", () => {
     expect(dash.active_layout.is_starter).toBe(true);
     expect(dash.widgets.length).toBe(12);
     expect(dash.widgets.every((w) => w.error === null && w.data !== null)).toBe(true);
-    expect(dash.widgets.some((w) => w.widget.title === "OGC Published" && w.widget.spec.chart_type === "kpi")).toBe(true);
+    expect(dash.widgets.some((w) => w.widget.title === "Posts Published" && w.widget.spec.chart_type === "kpi")).toBe(true);
     expect(dash.schedule.items.length).toBeGreaterThan(0);
     expect(dash.schedule.items[0].checkpoints.map((c) => c.label)).toEqual(["1h", "6h", "24h", "72h", "7d"]);
 
@@ -91,18 +93,15 @@ describe("Phase 4 analytics frontend", () => {
         { label: 'Hello, "world"', impressions: -5 },
       ],
       row_count: 2,
-      truncated: false,
+      total_rows: 2,
       window_days: 30,
+      covers: null,
       executed_view: "v_analytics_post_performance",
     });
     expect(csv).toBe('label,impressions\r\n\'=SUM(A1:A2),1200\r\n"Hello, ""world""",-5');
   });
 
-  it("formats compact KPI numbers and evaluates all extended chart types", () => {
-    expect(formatCompact(18600)).toBe("18.6K");
-    expect(formatMetricValue(3.456, "percent")).toBe("3.46%");
-    expect(formatMetricValue(42, "signed")).toBe("+42");
-
+  it("evaluates a funnel", () => {
     const funnel = evaluatePreviewSpec({
       title: "Funnel",
       view: "v_analytics_by_action",
@@ -113,7 +112,7 @@ describe("Phase 4 analytics frontend", () => {
       filters: [],
       sort: { column: "impressions", dir: "desc" },
       limit: 10,
-      window_days: 30,
+      window_days: null,
       options: {},
     });
     expect(funnel.row_count).toBeGreaterThan(0);
@@ -162,22 +161,11 @@ describe("Phase 4 analytics frontend", () => {
     expect(hasPerformanceData(syncedOnly)).toBe(true);
   });
 
-  it("shows one calm status line and never a failure message", () => {
-    const now = Date.parse("2026-11-27T10:00:00Z");
-    expect(syncStatusLine(null, now)).toBe("Numbers update on their own.");
-    expect(syncStatusLine({ last_update_at: null, blocked: null }, now)).toBe("Numbers update on their own.");
-    expect(syncStatusLine({ last_update_at: "2026-11-27T09:59:00Z", blocked: null }, now)).toBe("Updated just now");
-    expect(syncStatusLine({ last_update_at: "2026-11-27T09:40:00Z", blocked: null }, now)).toBe("Updated 20 min ago");
-    expect(syncStatusLine({ last_update_at: "2026-11-27T04:00:00Z", blocked: null }, now)).toBe("Updated 6 h ago");
-    expect(syncStatusLine({ last_update_at: "2026-11-24T10:00:00Z", blocked: null }, now)).toBe("Updated 3 d ago");
-    expect(syncStatusLine({ last_update_at: null, blocked: "logged_out" }, now)).toBe("Sign in to X to keep numbers updating.");
-    expect(syncStatusLine({ last_update_at: null, blocked: "challenge" }, now)).toBe("X needs a quick look before numbers can update.");
-    for (const line of [
-      syncStatusLine(null, now),
-      syncStatusLine({ last_update_at: null, blocked: "locked" }, now),
-    ]) {
-      expect(line).not.toMatch(/try again|failed|error|sync stats|backfill/i);
-    }
+  it("says something about the sync only when X needs the user", () => {
+    expect(blockedLine(null)).toBeNull();
+    expect(blockedLine({ last_update_at: "2026-11-27T09:59:00Z", blocked: null })).toBeNull();
+    expect(blockedLine({ last_update_at: null, blocked: "logged_out" })).toBe("Sign in to X to keep numbers updating.");
+    expect(blockedLine({ last_update_at: null, blocked: "challenge" })).toBe("X needs a quick look before numbers can update.");
   });
 
   it("exposes no manual sync or backfill in the analytics api", () => {
@@ -200,13 +188,13 @@ describe("Phase 4 analytics frontend", () => {
     expect(kpiVal(d30, "Impressions", "total_impressions")).toBe(142300);
     expect(kpiVal(d7, "Engagement Rate", "avg_engagement_rate")).toBe(4.9);
     expect(kpiVal(d30, "Engagement Rate", "avg_engagement_rate")).toBe(4.2);
-    expect(kpiVal(d7, "Follower Delta", "net_followers")).toBe(25);
-    expect(kpiVal(d30, "Follower Delta", "net_followers")).toBe(127);
+    expect(kpiVal(d7, "Follower Change", "net_followers")).toBe(25);
+    expect(kpiVal(d30, "Follower Change", "net_followers")).toBe(127);
 
     expect(kpiVal(d7, "Replies Published", "reply_count")).toBe(3);
     expect(kpiVal(d30, "Replies Published", "reply_count")).toBe(5);
-    expect(kpiVal(d7, "OGC Published", "ogc_count")).toBe(1);
-    expect(kpiVal(d30, "OGC Published", "ogc_count")).toBe(2);
+    expect(kpiVal(d7, "Posts Published", "ogc_count")).toBe(1);
+    expect(kpiVal(d30, "Posts Published", "ogc_count")).toBe(2);
   });
 
   it("groups consecutive KPIs and swaps period-total KPIs for one waiting state without a period snapshot", async () => {
@@ -220,16 +208,35 @@ describe("Phase 4 analytics frontend", () => {
     expect(waiting[0].kind).toBe("waiting");
     expect(waiting.filter((r) => r.kind === "waiting").length).toBe(1);
     const kpiTitles = waiting.flatMap((r) => (r.kind === "kpis" ? r.items.map((i) => i.item.widget.title) : []));
-    expect(kpiTitles).toEqual(["Replies Published", "OGC Published", "Avg Impressions / Reply"]);
+    expect(kpiTitles).toEqual(["Follower Change", "Replies Published", "Posts Published", "Avg Impressions / Reply"]);
   });
 
-  it("builds one calm header line from period totals and sync status", async () => {
+  it("shows no internal words in the chart labels", async () => {
     const dash = await analyticsApi.getDashboard(30);
-    expect(headerLine(dash.period_overview, true, "Updated 5 min ago")).toBe(
-      "5,976 engagements · 1,800 profile visits · Updated 5 min ago",
-    );
-    expect(headerLine(null, true, "Updated 5 min ago")).toBe("Updated 5 min ago");
-    expect(headerLine(dash.period_overview, false, null)).toBe("");
+    const html = dash.widgets
+      .map(({ widget, data }) => (data ? renderToStaticMarkup(createElement(WidgetChartRenderer, { spec: widget.spec, data })) : ""))
+      .join(" ");
+    const labels = dash.widgets.map(({ widget, data }) => `${widget.title} ${data ? chartNote(widget.spec, data) : ""}`).join(" ");
+    const shown = `${labels} ${html.replace(/<[^>]+>|@\w+/g, " ")}`;
+    expect(shown).not.toMatch(/\bogc\b|delta|bundle|\btier\b|edit distance|like\+reply|reply-only|_/i);
+    expect(shown).toContain("Reply with a like");
+  });
+
+  it("says which days the totals under the title cover", async () => {
+    const overview = (await analyticsApi.getDashboard(30)).period_overview;
+    if (!overview) throw new Error("the preview has no period overview");
+    const today = Date.parse("2026-11-27T12:00:00Z");
+    const totals = "5,976 engagements · 1,800 profile visits";
+    expect(headerLine(overview, true, today)).toBe(`4,465 followers · ${totals} · 28 days to today`);
+    expect(headerLine(overview, true, today + 40 * 86_400_000)).toBe(`4,465 followers on Nov 27, 2026 · ${totals} · 28 days to Nov 27, 2026`);
+    expect(headerLine({ ...overview, engagements: null, profile_visits: null, since: null }, true, today)).toBe("4,465 followers");
+    expect(headerLine(null, true, today)).toBe("");
+    expect(headerLine(overview, false, today)).toBe("");
+  });
+
+  it("names a file for its chart and its days", () => {
+    expect(csvFileName("Claude vs Grok Performance", 7)).toBe("Claude-vs-Grok-Performance-7d.csv");
+    expect(csvFileName("Avg Impressions / Reply", 30)).toBe("Avg-Impressions-Reply-30d.csv");
   });
 
   it("surfaces per-post profile visits and link clicks on the winners gallery", async () => {

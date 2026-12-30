@@ -1,3 +1,5 @@
+import { useCallback, useState } from "react";
+import { coveredNote, dayLabel, fieldLabel, formatField, measureLabel, sentenceCase, startOf, unitLabel, valueLabel } from "../labels";
 import type { WidgetQueryResult, WidgetSpec } from "../types";
 
 const SERIES_COLORS = [
@@ -9,42 +11,14 @@ const SERIES_COLORS = [
   "var(--line)",
 ];
 
-export function formatMetricValue(value: unknown, format?: string | null): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const num = Number(value);
-  if (Number.isNaN(num)) return String(value);
-  if (format === "percent") return `${num.toFixed(2)}%`;
-  if (format === "signed") {
-    const sign = num > 0 ? "+" : "";
-    return `${sign}${formatCompact(num)}`;
-  }
-  return formatCompact(num);
-}
+const AXIS_TEXT = "fill-zinc-500 text-xs";
+const CHART_HEIGHT = 200;
+const PAD = { left: 48, right: 16, top: 14, bottom: 26 };
 
-export function formatCompact(num: number): string {
-  const abs = Math.abs(num);
-  if (abs >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
-  if (abs >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
-  if (Number.isInteger(num)) return num.toLocaleString();
-  return num.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function humanize(name: string): string {
-  return name.replace(/^avg_/, "").replace(/_/g, " ");
-}
-
-function sentenceCase(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function kindLabel(kind: string): string {
-  if (kind === "ogc") return "Post";
-  return sentenceCase(kind);
-}
-
-function asNumber(v: unknown): number {
-  const n = Number(v ?? 0);
-  return Number.isFinite(n) ? n : 0;
+function known(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 function pickField(
@@ -62,128 +36,128 @@ function EmptyChart({ message = "No data in this time window yet." }: { message?
   );
 }
 
-function KpiChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {
-  const row = data.rows[0];
-  const valueField = pickField(spec.options.value_field, data.columns, data.columns.length - 1);
-  const raw = row ? row[valueField] : null;
+function useWidth() {
+  const [width, setWidth] = useState(560);
+  const measure = useCallback((box: HTMLDivElement | null) => {
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const fit = () => setWidth(Math.max(200, box.clientWidth));
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  return { width, measure };
+}
+
+function Legend({ names, label }: { names: string[]; label: (name: string) => string }) {
+  if (names.length < 2) return null;
   return (
-    <div>
-      <div className="font-display text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-        {formatMetricValue(raw, spec.options.format)}
-      </div>
+    <div className="flex flex-wrap gap-3 text-xs text-zinc-600 dark:text-zinc-400">
+      {names.map((name, index) => (
+        <span key={name} className="inline-flex items-center gap-1.5">
+          <span className="h-0.5 w-3" style={{ backgroundColor: SERIES_COLORS[index % SERIES_COLORS.length] }} />
+          {label(name)}
+        </span>
+      ))}
     </div>
   );
 }
 
+function KpiChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {
+  const valueField = pickField(spec.options.value_field, data.columns, data.columns.length - 1);
+  const value = known(data.rows[0]?.[valueField]);
+  return (
+    <div>
+      <div className="font-display text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+        {formatField(spec, valueField, value)}
+      </div>
+      {value !== null && <p className="mt-1 text-xs text-zinc-500">{coveredNote(data.covers)}</p>}
+    </div>
+  );
+}
+
+const MAX_TICKS = 5;
+const TICK_WIDTH = 72;
+const DAY_MS = 86_400_000;
+
+function ticksBetween(first: number, last: number, count: number): number[] {
+  const days = Math.round((last - first) / DAY_MS);
+  const steps = Math.min(count - 1, days);
+  return steps < 1 ? [first] : Array.from({ length: steps + 1 }, (_, i) => first + Math.round((i * days) / steps) * DAY_MS);
+}
+
 function LineChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {
-  if (data.rows.length === 0) return <EmptyChart />;
+  const { width, measure } = useWidth();
   const xField = pickField(spec.options.x_field, data.columns, 0);
   const yField = pickField(spec.options.y_field, data.columns, data.columns.length - 1);
-  const seriesField =
-    spec.options.series_field && data.columns.includes(spec.options.series_field)
-      ? spec.options.series_field
-      : null;
+  const seriesField = spec.options.series_field && data.columns.includes(spec.options.series_field) ? spec.options.series_field : null;
 
-  const xValues = Array.from(new Set(data.rows.map((r) => String(r[xField] ?? ""))));
-  const seriesNames = seriesField
-    ? Array.from(new Set(data.rows.map((r) => String(r[seriesField] ?? "All"))))
-    : ["Value"];
-
-  const lookup = new Map<string, number>();
-  let maxVal = 0;
-  for (const r of data.rows) {
-    const x = String(r[xField] ?? "");
-    const s = seriesField ? String(r[seriesField] ?? "All") : "Value";
-    const y = asNumber(r[yField]);
-    const key = `${s}\0${x}`;
-    const next = (lookup.get(key) ?? 0) + y;
-    lookup.set(key, next);
-    if (next > maxVal) maxVal = next;
+  const labels = [...new Set(data.rows.map((row) => String(row[xField] ?? "")))];
+  const isTime = labels.every((label) => startOf(label) !== null);
+  const placeOf = (label: string) => (isTime ? startOf(label) : null) ?? labels.indexOf(label);
+  const series = new Map<string, Map<string, number>>();
+  for (const row of data.rows) {
+    const y = known(row[yField]);
+    if (y === null) continue;
+    const name = seriesField ? String(row[seriesField] ?? "All") : "All";
+    const points = series.get(name) ?? new Map<string, number>();
+    const x = String(row[xField] ?? "");
+    points.set(x, (points.get(x) ?? 0) + y);
+    series.set(name, points);
   }
-  const yMax = maxVal > 0 ? maxVal : 1;
+  if (series.size === 0) return <EmptyChart />;
 
-  const width = 560;
-  const height = 190;
-  const padL = 44;
-  const padR = 14;
-  const padT = 14;
-  const padB = 26;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
-
-  const xPos = (i: number) =>
-    xValues.length <= 1 ? padL + plotW / 2 : padL + (i / (xValues.length - 1)) * plotW;
-  const yPos = (v: number) => padT + plotH - (v / yMax) * plotH;
+  const names = [...series.keys()];
+  const seriesLabel = (name: string) => (seriesField ? valueLabel(seriesField, name) : sentenceCase(measureLabel(spec, yField)));
+  const places = names.flatMap((name) => [...(series.get(name) ?? new Map<string, number>()).keys()]).map(placeOf);
+  const [first, last] = [Math.min(...places), Math.max(...places)];
+  const yMax = Math.max(1, ...names.flatMap((name) => [...(series.get(name) ?? new Map<string, number>()).values()]));
+  const plotW = width - PAD.left - PAD.right;
+  const plotH = CHART_HEIGHT - PAD.top - PAD.bottom;
+  const xPos = (place: number) => PAD.left + (last === first ? 0.5 : (place - first) / (last - first)) * plotW;
+  const yPos = (value: number) => PAD.top + plotH - (value / yMax) * plotH;
+  const tickCount = Math.max(2, Math.min(MAX_TICKS, Math.floor(plotW / TICK_WIDTH)));
+  const ticks = isTime
+    ? ticksBetween(first, last, tickCount).map((time) => ({ place: time, label: dayLabel(time) }))
+    : labels.map((label, index) => ({ place: index, label: valueLabel(xField, label) })).filter((_, index) => index % Math.ceil(labels.length / tickCount) === 0);
 
   return (
     <div className="space-y-2">
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48 overflow-visible" role="img" aria-label={spec.title}>
-        {[0, 0.5, 1].map((t) => {
-          const y = padT + plotH * (1 - t);
-          return (
-            <g key={t}>
-              <line x1={padL} x2={width - padR} y1={y} y2={y} className="stroke-zinc-200 dark:stroke-zinc-800" />
-              <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-zinc-400 text-[10px]">
-                {formatCompact(yMax * t)}
+      <div ref={measure} className="w-full overflow-hidden">
+        <svg width={width} height={CHART_HEIGHT} className="block" role="img" aria-label={spec.title}>
+          {[0, 0.5, 1].map((share) => (
+            <g key={share}>
+              <line x1={PAD.left} x2={width - PAD.right} y1={yPos(yMax * share)} y2={yPos(yMax * share)} className="stroke-zinc-200 dark:stroke-zinc-800" />
+              <text x={PAD.left - 6} y={yPos(yMax * share) + 4} textAnchor="end" className={AXIS_TEXT}>
+                {formatField(spec, yField, yMax * share)}
               </text>
             </g>
-          );
-        })}
-
-        {seriesNames.map((series, sIdx) => {
-          const color = SERIES_COLORS[sIdx % SERIES_COLORS.length];
-          const points = xValues
-            .map((x, i) => ({ x, i, val: lookup.get(`${series}\0${x}`) ?? 0 }))
-            .map((p) => `${xPos(p.i)},${yPos(p.val)}`);
-          return (
-            <g key={series}>
-              {points.length > 1 && (
-                <polyline
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={1.5}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                  points={points.join(" ")}
-                />
-              )}
-              {xValues.map((x, i) => {
-                const val = lookup.get(`${series}\0${x}`) ?? 0;
-                const isLast = i === xValues.length - 1;
-                return (
-                  <g key={x}>
-                    {isLast && <circle cx={xPos(i)} cy={yPos(val)} r={2.5} fill={color} />}
-                    <circle cx={xPos(i)} cy={yPos(val)} r={8} fill="transparent">
-                      <title>{`${series} • ${x}: ${formatMetricValue(val, spec.options.format)}`}</title>
+          ))}
+          {names.map((name, index) => {
+            const color = SERIES_COLORS[index % SERIES_COLORS.length];
+            const points = [...(series.get(name) ?? new Map<string, number>())].map(([label, value]) => ({ label, value, x: xPos(placeOf(label)), y: yPos(value) })).sort((a, b) => a.x - b.x);
+            return (
+              <g key={name} data-series={name}>
+                <polyline fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" points={points.map((p) => `${p.x},${p.y}`).join(" ")} />
+                {points.map((p) => (
+                  <g key={p.label}>
+                    <circle cx={p.x} cy={p.y} r={2.5} fill={color} />
+                    <circle cx={p.x} cy={p.y} r={8} fill="transparent">
+                      <title>{`${seriesLabel(name)}, ${valueLabel(xField, p.label)}: ${formatField(spec, yField, p.value)} ${unitLabel(spec, yField)}`}</title>
                     </circle>
                   </g>
-                );
-              })}
-            </g>
-          );
-        })}
-
-        {xValues.map((x, i) => {
-          const step = Math.max(1, Math.ceil(xValues.length / 6));
-          if (i % step !== 0 && i !== xValues.length - 1) return null;
-          return (
-            <text key={x} x={xPos(i)} y={height - 6} textAnchor="middle" className="fill-zinc-400 text-[10px]">
-              {x.length > 10 ? x.slice(5) : x}
+                ))}
+              </g>
+            );
+          })}
+          {ticks.map(({ place, label }, index) => (
+            <text key={label} x={xPos(place)} y={CHART_HEIGHT - 6} textAnchor={ticks.length === 1 ? "middle" : index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle"} className={AXIS_TEXT}>
+              {label}
             </text>
-          );
-        })}
-      </svg>
-
-      {seriesNames.length > 1 && (
-        <div className="flex flex-wrap gap-3 text-xs text-zinc-600 dark:text-zinc-400">
-          {seriesNames.map((s, i) => (
-            <span key={s} className="inline-flex items-center gap-1.5">
-              <span className="h-0.5 w-3" style={{ backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }} />
-              {s}
-            </span>
           ))}
-        </div>
-      )}
+        </svg>
+      </div>
+      <Legend names={names} label={seriesLabel} />
     </div>
   );
 }
@@ -193,35 +167,38 @@ function BarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult })
   const xField = pickField(spec.options.x_field, data.columns, 0);
   const yField = pickField(spec.options.y_field, data.columns, 1);
   const extraMetrics = data.columns.filter((c) => c !== xField && c !== yField).slice(0, 3);
-
-  const items = data.rows.map((r) => ({
-    label: String(r[xField] ?? "Unknown"),
-    value: asNumber(r[yField]),
-    raw: r,
-  }));
-  const maxVal = Math.max(1, ...items.map((i) => i.value));
+  const maxVal = Math.max(1, ...data.rows.map((row) => known(row[yField]) ?? 0));
+  const extraText = (row: Record<string, unknown>, field: string) => {
+    if (known(row[field]) === null) return null;
+    const unit = unitLabel(spec, field);
+    return `${formatField(spec, field, row[field])} ${unit === "posts" && Number(row[field]) === 1 ? "post" : unit}`;
+  };
 
   return (
     <ul className="space-y-4">
-      {items.map((item, idx) => {
-        const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
-        const extras = extraMetrics.map((m) => `${humanize(m)} ${formatCompact(asNumber(item.raw[m]))}`);
+      {data.rows.map((row, idx) => {
+        const value = known(row[yField]);
+        const extras = extraMetrics.map((field) => extraText(row, field)).filter(Boolean);
         return (
-          <li key={`${item.label}-${idx}`} className="space-y-1.5">
+          <li key={`${String(row[xField])}-${idx}`} className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-3 text-sm">
-              <span className="min-w-0 truncate">{item.label}</span>
-              <span className="shrink-0 font-mono tabular-nums">
-                {formatMetricValue(item.value, spec.options.format)}
-              </span>
+              <span className="min-w-0 break-words">{valueLabel(xField, row[xField] ?? "Unknown")}</span>
+              <span className="shrink-0 font-mono tabular-nums">{formatField(spec, yField, value)}</span>
             </div>
-            <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-              <div className="h-full rounded-full bg-zinc-950 dark:bg-zinc-100" style={{ width: `${pct}%` }} />
-            </div>
+            <Bar share={(value ?? 0) / maxVal} />
             {extras.length > 0 && <p className="text-xs text-zinc-500">{extras.join(" · ")}</p>}
           </li>
         );
       })}
     </ul>
+  );
+}
+
+function Bar({ share, centered }: { share: number; centered?: boolean }) {
+  return (
+    <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+      <div className={`h-full rounded-full bg-zinc-950 dark:bg-zinc-100 ${centered ? "mx-auto" : ""}`} style={{ width: share > 0 ? `${Math.max(2, Math.round(share * 100))}%` : 0 }} />
+    </div>
   );
 }
 
@@ -233,18 +210,16 @@ function StackedBarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryRe
 
   const xValues = Array.from(new Set(data.rows.map((r) => String(r[xField] ?? ""))));
   const seriesNames = Array.from(new Set(data.rows.map((r) => String(r[seriesField] ?? "All"))));
-
+  const sumOf = (rows: Array<Record<string, unknown>>) => {
+    const values = rows.map((row) => known(row[yField])).filter((value) => value !== null);
+    return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0);
+  };
   const stacks = xValues.map((x) => {
-    const parts = seriesNames.map((s) => {
-      const sum = data.rows
-        .filter((r) => String(r[xField] ?? "") === x && String(r[seriesField] ?? "All") === s)
-        .reduce((acc, r) => acc + asNumber(r[yField]), 0);
-      return { series: s, value: sum };
-    });
-    const total = parts.reduce((acc, p) => acc + p.value, 0);
-    return { x, parts, total };
+    const rows = data.rows.filter((r) => String(r[xField] ?? "") === x);
+    const parts = seriesNames.map((name) => ({ series: name, value: sumOf(rows.filter((r) => String(r[seriesField] ?? "All") === name)) }));
+    return { x, parts, total: sumOf(rows) };
   });
-  const maxTotal = Math.max(1, ...stacks.map((s) => s.total));
+  const maxTotal = Math.max(1, ...stacks.map((s) => s.total ?? 0));
 
   return (
     <div className="space-y-3">
@@ -252,33 +227,24 @@ function StackedBarChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryRe
         {stacks.map((stack) => (
           <div key={stack.x} className="space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-zinc-700 dark:text-zinc-300">{stack.x}</span>
-              <span className="font-mono text-zinc-500">{formatMetricValue(stack.total, spec.options.format)}</span>
+              <span className="text-zinc-700 dark:text-zinc-300">{valueLabel(xField, stack.x)}</span>
+              <span className="font-mono text-zinc-500">{formatField(spec, yField, stack.total)}</span>
             </div>
             <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-              {stack.parts.map((p, idx) => {
-                const widthPct = (p.value / maxTotal) * 100;
-                if (widthPct <= 0) return null;
-                return (
+              {stack.parts.map((p, idx) =>
+                p.value ? (
                   <div
                     key={p.series}
-                    style={{ width: `${widthPct}%`, backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }}
-                    title={`${stack.x} • ${p.series}: ${formatMetricValue(p.value, spec.options.format)}`}
+                    style={{ width: `${(p.value / maxTotal) * 100}%`, backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }}
+                    title={`${valueLabel(xField, stack.x)} • ${valueLabel(seriesField, p.series)}: ${formatField(spec, yField, p.value)}`}
                   />
-                );
-              })}
+                ) : null,
+              )}
             </div>
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap gap-3 text-xs text-zinc-500">
-        {seriesNames.map((s, idx) => (
-          <span key={s} className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3" style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
-            {s}
-          </span>
-        ))}
-      </div>
+      <Legend names={seriesNames} label={(name) => valueLabel(seriesField, name)} />
     </div>
   );
 }
@@ -305,24 +271,22 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
   const xs = sortByOrder(Array.from(new Set(data.rows.map((r) => String(r[xField] ?? "unknown")))), timingOrder);
   const ys = sortByOrder(Array.from(new Set(data.rows.map((r) => String(r[yField] ?? "unknown")))), tierOrder);
 
-  const grid = new Map<string, { value: number; posts?: number }>();
-  let maxVal = 0;
-  for (const r of data.rows) {
-    const key = `${String(r[yField] ?? "unknown")}\0${String(r[xField] ?? "unknown")}`;
-    const val = asNumber(r[valueField]);
-    if (val > maxVal) maxVal = val;
-    grid.set(key, { value: val, posts: r.posts !== undefined ? asNumber(r.posts) : undefined });
-  }
+  const grid = new Map(data.rows.map((r) => [`${String(r[yField] ?? "unknown")}\0${String(r[xField] ?? "unknown")}`, { value: known(r[valueField]), posts: known(r.posts) }]));
+  const maxVal = Math.max(1, ...[...grid.values()].map((cell) => cell.value ?? 0));
 
   return (
     <div className="overflow-x-auto">
       <table className="w-full border-separate border-spacing-1 text-xs">
         <thead>
           <tr>
-            <th className="text-left font-normal text-zinc-400 px-1.5 py-1">{yField.replace(/_/g, " ")}</th>
+            <td />
+            <th colSpan={xs.length} className="px-1.5 text-center font-normal text-zinc-500">{sentenceCase(fieldLabel(xField))}</th>
+          </tr>
+          <tr>
+            <th className="text-left font-normal text-zinc-500 px-1.5 py-1">{sentenceCase(fieldLabel(yField))}</th>
             {xs.map((x) => (
               <th key={x} className="font-medium text-zinc-600 dark:text-zinc-300 px-1.5 py-1 text-center">
-                {x}
+                {valueLabel(xField, x)}
               </th>
             ))}
           </tr>
@@ -330,34 +294,21 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
         <tbody>
           {ys.map((y) => (
             <tr key={y}>
-              <td className="font-medium text-zinc-600 dark:text-zinc-300 px-1.5 py-1 whitespace-nowrap">{y}</td>
+              <td className="font-medium text-zinc-600 dark:text-zinc-300 px-1.5 py-1 whitespace-nowrap">{valueLabel(yField, y)}</td>
               {xs.map((x) => {
                 const cell = grid.get(`${y}\0${x}`);
-                const ratio = cell && maxVal > 0 ? cell.value / maxVal : 0;
-                const alpha = cell ? Math.max(0.06, Math.min(0.85, ratio)) : 0;
+                const value = cell?.value ?? null;
+                const ratio = (value ?? 0) / maxVal;
+                const alpha = Math.max(0.06, Math.min(0.85, ratio));
+                const posts = cell?.posts ? ` (${cell.posts} ${cell.posts === 1 ? "post" : "posts"})` : "";
                 return (
                   <td
                     key={x}
                     className="rounded px-2 py-2 text-center font-mono transition-colors"
-                    style={
-                      cell
-                        ? {
-                            backgroundColor: `color-mix(in srgb, var(--fg) ${Math.round(alpha * 100)}%, transparent)`,
-                            color: ratio > 0.55 ? "var(--bg)" : undefined,
-                          }
-                        : undefined
-                    }
-                    title={cell ? `${y} × ${x}: ${formatCompact(cell.value)}${cell.posts ? ` (${cell.posts} posts)` : ""}` : "No posts"}
+                    style={value === null ? undefined : { backgroundColor: `color-mix(in srgb, var(--fg) ${Math.round(alpha * 100)}%, transparent)`, color: ratio > 0.55 ? "var(--bg)" : undefined }}
+                    title={cell ? `${valueLabel(yField, y)} × ${valueLabel(xField, x)}: ${value === null ? "no numbers yet" : formatField(spec, valueField, value)}${posts}` : "No posts"}
                   >
-                    {cell ? (
-                      cell.value === 0 && (cell.posts ?? 0) > 0 ? (
-                        `${cell.posts}p`
-                      ) : (
-                        formatCompact(cell.value)
-                      )
-                    ) : (
-                      <span className="text-zinc-300 dark:text-zinc-700">—</span>
-                    )}
+                    {value === null ? <span className="text-zinc-500">—</span> : formatField(spec, valueField, value)}
                   </td>
                 );
               })}
@@ -370,67 +321,49 @@ function HeatmapChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResul
 }
 
 function ScatterChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {
-  if (data.rows.length === 0) return <EmptyChart />;
+  const { width, measure } = useWidth();
   const xField = pickField(spec.options.x_field, data.columns, 0);
   const yField = pickField(spec.options.y_field, data.columns, 1);
-  const seriesField =
-    spec.options.series_field && data.columns.includes(spec.options.series_field)
-      ? spec.options.series_field
-      : null;
+  const seriesField = spec.options.series_field && data.columns.includes(spec.options.series_field) ? spec.options.series_field : null;
+  const points = data.rows.flatMap((row) => {
+    const [x, y] = [known(row[xField]), known(row[yField])];
+    return x === null || y === null ? [] : [{ x, y, series: seriesField ? String(row[seriesField] ?? "All") : "All" }];
+  });
+  if (points.length === 0) return <EmptyChart />;
 
-  const seriesNames = seriesField
-    ? Array.from(new Set(data.rows.map((r) => String(r[seriesField] ?? "All"))))
-    : ["All"];
-  const maxX = Math.max(1, ...data.rows.map((r) => asNumber(r[xField])));
-  const maxY = Math.max(1, ...data.rows.map((r) => asNumber(r[yField])));
-
-  const width = 520;
-  const height = 190;
-  const padL = 46;
-  const padR = 16;
-  const padT = 14;
-  const padB = 26;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
+  const names = [...new Set(points.map((p) => p.series))];
+  const maxX = Math.max(1, ...points.map((p) => p.x));
+  const maxY = Math.max(1, ...points.map((p) => p.y));
+  const plotW = width - PAD.left - PAD.right;
+  const plotH = CHART_HEIGHT - PAD.top - PAD.bottom;
+  const bottom = PAD.top + plotH;
 
   return (
     <div className="space-y-2">
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48 overflow-visible" role="img" aria-label={spec.title}>
-        <line x1={padL} x2={padL} y1={padT} y2={padT + plotH} className="stroke-zinc-300 dark:stroke-zinc-700" />
-        <line x1={padL} x2={width - padR} y1={padT + plotH} y2={padT + plotH} className="stroke-zinc-300 dark:stroke-zinc-700" />
-        <text x={padL - 6} y={padT + 4} textAnchor="end" className="fill-zinc-400 text-[10px]">
-          {formatCompact(maxY)}
-        </text>
-        <text x={padL - 6} y={padT + plotH} textAnchor="end" className="fill-zinc-400 text-[10px]">
-          0
-        </text>
-        <text x={width - padR} y={height - 6} textAnchor="end" className="fill-zinc-400 text-[10px]">
-          {xField}: {formatCompact(maxX)}
-        </text>
-        {data.rows.map((r, idx) => {
-          const xVal = asNumber(r[xField]);
-          const yVal = asNumber(r[yField]);
-          const series = seriesField ? String(r[seriesField] ?? "All") : "All";
-          const color = SERIES_COLORS[Math.max(0, seriesNames.indexOf(series)) % SERIES_COLORS.length];
-          const cx = padL + (xVal / maxX) * plotW;
-          const cy = padT + plotH - (yVal / maxY) * plotH;
-          return (
-            <circle key={idx} cx={cx} cy={cy} r={4.5} fill={color} fillOpacity={0.82}>
-              <title>{`${series} • ${xField}=${formatCompact(xVal)}, ${yField}=${formatCompact(yVal)}`}</title>
+      <div ref={measure} className="w-full overflow-hidden">
+        <svg width={width} height={CHART_HEIGHT} className="block" role="img" aria-label={spec.title}>
+          <line x1={PAD.left} x2={PAD.left} y1={PAD.top} y2={bottom} className="stroke-zinc-300 dark:stroke-zinc-700" />
+          <line x1={PAD.left} x2={width - PAD.right} y1={bottom} y2={bottom} className="stroke-zinc-300 dark:stroke-zinc-700" />
+          <text x={PAD.left - 6} y={PAD.top + 4} textAnchor="end" className={AXIS_TEXT}>
+            {formatField(spec, yField, maxY)}
+          </text>
+          <text x={PAD.left + 6} y={PAD.top + 4} className={AXIS_TEXT}>
+            {measureLabel(spec, yField)}
+          </text>
+          <text x={PAD.left - 6} y={bottom} textAnchor="end" className={AXIS_TEXT}>
+            0
+          </text>
+          <text x={width - PAD.right} y={CHART_HEIGHT - 6} textAnchor="end" className={AXIS_TEXT}>
+            {`${formatField(spec, xField, maxX)} ${measureLabel(spec, xField)}`}
+          </text>
+          {points.map((p, idx) => (
+            <circle key={idx} cx={PAD.left + (p.x / maxX) * plotW} cy={bottom - (p.y / maxY) * plotH} r={4.5} fill={SERIES_COLORS[names.indexOf(p.series) % SERIES_COLORS.length]} fillOpacity={0.82}>
+              <title>{[seriesField ? valueLabel(seriesField, p.series) : null, `${formatField(spec, xField, p.x)} ${unitLabel(spec, xField)}`, `${formatField(spec, yField, p.y)} ${unitLabel(spec, yField)}`].filter(Boolean).join(", ")}</title>
             </circle>
-          );
-        })}
-      </svg>
-      {seriesNames.length > 1 && (
-        <div className="flex flex-wrap gap-3 text-xs text-zinc-500">
-          {seriesNames.map((s, idx) => (
-            <span key={s} className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
-              {s}
-            </span>
           ))}
-        </div>
-      )}
+        </svg>
+      </div>
+      <Legend names={names} label={(name) => (seriesField ? valueLabel(seriesField, name) : name)} />
     </div>
   );
 }
@@ -439,51 +372,37 @@ function FunnelChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult
   if (data.rows.length === 0) return <EmptyChart />;
   const xField = pickField(spec.options.x_field, data.columns, 0);
   const valueField = pickField(spec.options.value_field ?? spec.options.y_field, data.columns, 1);
-  const items = data.rows.map((r) => ({
-    label: String(r[xField] ?? "Stage"),
-    value: asNumber(r[valueField]),
-  }));
-  const top = Math.max(1, items[0]?.value ?? 1);
-
+  const top = Math.max(1, ...data.rows.map((row) => known(row[valueField]) ?? 0));
   return (
-    <div className="space-y-2">
-      {items.map((item, idx) => {
-        const pct = Math.max(12, Math.round((item.value / top) * 100));
-        return (
-          <div key={`${item.label}-${idx}`} className="flex flex-col items-center gap-1">
-            <div
-              className="flex items-center justify-between rounded-md px-3 py-1.5 text-xs text-white transition-all"
-              style={{
-                width: `${pct}%`,
-                backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length],
-              }}
-            >
-              <span className="font-medium truncate">{item.label}</span>
-              <span className="font-mono ml-2 shrink-0">{formatMetricValue(item.value, spec.options.format)}</span>
-            </div>
+    <ul className="space-y-3">
+      {data.rows.map((row, idx) => (
+        <li key={`${String(row[xField])}-${idx}`} className="space-y-1.5">
+          <div className="flex items-baseline justify-center gap-3 text-sm">
+            <span className="min-w-0 truncate">{valueLabel(xField, row[xField] ?? "Unknown")}</span>
+            <span className="shrink-0 font-mono tabular-nums">{formatField(spec, valueField, row[valueField])}</span>
           </div>
-        );
-      })}
-    </div>
+          <Bar share={(known(row[valueField]) ?? 0) / top} centered />
+        </li>
+      ))}
+    </ul>
   );
 }
 
-function WinnersFlopsGallery({ data }: { data: WidgetQueryResult }) {
+function WinnersFlopsGallery({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {
   if (data.rows.length === 0) return <EmptyChart message="Posts you publish show up here once their numbers sync." />;
   const winners = data.rows.filter((r) => String(r.tier) === "winner");
   const flops = data.rows.filter((r) => String(r.tier) === "flop");
 
   const renderRow = (row: Record<string, unknown>, idx: number) => {
     const isExternal = Number(row.is_external ?? 0) === 1 || String(row.draft_kind) === "external";
-    const visits = row.profile_visits == null || row.profile_visits === "" ? null : asNumber(row.profile_visits);
-    const clicks = row.link_clicks == null || row.link_clicks === "" ? null : asNumber(row.link_clicks);
+    const number = (field: string, unit: string) => (known(row[field]) === null ? null : `${formatField(spec, field, row[field])} ${unit}`);
     const meta = [
-      isExternal ? "External" : kindLabel(String(row.draft_kind ?? "post")),
-      String(row.model_family ?? ""),
-      `${formatCompact(asNumber(row.impressions))} impressions`,
-      visits != null && visits > 0 ? `${formatCompact(visits)} profile visits` : null,
-      clicks != null && clicks > 0 ? `${formatCompact(clicks)} link clicks` : null,
-      `${asNumber(row.engagement_rate).toFixed(2)}% engagement`,
+      valueLabel("draft_kind", isExternal ? "external" : row.draft_kind),
+      isExternal ? null : String(row.model_family ?? ""),
+      number("impressions", "impressions"),
+      known(row.profile_visits) ? number("profile_visits", "profile visits") : null,
+      known(row.link_clicks) ? number("link_clicks", "link clicks") : null,
+      number("engagement_rate", "engagement rate"),
     ].filter(Boolean);
     return (
       <li key={idx} className="space-y-1 py-3">
@@ -523,7 +442,7 @@ function WinnersFlopsGallery({ data }: { data: WidgetQueryResult }) {
 
 function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {
   if (spec.options.gallery_mode && data.columns.includes("tier") && data.columns.includes("post_text")) {
-    return <WinnersFlopsGallery data={data} />;
+    return <WinnersFlopsGallery spec={spec} data={data} />;
   }
   if (data.rows.length === 0) return <EmptyChart />;
   return (
@@ -533,7 +452,7 @@ function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult 
           <tr className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
             {data.columns.map((c) => (
               <th key={c} className="py-2 pr-4 font-normal whitespace-nowrap">
-                {sentenceCase(humanize(c))}
+                {sentenceCase(measureLabel(spec, c))}
               </th>
             ))}
           </tr>
@@ -551,13 +470,7 @@ function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult 
                       isNum ? "font-mono text-zinc-800 dark:text-zinc-200" : "text-zinc-700 dark:text-zinc-300"
                     }`}
                   >
-                    {c === "is_external" ? (
-                      Number(v) === 1 ? "External" : "—"
-                    ) : isNum ? (
-                      formatCompact(v)
-                    ) : (
-                      String(v ?? "—")
-                    )}
+                    {c === "is_external" ? (Number(v) === 1 ? "Yes" : "No") : isNum ? formatField(spec, c, v) : valueLabel(c, v)}
                   </td>
                 );
               })}
@@ -567,6 +480,24 @@ function TableChart({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult 
       </table>
     </div>
   );
+}
+
+function daysNote(spec: WidgetSpec, data: WidgetQueryResult): string | null {
+  if (spec.view === "v_analytics_account_overview") return coveredNote(data.covers);
+  if (spec.window_days === null) return null;
+  return spec.window_days === 1 ? "Always the last day" : `Always the last ${spec.window_days} days`;
+}
+
+function missingRowsNote(spec: WidgetSpec, data: WidgetQueryResult): string | null {
+  if (data.total_rows <= data.row_count) return null;
+  const order = spec.sort?.column ?? spec.group_by[0];
+  return order === "day" || order === "week" ? "Older days are not shown" : `Shows ${data.row_count} of ${data.total_rows}`;
+}
+
+export function chartNote(spec: WidgetSpec, data: WidgetQueryResult): string {
+  const valueField = pickField(spec.options.value_field ?? spec.options.y_field, data.columns, data.columns.length - 1);
+  const what = spec.options.subtitle || (spec.chart_type === "table" ? null : sentenceCase(measureLabel(spec, valueField)));
+  return [what, daysNote(spec, data), missingRowsNote(spec, data)].filter(Boolean).join(" · ");
 }
 
 export function WidgetChartRenderer({ spec, data }: { spec: WidgetSpec; data: WidgetQueryResult }) {

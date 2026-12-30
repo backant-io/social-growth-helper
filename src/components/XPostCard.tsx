@@ -20,7 +20,7 @@ export interface XPostCardProps {
   text: string;
   media?: MediaItem[];
   url?: string | null;
-  metrics: CardMetrics;
+  metrics?: CardMetrics;
   /** A quiet secondary line under the engagement row, e.g. "Score 91 · High saves". */
   signal?: string | null;
   /** Hover text for the signal line (why it scored that way). */
@@ -108,7 +108,7 @@ export function PostMedia({ media, postUrl }: { media: MediaItem[]; postUrl?: st
   const frame = "overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900";
 
   return (
-    <div className="mt-2.5 space-y-2" onClick={(e) => e.stopPropagation()}>
+    <div className="mt-2.5 space-y-2">
       {images.length > 0 && (
         <div className={`${frame} grid gap-0.5 ${images.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
           {images.slice(0, 4).map((img, idx) => (
@@ -228,11 +228,11 @@ const VERIFIED_PATH = "M12 2.5 14.4 4l2.8-.2 1 2.6 2.4 1.5-.8 2.7.8 2.7-2.4 1.5-
  */
 export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, media = [], url, metrics, signal, signalTitle, badge, children, compact, selected, onSelect, onRepostChoice, reposted, repostBusy }: XPostCardProps) {
   const when = relativeTime(postedAt ?? null);
-  const stats = (["replies", "reposts", "likes", "views", "bookmarks"] as const).filter((k) => metrics[k] != null);
+  const stats = (["replies", "reposts", "likes", "views", "bookmarks"] as const).flatMap((k) => (metrics?.[k] == null || (k === "views" && metrics[k] === 0) ? [] : [{ k, count: metrics[k] }]));
   const display = name || `@${handle}`;
 
   return (
-    <article aria-current={selected ? "true" : undefined} onClick={onSelect} className={`flex gap-3 px-4 pt-3 pb-3 transition-colors ${selected ? "bg-zinc-50 dark:bg-zinc-900/40" : ""}`}>
+    <article aria-current={selected ? "true" : undefined} onClick={onSelect} onFocus={onSelect} className={`flex gap-3 px-4 pt-3 pb-3 transition-colors ${selected ? "bg-zinc-50 dark:bg-zinc-900/40" : ""}`}>
       <div className="flex shrink-0 flex-col items-center">
         <Avatar src={avatarUrl} name={name} handle={handle} />
         {children && <span aria-hidden="true" className="mt-1 w-0.5 flex-1 rounded-full bg-zinc-200 dark:bg-zinc-800" />}
@@ -254,7 +254,7 @@ export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, m
                   ·
                 </span>
                 {url ? (
-                  <a href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Show in the X window" className={`shrink-0 hover:underline ${muted}`}>
+                  <a href={url} target="_blank" rel="noreferrer" title="Show in the X window" className={`shrink-0 hover:underline ${muted}`}>
                     {when}
                   </a>
                 ) : (
@@ -270,17 +270,17 @@ export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, m
         <PostMedia media={media} postUrl={url} />
 
         <div className={`mt-3 -ml-2 flex items-center gap-3 text-[13px] ${muted}`}>
-          <ul className="flex min-w-0 max-w-md flex-1 items-center justify-between" aria-label="Engagement">
-            {stats.map((k) =>
+          <ul className="flex min-w-0 max-w-md flex-1 items-center justify-between" aria-label="Engagement" hidden={stats.length === 0}>
+            {stats.map(({ k, count }) =>
               k === "reposts" && onRepostChoice ? (
                 <li key={k} className="flex items-center" title="Repost or quote">
-                  <RepostMenu count={metrics.reposts} reposted={reposted} busy={repostBusy} onChoose={onRepostChoice} />
+                  <RepostMenu count={count} reposted={reposted} busy={repostBusy} onChoose={onRepostChoice} />
                   <span className="sr-only">{LABELS[k]}</span>
                 </li>
               ) : (
               <li key={k} className="flex min-w-12 items-center gap-1.5 px-2 py-0.5" title={LABELS[k]}>
                 {ICONS[k]}
-                <span className="tabular-nums">{compactCount(metrics[k] ?? 0)}</span>
+                <span className="tabular-nums">{compactCount(count)}</span>
                 <span className="sr-only">{LABELS[k]}</span>
               </li>
               ),
@@ -291,7 +291,6 @@ export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, m
               href={url}
               target="_blank"
               rel="noreferrer"
-              onClick={(e) => e.stopPropagation()}
               data-testid="view-on-x"
               title={`Show this post in the X window: ${url}`}
               className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 font-medium text-sky-600 hover:bg-sky-50 hover:underline dark:text-sky-400 dark:hover:bg-sky-950/40"
@@ -313,7 +312,7 @@ export function XPostCard({ handle, name, avatarUrl, verified, postedAt, text, m
         )}
 
         {children && (
-          <div className="mt-3" onClick={(e) => e.stopPropagation()}>
+          <div className="mt-3">
             {children}
           </div>
         )}

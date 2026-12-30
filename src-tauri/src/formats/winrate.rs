@@ -2,6 +2,8 @@
 //! that did at least as well as their typical post. Derived from analytics snapshots, recomputed after every
 //! stats sync, and left empty (`None`) until a format has enough measured posts.
 
+use crate::analytics::extract::compute_engagement_rate;
+use crate::drafts::attempts::LATER_THREAD_PARTS;
 use crate::error::AppResult;
 use crate::learning::outcomes::{median, MATURE_AGE_HOURS, MIN_BASELINE_ITEMS};
 use rusqlite::{params, Connection};
@@ -17,28 +19,24 @@ struct Measured {
     rate: Option<f64>,
 }
 
-/// Engagement rate in percent, from the stored value or from raw counters when only those were captured.
-fn rate_of(stored: Option<f64>, impressions: i64, interactions: i64) -> Option<f64> {
-    stored.or_else(|| (impressions > 0).then_some(interactions as f64 * 100.0 / impressions as f64))
-}
-
 fn latest_post_snapshots(conn: &Connection, profile_id: &str) -> AppResult<HashMap<String, Measured>> {
-    let mut stmt = conn.prepare(
-        "SELECT platform_post_id, draft_id, age_hours, COALESCE(impressions,0), \
-                COALESCE(likes,0)+COALESCE(replies,0)+COALESCE(reposts,0)+COALESCE(bookmarks,0), engagement_rate, captured_at \
-         FROM analytics_snapshots WHERE profile_id=?1 AND scope='post' AND platform_post_id IS NOT NULL \
-         ORDER BY captured_at ASC, rowid ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT platform_post_id, draft_id, age_hours, engagement_rate, impressions, likes, replies, reposts, bookmarks \
+         FROM analytics_snapshots s WHERE profile_id=?1 AND scope='post' AND platform_post_id IS NOT NULL \
+           AND NOT EXISTS (SELECT 1 FROM ogc_drafts d WHERE d.published_post_id = s.platform_post_id AND d.id IN ({LATER_THREAD_PARTS})) \
+         ORDER BY captured_at ASC, s.rowid ASC"
+    ))?;
     let rows = stmt.query_map([profile_id], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            Measured { draft_id: r.get(1)?, age_hours: r.get(2)?, rate: rate_of(r.get(5)?, r.get(3)?, r.get(4)?) },
-        ))
+        let stored: Option<f64> = r.get(3)?;
+        let rate = stored.or(compute_engagement_rate(r.get(4)?, None, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?));
+        Ok((r.get::<_, String>(0)?, Measured { draft_id: r.get(1)?, age_hours: r.get(2)?, rate }))
     })?;
     let mut latest = HashMap::new();
     for row in rows {
         let (post, m) = row?;
-        latest.insert(post, m);
+        if m.rate.is_some() || !latest.contains_key(&post) {
+            latest.insert(post, m);
+        }
     }
     Ok(latest)
 }
@@ -137,6 +135,32 @@ mod tests {
     }
 
     #[test]
+    fn the_later_parts_of_a_thread_do_not_change_the_usual() {
+        let (conn, pid, _d) = db();
+        let good = format(&conn, &pid, "Good");
+        for (post, rate) in [("1", 4.0), ("2", 4.0)] {
+            let draft = ogc(&conn, &pid, &good, post, "published");
+            snap(&conn, &pid, post, Some(&draft), 48.0, rate, "2026-02-01T00:00:00Z");
+        }
+        for post in ["8", "9", "10"] {
+            snap(&conn, &pid, post, None, 48.0, 5.0, "2026-02-01T00:00:00Z");
+        }
+        recompute_personal_win_rates(&conn, &pid).unwrap();
+        assert_eq!(rate_for(&conn, &pid, &good), Some(0.0));
+        for post in ["21", "22", "23", "24", "25", "26"] {
+            let part = ogc(&conn, &pid, &good, post, "published");
+            snap(&conn, &pid, post, Some(&part), 48.0, 0.1, "2026-02-01T00:00:00Z");
+            conn.execute(
+                "INSERT INTO publish_attempts (id, profile_id, draft_id, kind, target_post_id, body, clicked_at, outcome) VALUES (?1, ?2, ?1, 'post', '20', 'x', '2026-02-01T00:00:00Z', 'on_x')",
+                params![part, pid],
+            )
+            .unwrap();
+        }
+        recompute_personal_win_rates(&conn, &pid).unwrap();
+        assert_eq!(rate_for(&conn, &pid, &good), Some(0.0), "weak parts make no template look good or bad");
+    }
+
+    #[test]
     fn stays_empty_without_a_baseline_or_enough_posts() {
         let (conn, pid, _d) = db();
         let f = format(&conn, &pid, "Hot take");
@@ -175,6 +199,23 @@ mod tests {
     }
 
     #[test]
+    fn a_later_reading_without_numbers_does_not_hide_the_result_of_a_post() {
+        let (conn, pid, _d) = db();
+        let f = format(&conn, &pid, "F");
+        for (post, rate) in [("p1", 5.0), ("p2", 1.0), ("p3", 2.0)] {
+            ogc(&conn, &pid, &f, post, "published");
+            snap(&conn, &pid, post, None, 48.0, rate, "2026-02-02T00:00:00Z");
+        }
+        conn.execute(
+            "INSERT INTO analytics_snapshots (id, profile_id, scope, platform_post_id, draft_kind, captured_at, age_hours, impressions, likes) VALUES ('late', ?1, 'post', 'p1', 'ogc', '2026-02-03T00:00:00Z', 72, 1000, 1)",
+            [&pid],
+        )
+        .unwrap();
+        recompute_personal_win_rates(&conn, &pid).unwrap();
+        assert_eq!(rate_for(&conn, &pid, &f), Some(2.0 / 3.0), "p1 and p3 reach the median of 2.0");
+    }
+
+    #[test]
     fn immature_unpublished_and_draft_linked_posts() {
         let (conn, pid, _d) = db();
         let f = format(&conn, &pid, "F");
@@ -203,12 +244,5 @@ mod tests {
         conn.execute("UPDATE viral_formats SET personal_win_rate=0.9 WHERE id=?1", [&f]).unwrap();
         assert_eq!(recompute_personal_win_rates(&conn, &pid).unwrap(), 0);
         assert_eq!(rate_for(&conn, &pid, &f), None, "a stale value does not survive without evidence");
-    }
-
-    #[test]
-    fn falls_back_to_raw_counters_when_no_rate_was_captured() {
-        assert_eq!(rate_of(Some(2.5), 0, 0), Some(2.5));
-        assert_eq!(rate_of(None, 1000, 50), Some(5.0));
-        assert_eq!(rate_of(None, 0, 50), None);
     }
 }

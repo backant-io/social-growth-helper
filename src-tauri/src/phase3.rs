@@ -5,7 +5,10 @@ use crate::browser::health::BrowserState;
 use crate::completion::{CompletionProvider, UnconfiguredProvider};
 use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::error::{AppError, AppResult};
+use crate::llm::fallback::ModelProblem;
+use crate::llm::TaskType;
 use crate::publish::queue::PublishQueue;
+use crate::publish::thread::Threads;
 use crate::state::AppState;
 use crate::storage::repo::{get_setting, set_setting};
 use serde::{Deserialize, Serialize};
@@ -31,9 +34,42 @@ pub struct Phase3 {
     completion: RwLock<Arc<dyn CompletionProvider>>,
     pub scout: Mutex<Option<RunningScout>>,
     pub publish: PublishQueue,
-    pub publish_start: tokio::sync::Mutex<()>,
+    pub threads: Threads,
+    publish_start: tokio::sync::Mutex<()>,
+    clicks_waiting: tokio::sync::watch::Sender<usize>,
     notify_targets: Mutex<NotifyTargets>,
     next_notify_id: AtomicI32,
+}
+
+pub struct SearchTurn<'a> {
+    _turn: tokio::sync::MutexGuard<'a, ()>,
+    clicks_waiting: tokio::sync::watch::Receiver<usize>,
+}
+
+impl SearchTurn<'_> {
+    pub async fn until_a_click_waits<T>(&self, look: impl std::future::Future<Output = T>) -> Option<T> {
+        let mut clicks_waiting = self.clicks_waiting.clone();
+        tokio::select! {
+            biased;
+            _ = clicks_waiting.wait_for(|n| *n > 0) => None,
+            found = look => Some(found),
+        }
+    }
+}
+
+struct WaitingClick<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl<'a> WaitingClick<'a> {
+    fn start(clicks: &'a tokio::sync::watch::Sender<usize>) -> Self {
+        clicks.send_modify(|n| *n += 1);
+        Self(clicks)
+    }
+}
+
+impl Drop for WaitingClick<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
 }
 
 /// Which app section each shown OS notification points at, so a click can open the relevant one.
@@ -49,7 +85,8 @@ const MAX_TRACKED_NOTIFICATIONS: usize = 64;
 pub fn notification_section(kind: &str) -> &'static str {
     match kind {
         "scout_done" => "scout",
-        "first_hour" => "creator",
+        "first_hour" => "inbox",
+        crate::creator::reminder::NOTICE_KIND => "queue",
         _ => "activity",
     }
 }
@@ -61,16 +98,25 @@ impl Phase3 {
             completion: RwLock::new(Arc::new(UnconfiguredProvider)),
             scout: Mutex::new(None),
             publish: PublishQueue::new(),
+            threads: Threads::default(),
             publish_start: tokio::sync::Mutex::new(()),
+            clicks_waiting: tokio::sync::watch::Sender::new(0),
             notify_targets: Mutex::new(NotifyTargets::default()),
             next_notify_id: AtomicI32::new(1),
         }
     }
 
     pub async fn wait_for_publish_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let waiting = WaitingClick::start(&self.clicks_waiting);
         let turn = self.publish_start.lock().await;
+        drop(waiting);
         self.publish.wait_idle().await;
         turn
+    }
+
+    pub fn try_search_turn(&self) -> Option<SearchTurn<'_>> {
+        let turn = self.publish_start.try_lock().ok()?;
+        (self.publish.pending() == 0).then(|| SearchTurn { _turn: turn, clicks_waiting: self.clicks_waiting.subscribe() })
     }
 
     /// Reserves an id for a notification about to be shown and remembers where a click on it should go.
@@ -108,17 +154,19 @@ pub fn load_kill_state(conn: &rusqlite::Connection) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct NotificationSettings {
     pub enabled: bool,
     pub scout_done: bool,
     pub publish_done: bool,
     pub publish_failed: bool,
     pub attention: bool,
+    pub queue_due: bool,
 }
 
 impl Default for NotificationSettings {
     fn default() -> Self {
-        Self { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true }
+        Self { enabled: true, scout_done: true, publish_done: true, publish_failed: true, attention: true, queue_due: true }
     }
 }
 
@@ -135,6 +183,7 @@ pub fn should_notify(s: &NotificationSettings, kind: &str) -> bool {
             "publish_done" => s.publish_done,
             "publish_failed" => s.publish_failed,
             "attention" => s.attention,
+            crate::creator::reminder::NOTICE_KIND => s.queue_due,
             // Off unless the user turned on First hour notifications in Growth settings.
             "first_hour" => true,
             _ => false,
@@ -172,12 +221,14 @@ impl EventSink for TauriSink {
         }
         if event == "scout:finished" {
             let s = &payload["summary"];
-            let body = format!("{} posts scanned, {} added to the queue.", s["scanned"], s["queued"]);
+            let counts = format!("{} posts scanned, {} added to the queue.", s["scanned"], s["queued"]);
+            let body = s["why"]["message"].as_str().map_or(counts, str::to_string);
             self.emit("notify", serde_json::json!({ "kind": "scout_done", "title": "Scout finished", "body": body }));
         }
         let _ = self.0.emit(event, payload);
         if event.starts_with("scout:") || event == "publish:update" {
-            crate::tray::refresh_all(&self.0);
+            let app = self.0.clone();
+            tauri::async_runtime::spawn(async move { crate::tray::refresh_all(&app) });
         }
     }
 }
@@ -248,6 +299,8 @@ pub struct CompletionStatus {
     pub scoring: bool,
     pub drafting: bool,
     pub browser_navigation: bool,
+    pub drafting_problem: Option<ModelProblem>,
+    pub scoring_problem: Option<ModelProblem>,
 }
 
 #[tauri::command]
@@ -258,11 +311,17 @@ pub fn completion_status(p3: State<'_, Phase3>) -> CompletionStatus {
         scoring: c.is_configured(TaskSlot::PostScoring),
         drafting: c.is_configured(TaskSlot::ReplyDrafting),
         browser_navigation: c.is_configured(TaskSlot::BrowserNavigation),
+        drafting_problem: c.problem(TaskSlot::ReplyDrafting),
+        scoring_problem: c.problem(TaskSlot::PostScoring),
     }
 }
 
+#[tauri::command]
+pub fn llm_task_problem(state: State<'_, AppState>, task_type: TaskType) -> AppResult<Option<ModelProblem>> {
+    state.llm_router.problem(&state.db.lock().unwrap(), task_type)
+}
+
 const RETENTION_KEY: &str = "retention_days";
-const WATCHLIST_KEY: &str = "scout_watchlist";
 pub const MAX_WATCHLIST: usize = 50;
 
 pub fn retention_days(conn: &rusqlite::Connection) -> u64 {
@@ -289,19 +348,14 @@ pub fn retention_set(state: State<'_, AppState>, days: u64) -> AppResult<u64> {
     Ok(days)
 }
 
-/// Scout's watchlist plus the accounts watched in Creator > Growth hacking > Profiles (one shared list).
 pub fn get_watchlist(conn: &rusqlite::Connection) -> Vec<String> {
-    let mut all: Vec<String> = get_setting(conn, WATCHLIST_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let mut all: Vec<String> = vec![];
     if let Ok(mut st) = conn.prepare("SELECT handle FROM creator_watchlist ORDER BY added_at") {
         if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
             all.extend(rows.flatten());
         }
     }
     clean_handles(&all)
-}
-
-fn scout_only_watchlist(conn: &rusqlite::Connection) -> Vec<String> {
-    get_setting(conn, WATCHLIST_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
 /// Normalizes handles: strips `@`, keeps valid X handles (1-15 of letters, digits, underscore), unique.
@@ -316,18 +370,6 @@ pub fn clean_handles(raw: &[String]) -> Vec<String> {
     }
     out.truncate(MAX_WATCHLIST);
     out
-}
-
-#[tauri::command]
-pub fn watchlist_get(state: State<'_, AppState>) -> Vec<String> {
-    scout_only_watchlist(&state.db.lock().unwrap())
-}
-
-#[tauri::command]
-pub fn watchlist_set(state: State<'_, AppState>, handles: Vec<String>) -> AppResult<Vec<String>> {
-    let clean = clean_handles(&handles);
-    set_setting(&state.db.lock().unwrap(), WATCHLIST_KEY, &serde_json::to_string(&clean).map_err(|e| AppError::Other(e.to_string()))?)?;
-    Ok(clean)
 }
 
 #[tauri::command]
@@ -356,6 +398,8 @@ mod tests {
         assert_eq!(notification_section("publish_failed"), "activity");
         assert_eq!(notification_section("publish_done"), "activity");
         assert_eq!(notification_section("attention"), "activity");
+        assert_eq!(notification_section("first_hour"), "inbox");
+        assert_eq!(notification_section("queue_due"), "queue");
         let p3 = Phase3::new(false);
         assert_eq!(p3.clicked_section(None), "scout", "no notification shown yet");
         let a = p3.track_notification("scout_done");
@@ -379,6 +423,14 @@ mod tests {
     }
 
     #[test]
+    fn a_new_kind_of_notification_keeps_the_choices_that_the_user_made_before_it() {
+        let (conn, _) = crate::drafts::repo::testutil::db();
+        set_setting(&conn, NOTIFY_KEY, r#"{"enabled":true,"scout_done":false,"publish_done":true,"publish_failed":true,"attention":true}"#).unwrap();
+        let s = get_notification_settings(&conn).unwrap();
+        assert!(!should_notify(&s, "scout_done") && should_notify(&s, "queue_due"));
+    }
+
+    #[test]
     fn retention_defaults_and_bounds_and_watchlist_is_cleaned() {
         let (conn, _) = crate::drafts::repo::testutil::db();
         assert_eq!(retention_days(&conn), 30);
@@ -388,6 +440,23 @@ mod tests {
         assert_eq!(retention_days(&conn), 30, "out of range falls back to the default");
         let raw: Vec<String> = ["@naval", "naval", " paulg ", "bad handle", "", "waytoolonghandle_123"].iter().map(|s| s.to_string()).collect();
         assert_eq!(clean_handles(&raw), vec!["naval", "paulg"]);
+    }
+
+    #[test]
+    fn an_upgrade_moves_the_handles_from_settings_to_the_one_watchlist() {
+        use crate::storage::{migrate, MIGRATIONS};
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.iter().position(|m| m.name == "one_watchlist").unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], None).unwrap();
+        let profile = crate::storage::repo::ensure_default_profile(&conn, "/tmp/p").unwrap();
+        crate::formats::repo::add_watch(&conn, &profile, "Alice_Demo", Some(4_000)).unwrap();
+        set_setting(&conn, "scout_watchlist", r#"["alice_demo","bob_demo","Bob_Demo","not a handle","",7]"#).unwrap();
+        migrate(&mut conn, MIGRATIONS, None).unwrap();
+        let handles: Vec<String> = get_watchlist(&conn).iter().map(|h| h.to_lowercase()).collect();
+        assert_eq!(handles, ["alice_demo", "bob_demo"]);
+        let shown = crate::formats::repo::list_watch(&conn, &profile).unwrap();
+        assert_eq!((shown.len(), shown[0].followers), (2, Some(4_000)), "Discover shows the list that Scout reads");
+        assert_eq!(get_setting(&conn, "scout_watchlist").unwrap(), None);
     }
 
     #[test]

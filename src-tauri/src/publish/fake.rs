@@ -23,27 +23,24 @@ pub struct FakeState {
     pub menu_open: bool,
     pub repost_menu: bool,
     pub composer_open: bool,
-    pub hide_composer_probe: bool,
     pub composer_text: String,
     pub published: Vec<(String, String)>,
     pub calls: Vec<String>,
     pub ignore_like_clicks: bool,
     pub hide_like: bool,
-    pub mangle_insert: bool,
     /// The reply posts but X leaves the composer open (the inline composer on a post page).
     pub submit_hangs: bool,
-    /// Pressing Post does nothing: the text stays in the composer and nothing is published.
-    pub submit_ignored: bool,
     /// The posted reply only shows up under the post after the page is reloaded.
     pub reply_lag: bool,
     pub reloaded: bool,
     pub url: String,
     pub quoting: bool,
+    pub quote_window_stays_closed: bool,
     pub quotes: Vec<String>,
-    pub toast: Option<String>,
     pub hide_profile: bool,
     pub hide_me: bool,
     pub reply_hidden: bool,
+    pub on_replies_tab: bool,
     pub reply_clock_behind: bool,
     pub confirm_navigate_fails: bool,
     pub snapshot_errors: u32,
@@ -80,6 +77,13 @@ fn has(js: &str, s: &crate::selectors::Selector) -> bool {
     js.contains(&json!(s.all()).to_string())
 }
 
+pub fn screenshot() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(100u32.to_be_bytes());
+    png.extend(100u32.to_be_bytes());
+    png
+}
+
 pub fn own_card(id: &str, text: &str, at: i64) -> Value {
     json!({ "id": id, "handle": "me", "text": text, "at": at })
 }
@@ -91,6 +95,7 @@ impl FakeState {
         let on_profile = path == "/me";
         let shown = |id: &String| match path {
             "/me" => self.quotes.contains(id),
+            "/me/with_replies" => !self.quotes.contains(id) && self.on_replies_tab,
             _ => path.contains("/status/") && !self.quotes.contains(id) && !self.reply_hidden && (!self.reply_lag || self.reloaded),
         };
         let reply_at = if self.reply_clock_behind { now - 5 } else { now };
@@ -107,7 +112,7 @@ impl FakeState {
         if self.snapshot_blind {
             cards.clear();
         }
-        json!({ "path": path, "me": if self.hide_me { Value::Null } else { json!("me") }, "cards": cards, "toast_text": self.toast })
+        json!({ "path": path, "me": if self.hide_me { Value::Null } else { json!("me") }, "cards": cards })
     }
 }
 
@@ -174,10 +179,10 @@ impl FakeX {
             "caret"
         } else if has(js, &sel::REPLY) {
             "reply"
+        } else if has(js, &sel::QUOTE_ITEM) {
+            "menu_quote"
         } else if has(js, &sel::MENU_ITEM) {
-            if js.contains("\"quote\"") {
-                "menu_quote"
-            } else if js.contains("unfollow @") {
+            if js.contains("unfollow @") {
                 "menu_unfollow"
             } else {
                 "menu_follow"
@@ -236,10 +241,9 @@ impl FakeX {
             }
             "menu_quote" => {
                 s.composer_open = true;
-                s.quoting = true;
+                s.quoting = !s.quote_window_stays_closed;
                 s.repost_menu = false;
             }
-            "submit" if s.composer_open && s.submit_ignored => {}
             "submit" if s.composer_open => {
                 let text = std::mem::take(&mut s.composer_text);
                 s.next_id += 1;
@@ -309,16 +313,6 @@ impl BrowserDriver for FakeX {
                 }
                 None => Value::Null,
             });
-        } else if js.contains("return c ? c.innerText : null") {
-            if s.composer_open && !s.hide_composer_probe {
-                json!(s.composer_text)
-            } else {
-                Value::Null
-            }
-        } else if js.contains("aria-disabled") && js.contains("return false; }") {
-            json!(s.composer_open && !s.composer_text.is_empty())
-        } else if js.contains("aria-disabled") {
-            json!({ "x": 17.0, "y": 5.0 })
         } else if js.contains("menuitem") && js.contains("map(e =>") {
             if s.menu_open {
                 json!([if s.follow { format!("Unfollow @{HANDLE}") } else { format!("Follow @{HANDLE}") }])
@@ -333,10 +327,7 @@ impl BrowserDriver for FakeX {
         Ok(out)
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend(100u32.to_be_bytes());
-        png.extend(100u32.to_be_bytes());
-        Ok(png)
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _max_depth: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
@@ -362,8 +353,7 @@ impl BrowserDriver for FakeX {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("insert {text}"));
         if s.composer_open {
-            let mangle = s.mangle_insert;
-            s.composer_text = if mangle { format!("{text} (autocorrected)") } else { text.to_string() };
+            s.composer_text = text.to_string();
         }
         Ok(())
     }
@@ -389,28 +379,35 @@ impl crate::completion::CompletionProvider for FakeReplyAgent {
 
     async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
         let s = self.0.0.lock().unwrap();
-        let approved = req.system.split("never invent text): ").nth(1).and_then(|rest| rest.split('\n').next()).unwrap_or("");
-        let text = if req.system.contains("Confirm the approved reply is now visible") {
-            if s.published.iter().any(|(_, t)| t == approved) {
-                r#"{"action":"posted"}"#
-            } else {
-                r#"{"action":"give_up","reason":"the reply is not visible yet"}"#
-            }
-        } else if req.system.contains("Confirm that exact text") {
-            if s.composer_text == approved {
-                r#"{"action":"text_ok"}"#
-            } else {
-                r#"{"action":"give_up","reason":"the composer text did not match the approved text; nothing was posted"}"#
-            }
-        } else if req.system.contains("enter the approved text") {
-            r#"{"action":"type"}"#
-        } else if req.system.contains("Point at the Reply") {
+        let text = if req.system.contains("is in the composer.") {
             r#"{"action":"submit","x":17,"y":5}"#
+        } else if req.system.contains("Quoted post") && !s.quoting {
+            r#"{"action":"give_up","reason":"the quote window did not open"}"#
         } else if !s.composer_open {
             r#"{"action":"click","x":13,"y":5}"#
         } else {
             r#"{"action":"composer_ready"}"#
         };
         Ok(crate::completion::Completion { text: text.into(), model: "fake-reply-agent".into() })
+    }
+}
+
+pub const POST_BUTTON_X: f64 = 2.0;
+
+pub struct SeesTheComposer;
+
+#[async_trait::async_trait]
+impl crate::completion::CompletionProvider for SeesTheComposer {
+    fn is_configured(&self, _task: crate::completion::TaskSlot) -> bool {
+        true
+    }
+
+    async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
+        let answer = if req.system.contains("is in the composer.") {
+            json!({ "action": "submit", "x": POST_BUTTON_X, "y": 1 })
+        } else {
+            json!({ "action": "composer_ready" })
+        };
+        Ok(crate::completion::Completion { text: answer.to_string(), model: "sees-the-composer".into() })
     }
 }

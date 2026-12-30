@@ -6,6 +6,7 @@
 
 use super::schedule::CHECKPOINT_HOURS;
 use crate::error::AppResult;
+use crate::inbox::pace::{has_room_this_hour, has_room_today};
 use crate::storage::repo::{get_setting, set_setting};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -90,7 +91,7 @@ pub fn record_units(conn: &Connection, profile_id: &str, now: i64, units: i64, k
     Ok(())
 }
 
-fn units_since(conn: &Connection, profile_id: &str, since: i64) -> AppResult<i64> {
+pub fn units_since(conn: &Connection, profile_id: &str, since: i64) -> AppResult<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(SUM(units), 0) FROM analytics_budget_log WHERE profile_id = ?1 AND at >= ?2",
         params![profile_id, since],
@@ -98,18 +99,14 @@ fn units_since(conn: &Connection, profile_id: &str, since: i64) -> AppResult<i64
     )?)
 }
 
-/// True when `units` more would stay inside both the hourly (8) and daily (40) caps. Account-period captures
-/// use this: they may spend the units reserved for them.
 pub fn can_spend(conn: &Connection, profile_id: &str, now: i64, units: i64) -> AppResult<bool> {
-    Ok(units_since(conn, profile_id, now - 3600)? + units <= HOURLY_UNIT_CAP
-        && units_since(conn, profile_id, now - 86_400)? + units <= DAILY_UNIT_CAP)
+    Ok(has_room_this_hour(conn, profile_id, now, units)? && has_room_today(conn, profile_id, now, units)?)
 }
 
 /// Like [`can_spend`] but for everything that is not an account-period capture (post reads, profile sweeps,
 /// reply sweeps, post self-heals): it additionally leaves every window's still-unspent reserve untouched.
 pub fn can_spend_unreserved(conn: &Connection, profile_id: &str, now: i64, units: i64) -> AppResult<bool> {
-    Ok(units_since(conn, profile_id, now - 3600)? + units <= HOURLY_UNIT_CAP
-        && units_since(conn, profile_id, now - 86_400)? + units + reserved_units(conn, now) <= DAILY_UNIT_CAP)
+    Ok(has_room_this_hour(conn, profile_id, now, units)? && has_room_today(conn, profile_id, now, units + reserved_units(conn, now))?)
 }
 
 /// Units still held back for account-period captures in the last 24h: per window, the reserve minus what that
@@ -597,8 +594,8 @@ mod tests {
     fn post_tasks_cannot_spend_the_units_reserved_for_period_captures() {
         let (_d, conn, pid) = db();
         assert_eq!(reserved_units(&conn, NOW), 2 * PERIOD_RESERVE_UNITS);
-        spread_post_units(&conn, &pid, 36);
-        assert!(!can_spend_unreserved(&conn, &pid, NOW, DOM_UNITS).unwrap(), "36 spent + 4 reserved leaves nothing for posts");
+        spread_post_units(&conn, &pid, 22);
+        assert!(!can_spend_unreserved(&conn, &pid, NOW, DOM_UNITS).unwrap(), "22 spent, 4 for the periods and 14 for the Inbox leave nothing for posts");
         assert!(!can_post_ai_heal(&conn, &pid, NOW, None).unwrap());
         assert!(can_spend(&conn, &pid, NOW, DOM_UNITS).unwrap(), "period captures may use the reserve");
         assert!(can_ai_heal(&conn, &pid, NOW, None).unwrap() == can_spend(&conn, &pid, NOW, AI_HEAL_UNITS).unwrap());

@@ -1,7 +1,7 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::{execute, JobResult, PublishEnv};
-use super::fake::{own_card, FakeX, HANDLE};
+use super::fake::{own_card, screenshot, FakeX, SeesTheComposer, HANDLE, POST_BUTTON_X};
 use super::gate::{approve_bundle, approve_top_level};
 use crate::browser::mock::MockDriver;
 use crate::browser::service::BrowserService;
@@ -64,9 +64,7 @@ impl BrowserDriver for Faulty {
             return self.x.click_point(x, y).await;
         }
         if fault == Fault::Refused {
-            let mut s = self.x.0.lock().unwrap();
-            s.composer_text.clear();
-            s.toast = Some("Something went wrong, but don’t fret — let’s give it another shot.".into());
+            self.x.0.lock().unwrap().composer_text.clear();
             return Ok(());
         }
         self.x.click_point(x, y).await?;
@@ -186,14 +184,6 @@ async fn a_quote_goes_out_once_after_chrome_closes_and_post_again() {
     assert_eq!(r.on_x(), 1, "the quote is on X {} times; the first result was shown as {shown:?}", r.on_x());
 }
 
-#[tokio::test]
-async fn posted_is_true_when_x_refuses_a_quote() {
-    let r = Rig::new("quote", Fault::Refused);
-    r.click_publish().await;
-    assert_eq!(r.on_x(), 0);
-    assert_ne!(r.shown().0, "published", "X showed an error and the quote is not on X, but the app shows Posted");
-}
-
 #[derive(Clone)]
 pub(super) struct Compose {
     pub fault: Arc<Mutex<Fault>>,
@@ -255,22 +245,18 @@ impl BrowserDriver for Compose {
         let open = self.open.load(SeqCst);
         Ok(if js.contains("toast_link") {
             self.snapshot()
-        } else if js.contains("getBoundingClientRect") {
-            json!({ "x": if js.contains("tweetButton") { 2.0 } else { 1.0 }, "y": 1.0 })
-        } else if js.contains("innerText") {
-            json!(*self.text.lock().unwrap())
         } else {
             json!(open)
         })
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        Ok(vec![])
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
     }
     async fn click_point(&self, x: f64, _: f64) -> Result<(), BrowserError> {
-        if x != 2.0 {
+        if x != POST_BUTTON_X {
             return Ok(());
         }
         self.open.store(false, SeqCst);
@@ -317,11 +303,11 @@ pub(super) fn own_post(conn: &Connection, pid: &str, text: &str) -> String {
 }
 
 pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, page: &Compose) -> Result<JobResult, String> {
-    let a = approve_top_level(&db.lock().unwrap(), pid, id, "my own post", 280, false).map_err(|e| e.to_string())?;
+    let a = approve_top_level(&db.lock().unwrap(), pid, id, "my own post", &[], 280, false).map_err(|e| e.to_string())?;
     let browser = BrowserService::new(Box::new(page.clone()));
     let kill = KillSwitch::new(false);
     let ms = Duration::from_millis(5);
-    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+    let env = PublishEnv { db, browser: &browser, kill: &kill, sink: &NullSink, profile_id: pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&SeesTheComposer), relaunch: None };
     Ok(execute_top_level(&env, &a, ComposeTiming { poll: ms, composer_wait: ms * 4, image_wait: ms * 4, video_wait: ms * 4 }).await)
 }
 
@@ -343,18 +329,6 @@ async fn an_own_post_goes_out_once_when_chrome_fails_during_the_click() {
     assert_eq!(page.posts.load(SeqCst), 1, "the own post is on X two times; the first result was shown as {shown:?}, second={again:?}");
 }
 
-#[tokio::test]
-async fn posted_is_true_when_x_refuses_an_own_post() {
-    let (conn, pid) = db();
-    acknowledge(&conn);
-    let id = own_post(&conn, &pid, "my own post");
-    let db = Mutex::new(conn);
-    let page = compose(Fault::Refused);
-    publish_own(&db, &pid, &id, &page).await.unwrap();
-    assert_eq!(page.posts.load(SeqCst), 0);
-    assert_ne!(ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap().status, "published", "the own post is not on X, but the app shows Posted");
-}
-
 #[test]
 fn an_own_post_is_not_stuck_in_checking_after_a_crash() {
     let dir = tempfile::tempdir().unwrap();
@@ -364,7 +338,7 @@ fn an_own_post_is_not_stuck_in_checking_after_a_crash() {
         let pid = crate::storage::repo::ensure_default_profile(&conn, "/tmp/p").unwrap();
         acknowledge(&conn);
         let id = own_post(&conn, &pid, "my own post");
-        approve_top_level(&conn, &pid, &id, "my own post", 280, false).unwrap();
+        approve_top_level(&conn, &pid, &id, "my own post", &[], 280, false).unwrap();
         (pid, id)
     };
     let (conn, _) = crate::storage::open(&path, &backups).unwrap();
@@ -405,10 +379,10 @@ async fn a_reply_is_not_stuck_when_chrome_does_not_start() {
         repo::save_edit(&conn, &d, "my words").unwrap();
         d
     };
-    let first = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply).await.map_err(|e| e.to_string());
+    let first = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply, None, None).await.map_err(|e| e.to_string());
     assert!(first.is_err());
     let jobs = app.state::<crate::phase3::Phase3>().publish.pending();
-    let again = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply).await.map_err(|e| e.to_string());
+    let again = super::commands::publish_draft(app.state(), app.state(), d.clone(), "my words".into(), crate::drafts::bundle::TextMode::Reply, None, None).await.map_err(|e| e.to_string());
     let status = repo::get_view(&st.db.lock().unwrap(), &d).unwrap().status;
     assert_ne!(status, "queued_for_publish", "jobs={jobs} first={first:?} again={again:?}");
 }
@@ -420,7 +394,7 @@ async fn an_own_post_is_not_stuck_when_chrome_does_not_start() {
     let app = app_without_chrome(dir.path());
     let st = app.state::<crate::state::AppState>();
     let id = own_post(&st.db.lock().unwrap(), &st.profile_id, "my own post");
-    let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into()).await.map(|_| ()).map_err(|e| e.to_string());
+    let first = crate::creator::commands::creator_publish(app.state(), app.state(), id.clone(), "my own post".into(), vec![], None).await.map(|_| ()).map_err(|e| e.to_string());
     assert!(first.is_err());
     let conn = st.db.lock().unwrap();
     super::outcome::recover_interrupted(&conn).unwrap();

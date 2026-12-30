@@ -70,7 +70,7 @@ export interface WidgetSpec {
   filters: WidgetFilter[];
   sort: WidgetSort | null;
   limit: number;
-  window_days: number;
+  window_days: number | null;
   options: WidgetOptions;
 }
 
@@ -94,12 +94,18 @@ export interface DashboardWidget {
   created_at: string;
 }
 
+export interface CoveredDays {
+  since: string | null;
+  until: string;
+}
+
 export interface WidgetQueryResult {
   columns: string[];
   rows: Array<Record<string, unknown>>;
   row_count: number;
-  truncated: boolean;
+  total_rows: number;
   window_days: number;
+  covers: CoveredDays | null;
   executed_view: string;
 }
 
@@ -182,6 +188,7 @@ export interface ActivitySummary {
 export interface PeriodOverview {
   period_days: number;
   period_label: string;
+  since: string | null;
   captured_at: string;
   impressions: number | null;
   engagements: number | null;
@@ -189,6 +196,8 @@ export interface PeriodOverview {
   profile_visits: number | null;
   followers_total: number | null;
   follower_delta: number | null;
+  followers_since: string | null;
+  followers_at: string | null;
   new_follows: number | null;
   unfollows: number | null;
   likes: number | null;

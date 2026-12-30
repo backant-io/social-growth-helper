@@ -68,6 +68,7 @@ pub mod sel {
     sel!(UNFOLLOW_CONFIRM, "[data-testid=\"confirmationSheetConfirm\"]", []);
     sel!(CARET, "[data-testid=\"caret\"]", []);
     sel!(MENU_ITEM, "[role=\"menuitem\"]", []);
+    sel!(QUOTE_ITEM, "a[role=\"menuitem\"][href*=\"/compose/post\"]", []);
     sel!(COMPOSER, "[data-testid=\"tweetTextarea_0\"]", ["[data-testid^=\"tweetTextarea\"]", "div[contenteditable=\"true\"][role=\"textbox\"]", "[role=\"dialog\"] [contenteditable=\"true\"]"]);
     sel!(SUBMIT, "[data-testid=\"tweetButton\"]", ["[data-testid=\"tweetButtonInline\"]"]);
     sel!(TOAST, "[data-testid=\"toast\"]", []);
@@ -86,7 +87,7 @@ pub fn registry() -> Vec<&'static Selector> {
         &TWEET, &TWEET_TEXT, &AUTHOR, &PERMALINK_TIME, &PROMOTED, &REPLY_RESTRICTED, &METRICS_GROUP, &MEDIA, &QUOTE_CARD, &SHOW_MORE, &IMAGE,
         &VIDEO_PLAYER, &VERIFIED, &SOCIAL_CONTEXT, &AVATAR, &PROFILE_LINK, &PROFILE_FOLLOWERS, &EMPTY_STATE,
         &ACCOUNT_SWITCHER, &LIKE, &UNLIKE, &REPLY, &RETWEET, &UNRETWEET, &RETWEET_CONFIRM, &UNRETWEET_CONFIRM,
-        &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &COMPOSER, &SUBMIT, &TOAST,
+        &BOOKMARK, &UNBOOKMARK, &FOLLOW, &UNFOLLOW, &UNFOLLOW_CONFIRM, &CARET, &MENU_ITEM, &QUOTE_ITEM, &COMPOSER, &SUBMIT, &TOAST,
         &CHALLENGE_CLOUDFLARE, &CHALLENGE_ARKOSE, &CHALLENGE_TEXT_INPUT,
     ]
 }
@@ -312,7 +313,6 @@ return window[k].last === 0 ? 1000000000 : Date.now() - window[k].last;
     )
 }
 
-/// Marks the app's own scrolling so it is not mistaken for the user.
 /// Presses X's "Retry" / "Try again" button when the timeline stopped loading ("Something went wrong").
 /// Returns whether a button was clicked. Never touches anything else.
 pub fn retry_feed_js() -> String {
@@ -423,37 +423,6 @@ return null;
     )
 }
 
-/// Text currently in the composer, for the read-back check before posting.
-pub fn composer_text_js() -> String {
-    format!(
-        "(() => {{ {prelude} const c = $all({c}, document.querySelector('[role=\"dialog\"]')) || $all({c}); return c ? c.innerText : null; }})()",
-        prelude = prelude(),
-        c = list(&sel::COMPOSER)
-    )
-}
-
-/// Whether an enabled submit button is present.
-pub fn submit_ready_js() -> String {
-    format!(
-        "(() => {{ {prelude} for (const s of {s}) {{ for (const b of document.querySelectorAll(s)) {{ if (visible(b) && b.getAttribute('aria-disabled') !== 'true' && !b.disabled) return true; }} }} return false; }})()",
-        prelude = prelude(),
-        s = list(&sel::SUBMIT)
-    )
-}
-
-/// Rect of the first enabled submit button.
-pub fn submit_rect_js() -> String {
-    format!(
-        r#"(() => {{ {prelude}
-for (const s of {s}) {{ for (const b of document.querySelectorAll(s)) {{
-  if (visible(b) && b.getAttribute('aria-disabled') !== 'true' && !b.disabled) {{ const r = b.getBoundingClientRect(); return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }}; }}
-}} }}
-return null; }})()"#,
-        prelude = prelude(),
-        s = list(&sel::SUBMIT)
-    )
-}
-
 /// Texts of the open menu items (used to read "Follow @x" / "Unfollow @x" from the caret menu).
 pub fn menu_texts_js() -> String {
     format!(
@@ -494,7 +463,7 @@ mod tests {
 
     #[test]
     fn read_scripts_never_mutate_or_click() {
-        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), composer_text_js(), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
+        for js in [page_state_js(), post_page_js("1"), extract_feed_js(), probe_js("1"), menu_texts_js(), composer_gone_js(), crate::publish::evidence::snapshot_js()] {
             for banned in [".click(", ".submit(", "dispatchEvent", "fetch(", "XMLHttpRequest", "innerHTML =", "textContent =", ".value ="] {
                 assert!(!js.contains(banned), "script contains {banned}");
             }

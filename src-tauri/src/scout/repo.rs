@@ -1,5 +1,6 @@
 use super::model::{MediaItem, Metrics, ScrapedPost};
 use crate::drafts::repo::{post_url, PostView};
+use crate::drafts::skip::close_open_replies;
 use crate::error::{AppError, AppResult};
 use crate::storage::repo::{get_setting, set_setting};
 use crate::util::{format_unix, new_id, now_rfc3339};
@@ -281,45 +282,6 @@ pub fn close_orphans(conn: &Connection) -> AppResult<usize> {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct SessionView {
-    pub id: String,
-    pub started_at: String,
-    pub ended_at: Option<String>,
-    pub ended_reason: Option<String>,
-    pub max_duration_sec: i64,
-    pub max_posts: i64,
-    pub stop_after_queued: Option<i64>,
-    pub threshold: f64,
-    pub posts_scanned: i64,
-    pub posts_queued: i64,
-    pub summary: Option<serde_json::Value>,
-}
-
-pub fn recent_sessions(conn: &Connection, profile_id: &str, limit: i64) -> AppResult<Vec<SessionView>> {
-    let mut st = conn.prepare(
-        "SELECT id, started_at, ended_at, ended_reason, max_duration_sec, max_posts, stop_after_queued, threshold, posts_scanned, posts_queued, summary_json
-         FROM scout_sessions WHERE profile_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2",
-    )?;
-    let rows = st.query_map(params![profile_id, limit], |r| {
-        let summary: Option<String> = r.get(10)?;
-        Ok(SessionView {
-            id: r.get(0)?,
-            started_at: r.get(1)?,
-            ended_at: r.get(2)?,
-            ended_reason: r.get(3)?,
-            max_duration_sec: r.get(4)?,
-            max_posts: r.get(5)?,
-            stop_after_queued: r.get(6)?,
-            threshold: r.get(7)?,
-            posts_scanned: r.get(8)?,
-            posts_queued: r.get(9)?,
-            summary: summary.and_then(|s| serde_json::from_str(&s).ok()),
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct QueueItem {
     pub evaluation_id: String,
     pub session_id: Option<String>,
@@ -340,6 +302,7 @@ pub struct QueueItem {
     pub draft_status: Option<String>,
     pub draft_error: Option<String>,
     pub draft_published_url: Option<String>,
+    pub reposted: bool,
     pub created_at: String,
 }
 
@@ -351,7 +314,10 @@ pub fn queue(conn: &Connection, profile_id: &str, threshold: f64, now_unix: i64,
                 o.id, o.platform_post_id, o.author_handle, o.text, o.has_media, o.metrics_at_capture_json, o.posted_at,
                 e.outlier_score, e.breakout_flags_json, o.author_followers, o.author_verified, o.media_json,
                 d.id, COALESCE(d.edited_text, d.initial_text), d.status, d.error_message, d.published_url,
-                o.author_display_name, o.author_avatar_url
+                o.author_display_name, o.author_avatar_url,
+                COALESCE((SELECT a.action FROM action_events a
+                          WHERE a.profile_id = o.profile_id AND a.platform_post_id = o.platform_post_id AND a.ok = 1 AND a.action IN ('repost', 'unrepost')
+                          ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) = 'repost', 0)
          FROM scout_evaluations e
          JOIN observed_posts o ON o.id = e.observed_post_id
          LEFT JOIN reply_drafts d ON d.id = (
@@ -401,6 +367,7 @@ pub fn queue(conn: &Connection, profile_id: &str, threshold: f64, now_unix: i64,
             draft_status: r.get(22)?,
             draft_error: r.get(23)?,
             draft_published_url: r.get(24)?,
+            reposted: r.get(27)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -410,11 +377,13 @@ pub fn dismiss(conn: &Connection, evaluation_id: &str, reason: &str) -> AppResul
     if !DISMISS_REASONS.contains(&reason) {
         return Err(AppError::Validation(format!("unknown dismiss reason \"{reason}\"")));
     }
-    let n = conn.execute("UPDATE scout_evaluations SET status = 'dismissed', dismiss_reason = ?2 WHERE id = ?1 AND status IN ('queued', 'drafted')", params![evaluation_id, reason])?;
+    let tx = conn.unchecked_transaction()?;
+    close_open_replies(&tx, evaluation_id)?;
+    let n = tx.execute("UPDATE scout_evaluations SET status = 'dismissed', dismiss_reason = ?2 WHERE id = ?1 AND status IN ('queued', 'drafted')", params![evaluation_id, reason])?;
     if n == 0 {
         return Err(AppError::Validation("that queue entry is already handled".into()));
     }
-    conn.execute("UPDATE reply_drafts SET status = 'discarded' WHERE evaluation_id = ?1 AND status = 'draft'", [evaluation_id])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -612,6 +581,6 @@ mod tests {
         let (conn, profile) = db();
         create_session(&conn, &profile, &params_ok()).unwrap();
         assert_eq!(close_orphans(&conn).unwrap(), 1);
-        assert_eq!(recent_sessions(&conn, &profile, 5).unwrap()[0].ended_reason.as_deref(), Some("interrupted"));
+        assert_eq!(super::super::history::recent_sessions(&conn, &profile, 5).unwrap()[0].ended_reason.as_deref(), Some("interrupted"));
     }
 }

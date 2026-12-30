@@ -1,24 +1,23 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { ReadFailure } from "../components/ReadFailure";
+import { useLoaded } from "../lib/useLoaded";
 import { p3 } from "./api";
-import type { ChecklistReport } from "./types";
 import { btnPrimary, input, muted, Notice } from "./ui";
+
+const loadReports = () => p3.checklistReports();
 
 export function Checklist() {
   const [url, setUrl] = useState("");
-  const [reports, setReports] = useState<ChecklistReport[]>([]);
+  const reports = useLoaded(loadReports);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void p3.checklistReports().then(setReports);
-  }, []);
 
   const run = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await p3.runChecklist(url.trim());
-      setReports((rs) => [r, ...rs]);
+      await p3.runChecklist(url.trim());
+      await reports.reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -36,7 +35,8 @@ export function Checklist() {
         </button>
       </div>
       {error && <div className="mt-3"><Notice tone="error">{error}</Notice></div>}
-      {reports.map((r) => (
+      {reports.error && <div className="mt-3"><ReadFailure what="the last checks" error={reports.error} reload={reports.reload} /></div>}
+      {reports.value?.map((r) => (
         <div key={r.id} className="mt-4 text-sm">
           <p className={`text-xs ${muted}`}>
             {new Date(r.created_at).toLocaleString()}, selectors v{r.registry_version}, {r.post_url}

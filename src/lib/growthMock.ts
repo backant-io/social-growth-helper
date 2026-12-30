@@ -1,7 +1,6 @@
-import { p3 } from "../phase3/api";
-import type { Analysis, FirstHourPost, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, ReplyRow, SearchHit, WhatWorked } from "./growth";
+import type { Analysis, GrowthApi, GrowthSettings, LibraryItem, ProfilesView, SearchHit, WatchRow, WhatWorked } from "./growth";
 import { addKeywords } from "../phase3/logic";
-import { DEFAULT_GROWTH_SETTINGS, replyAsQueueItem } from "./growth";
+import { DEFAULT_GROWTH_SETTINGS } from "./growth";
 import type { WatchEntry } from "./types";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -11,45 +10,9 @@ const daysAgo = (d: number, hour = 9) => {
   return t.toISOString();
 };
 
-function reply(id: string, handle: string, name: string, text: string, min: number, likes: number, extra: Partial<ReplyRow> = {}): ReplyRow {
-  return {
-    reply_id: `r-${id}`,
-    observed_id: `o-${id}`,
-    platform_post_id: id,
-    handle,
-    author_name: name,
-    avatar_url: null,
-    text,
-    posted_at: minutesAgo(min),
-    likes,
-    media: [],
-    question: text.includes("?"),
-    skipped: false,
-    draft_id: null,
-    draft_text: null,
-    draft_status: null,
-    draft_error: null,
-    draft_published_url: null,
-    auto_draft: false,
-    ...extra,
-  };
-}
-
 /** In-memory stand-in for the browser preview and tests. Mirrors the backend's rules loosely. */
 export function createMockGrowth(): GrowthApi {
   let settings: GrowthSettings = { ...DEFAULT_GROWTH_SETTINGS };
-  const posts: FirstHourPost[] = [
-    {
-      post: { id: "w1", platform_post_id: "1900", handle: "you", text: "Unpopular opinion: big launch days are a vanity metric. Shipping one small improvement every Friday compounds faster.", published_at: minutesAgo(14), source: "creator", last_checked_at: minutesAgo(1), check_error: null },
-      phase: "hot",
-      waiting: 2,
-      replies: [
-        reply("2001", "sara", "Sara Kim", "Disagree, we launched big and it doubled signups. What's your data?", 2, 4, { auto_draft: true }),
-        reply("2002", "marc_dev", "Marc", "This. Shipping Fridays changed how we plan.", 6, 2, { auto_draft: true }),
-        reply("2003", "lena", "Lena", "Saving this.", 9, 0, { draft_status: "published", draft_text: "Thanks Lena!", draft_published_url: "https://x.com/you/status/2004" }),
-      ],
-    },
-  ];
   const profiles: ProfilesView = {
     niches: ["local-first software", "rust", "indie hacking"],
     suggested_niches: ["shipping weekly"],
@@ -67,11 +30,6 @@ export function createMockGrowth(): GrowthApi {
   };
   const analyses = new Map<string, Analysis>();
   const now = () => new Date().toISOString();
-  const draftFor = (observedId: string) => {
-    const r = posts.flatMap((p) => p.replies).find((x) => x.observed_id === observedId);
-    if (!r) throw new Error("that reply is no longer here");
-    return p3.previewDraft(replyAsQueueItem(r));
-  };
   const whatWorked: WhatWorked = {
     total_posts: 9,
     mature_posts: 7,
@@ -82,7 +40,7 @@ export function createMockGrowth(): GrowthApi {
       { text: "Posts you replied to in the first hour got more replies.", template_id: null },
     ],
     worked: [
-      { platform_post_id: "1800", text: "Shipping one small improvement every Friday compounds faster and tells you what users care about.", posted_at: daysAgo(3), url: "https://x.com/you/status/1800", template_id: null, template_name: "Contrarian take", template_from: "bob", has_media: true, answered_first_hour: true, impressions: 5100, likes: 120, replies: 38, reposts: 12, bookmarks: 30, mature: true, score: 2.4 },
+      { platform_post_id: "1800", text: "Shipping one small improvement every Friday compounds faster and tells you what users care about.", posted_at: daysAgo(1), url: "https://x.com/you/status/1800", template_id: null, template_name: "Contrarian take", template_from: "bob", has_media: true, answered_first_hour: true, impressions: 5100, likes: 120, replies: 38, reposts: 12, bookmarks: 30, mature: true, score: 2.4 },
     ],
     didnt: [
       { platform_post_id: "1700", text: "Five questions to ask before you build anything.", posted_at: daysAgo(5), url: "https://x.com/you/status/1700", template_id: null, template_name: "Question list", template_from: null, has_media: false, answered_first_hour: false, impressions: 410, likes: 3, replies: 1, reposts: 0, bookmarks: 0, mature: true, score: 0.4 },
@@ -90,6 +48,30 @@ export function createMockGrowth(): GrowthApi {
     latest_capture: minutesAgo(30),
   };
   let followed: string[] = [];
+  const asEntry = ({ id, handle, followers, last_read_at }: WatchRow): WatchEntry => ({ id, handle, followers, added_at: now(), last_scanned_at: last_read_at });
+  const watch = (handle: string): WatchRow => {
+    const row: WatchRow = { id: `wl${profiles.watching.length + 1}-${handle}`, handle, followers: null, last_read_at: null };
+    profiles.watching.push(row);
+    profiles.suggestions = profiles.suggestions.filter((s) => s.handle !== handle);
+    return row;
+  };
+  const readNow = (handle: string): Analysis => {
+    const a: Analysis = {
+      handle,
+      followers: 8400,
+      read_at: now(),
+      posts_read: 14,
+      replies_read: 20,
+      early: false,
+      patterns: ["Hooks that open with a number lead their best posts.", "Two of their top four posts were text-only."],
+      best_posts: [{ id: "3001", text: "11 weeks of building a local-first sync engine. Here is what broke first:", posted_at: daysAgo(3, 9), likes: 1200, reposts: 40, replies: 95, bookmarks: 60, views: 90000, media: 0 }],
+      top_times: [daysAgo(3, 9), daysAgo(4, 8), daysAgo(5, 9)],
+      all_times: [],
+      replies: { count: 20, share: 0.4, length: "short" },
+    };
+    analyses.set(handle, a);
+    return a;
+  };
   const library: LibraryItem[] = [];
   return {
     settings: async () => settings,
@@ -100,25 +82,8 @@ export function createMockGrowth(): GrowthApi {
       profiles.watchlist_cap = s.watchlist_cap;
       return settings;
     },
-    firstHour: async () => structuredClone(posts),
-    firstHourCheck: async () => structuredClone(posts),
-    watchLink: async (url) => {
-      const m = url.match(/x\.com\/(\w+)\/status\/(\d+)/);
-      if (!m) throw new Error("Paste a link to one of your posts on X.");
-      const w = { id: `w${posts.length + 1}`, platform_post_id: m[2], handle: m[1], text: "", published_at: now(), source: "manual" as const, last_checked_at: null, check_error: null };
-      posts.unshift({ post: w, phase: "hot", replies: [], waiting: 0 });
-      return w;
-    },
-    unwatchPost: async (id) => {
-      const i = posts.findIndex((p) => p.post.id === id);
-      if (i >= 0) posts.splice(i, 1);
-    },
-    openReplyDraft: async (observedId) => draftFor(observedId),
-    skipReply: async (observedId, skipped) => {
-      for (const p of posts) {
-        for (const r of p.replies) if (r.observed_id === observedId) r.skipped = skipped;
-        p.waiting = p.replies.filter((r) => !r.skipped && r.draft_status !== "published" && r.draft_status !== "queued_for_publish" && r.draft_status !== "publishing").length;
-      }
+    openReplyDraft: async () => {
+      throw new Error("that reply is no longer here");
     },
     profiles: async () => ({ ...structuredClone(profiles), suggestions: profiles.suggestions.filter((s) => !followed.includes(s.handle)), followed_today: followed.length }),
     addNiche: async (topic) => {
@@ -126,12 +91,17 @@ export function createMockGrowth(): GrowthApi {
       profiles.suggested_niches = profiles.suggested_niches.filter((n) => n !== topic);
       return profiles.niches;
     },
+    watchlist: async () => profiles.watching.map(asEntry),
     watchProfile: async (handle) => {
       if (profiles.watching.length >= settings.watchlist_cap) throw new Error(`You're watching ${settings.watchlist_cap} profiles. Remove one first.`);
-      const w: WatchEntry = { id: `wl${Date.now()}`, handle, followers: null, added_at: now(), last_scanned_at: null };
-      profiles.watching.push({ id: w.id, handle, followers: null, last_read_at: null });
-      profiles.suggestions = profiles.suggestions.filter((s) => s.handle !== handle);
-      return w;
+      if (profiles.watching.some((w) => w.handle.toLowerCase() === handle.toLowerCase())) throw new Error(`@${handle} is already on the watchlist`);
+      return asEntry(watch(handle));
+    },
+    watchScan: async (id) => {
+      const watched = profiles.watching.find((w) => w.id === id);
+      if (!watched) throw new Error("creator not found on the watchlist");
+      watched.last_read_at = readNow(watched.handle).read_at;
+      return { handle: watched.handle, posts_read: 14, flagged: 0, new_candidates: 0 };
     },
     unwatchProfile: async (id) => {
       profiles.watching = profiles.watching.filter((w) => w.id !== id);
@@ -143,26 +113,11 @@ export function createMockGrowth(): GrowthApi {
       if (!undo && !settings.follow_enabled) return { ok: false, message: "Follow is off. Turn it on in Settings." };
       if (!undo && followed.length >= settings.follow_daily_cap) return { ok: false, message: "Daily follow limit reached. Back tomorrow." };
       followed = undo ? followed.filter((h) => h !== handle) : [...followed, handle];
+      if (!undo && !profiles.watching.some((w) => w.handle === handle)) watch(handle);
       return { ok: true, message: null };
     },
     analysis: async (handle) => analyses.get(handle) ?? { handle, followers: null, read_at: null, posts_read: 0, replies_read: 0, early: true, patterns: [], best_posts: [], top_times: [], all_times: [], replies: null },
-    readProfile: async (handle) => {
-      const a: Analysis = {
-        handle,
-        followers: 8400,
-        read_at: now(),
-        posts_read: 14,
-        replies_read: 20,
-        early: false,
-        patterns: ["Hooks that open with a number lead their best posts.", "Two of their top four posts were text-only."],
-        best_posts: [{ id: "3001", text: "11 weeks of building a local-first sync engine. Here is what broke first:", posted_at: daysAgo(3, 9), likes: 1200, reposts: 40, replies: 95, bookmarks: 60, views: 90000, media: 0 }],
-        top_times: [daysAgo(3, 9), daysAgo(4, 8), daysAgo(5, 9)],
-        all_times: [],
-        replies: { count: 20, share: 0.4, length: "short" },
-      };
-      analyses.set(handle, a);
-      return { analysis: a, message: null };
-    },
+    readProfile: async (handle) => ({ analysis: readNow(handle), message: null }),
     postCandidate: async (_handle, postId) => `cand-${postId}`,
     libraryCandidate: async (item) => `cand-lib-${item.post_id}`,
     libraryList: async (query) => {

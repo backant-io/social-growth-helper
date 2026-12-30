@@ -9,6 +9,11 @@ export interface ParsedLlmError {
   isAuthError: boolean;
 }
 
+export function errorText(e: unknown): string {
+  if (typeof e === "string") return e;
+  return e instanceof Error ? e.message : JSON.stringify(e);
+}
+
 const PREFIX_RE = /^\[llm:([a-z0-9_]+)\]\s*(.*)$/i;
 
 export function parseLlmError(raw: unknown): ParsedLlmError {

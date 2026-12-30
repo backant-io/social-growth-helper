@@ -1,5 +1,7 @@
 //! The scout loop: scroll the feed, read cards, filter locally, score in batches, fill the queue.
 
+use super::drafting::{draft_queued, QueuedPost};
+use super::empty::{explain, EmptyReason, Scoring};
 use super::filter::{classify, FilterConfig, FilterCounts, DEFAULT_MAX_AGE_SECS};
 use super::hold::wait_until_clear;
 pub use super::hold::ActivityPause;
@@ -8,13 +10,11 @@ use super::model::{parse_metrics_label, parse_rfc3339_unix, velocity, FeedRead, 
 use super::outlier::{evaluate_outlier, OutlierSignals};
 use super::repo::{self, SessionParams};
 use super::search::{self, Lane};
-use super::score::{apply_outlier_and_preferences, build_scoring_prompt, calibration_note, heuristic_score, parse_scores, rubric_with_preferences, Candidate, Score, BATCH_SIZE};
-use crate::drafts::edit::DEFAULT_MAX_CHARS;
-use crate::drafts::generate::{self as draft_gen, GenRequest, Instruction};
-use crate::drafts::repo as draft_repo;
+use super::score::{calibration_note, rubric_with_preferences, Candidate, BATCH_SIZE};
+use super::scoring::{score_batch, ModelUse};
 use crate::browser::health::{report_halt, BrowserState};
 use crate::browser::service::{BrowserService, X_FOLLOWING_URL, X_HOME_URL};
-use crate::completion::{CompletionProvider, CompletionRequest, TaskSlot};
+use crate::completion::{CompletionProvider, TaskSlot};
 use crate::control::{EventSink, KillSwitch, StopSignal};
 use crate::formats::detect::{PostMetrics, ViralThresholds};
 use crate::formats::pipeline::{self, PostInput, PostSource};
@@ -80,8 +80,6 @@ pub struct ScoutEnv<'a> {
     pub pause_ms: (u64, u64),
     /// Reopens the X window if it vanishes; `None` only waits for it to come back.
     pub relaunch: Option<&'a dyn BrowserRelauncher>,
-    /// Status pages the session may read for the reply-concentration check (0 turns it off).
-    pub reply_reads: u32,
     pub activity_pause: ActivityPause,
 }
 
@@ -135,6 +133,7 @@ pub struct SessionSummary {
     /// Per-keyword results of a keyword session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<KeywordStat>,
+    pub why: Option<EmptyReason>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -185,44 +184,7 @@ fn jitter(range: (u64, u64)) -> u64 {
     range.0 + nanos % (range.1 - range.0 + 1)
 }
 
-async fn score_batch(env: &ScoutEnv<'_>, rubric: &str, batch: &[Candidate], prefs: &crate::storage::repo::Preferences, heuristic_count: &mut i64, model_name: &mut String) -> Option<Vec<(Candidate, Score, String)>> {
-    if env.should_stop() {
-        return None;
-    }
-    let ids: Vec<String> = batch.iter().filter_map(|c| c.post.id.clone()).collect();
-    let mut model = String::from("heuristic");
-    let mut by_id: Vec<Score> = vec![];
-    if env.completion.is_configured(TaskSlot::PostScoring) {
-        let (system, user) = build_scoring_prompt(rubric, batch);
-        let req = CompletionRequest::new(TaskSlot::PostScoring, system, user, true).with_slots(super::score::scoring_slots(rubric, batch)).with_images(super::score::batch_images(batch));
-        let res = env.cancellable(env.completion.complete(req)).await?;
-        if let Ok(c) = res {
-            by_id = parse_scores(&c.text, &ids);
-            model = c.model;
-        }
-    }
-    if env.should_stop() {
-        return None;
-    }
-    let mut out = vec![];
-    for c in batch {
-        let id = c.post.id.clone().unwrap_or_default();
-        let (s, m) = match by_id.iter().find(|s| s.id == id) {
-            Some(s) => (s.clone(), model.clone()),
-            None => {
-                *heuristic_count += 1;
-                (heuristic_score(c, prefs), "heuristic".to_string())
-            }
-        };
-        if m != "heuristic" {
-            *model_name = m.clone();
-        }
-        out.push((c.clone(), apply_outlier_and_preferences(s, c, prefs), m));
-    }
-    Some(out)
-}
-
-pub(crate) fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>, reply_authors: &[String]) -> super::outlier::OutlierReport {
+pub(crate) fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i64, author_followers: Option<i64>) -> super::outlier::OutlierReport {
     evaluate_outlier(&OutlierSignals {
         metrics,
         age_minutes,
@@ -233,29 +195,7 @@ pub(crate) fn outlier_for(post: &ScrapedPost, metrics: &Metrics, age_minutes: i6
         text: &post.text,
         has_context: post.context_text().is_some(),
         is_reply: post.replying_to.is_some(),
-        reply_authors,
     })
-}
-
-/// Reads the reply authors under the strongest candidates (bounded by `budget`) and re-scores them with the
-/// reply-concentration check. A failed read only skips the check for that post; it never touches the session.
-async fn read_reply_concentration(env: &ScoutEnv<'_>, session_id: &str, candidates: &mut [Candidate], budget: &mut u32) {
-    use super::replies::{read_reply_authors, worth_reading};
-    let mut order: Vec<usize> = (0..candidates.len()).filter(|&i| worth_reading(&candidates[i].outlier, candidates[i].metrics.replies, candidates[i].post.is_repost)).collect();
-    order.sort_by(|&a, &b| candidates[b].outlier.outlier_score.total_cmp(&candidates[a].outlier.outlier_score));
-    for i in order {
-        if *budget == 0 || env.should_stop() {
-            return;
-        }
-        let c = &mut candidates[i];
-        let (Some(id), Some(handle)) = (c.post.id.clone(), c.post.handle.clone()) else { continue };
-        *budget -= 1;
-        let Some(res) = env.cancellable(read_reply_authors(env.browser, &handle, &id)).await else { return };
-        match res {
-            Ok(authors) => c.outlier = outlier_for(&c.post, &c.metrics, c.age_minutes, c.author_followers, &authors),
-            Err(e) => log::info!("scout {session_id}: skipped the reply check for {id}: {e}"),
-        }
-    }
 }
 
 /// The `feed_source` label stored with a post read after a source switch.
@@ -276,17 +216,17 @@ fn uses_following(feed_source: &str) -> bool {
 /// by clicking the tab (best effort; a missing tab leaves whatever X shows).
 async fn visit(d: &dyn crate::browser::BrowserDriver, url: &str, following_in_play: bool) -> Result<(), crate::browser::BrowserError> {
     d.navigate(url).await?;
-    let tab = if url == X_FOLLOWING_URL {
-        "following"
-    } else if url == X_HOME_URL && following_in_play {
-        "for you"
-    } else {
-        return Ok(());
+    let tab = match url {
+        X_FOLLOWING_URL => ["following", "folge ich"],
+        X_HOME_URL if following_in_play => ["for you", "für dich"],
+        _ => return Ok(()),
     };
     tokio::time::sleep(Duration::from_millis(800)).await;
-    if let Ok(v) = d.eval_json(&selectors::rect_js(None, &selectors::sel::FEED_TAB, Some(tab))).await {
+    for name in tab {
+        let v = d.eval_json(&selectors::rect_js(None, &selectors::sel::FEED_TAB, Some(name))).await.unwrap_or_default();
         if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
             let _ = d.click_point(x, y).await;
+            break;
         }
     }
     Ok(())
@@ -324,7 +264,7 @@ async fn attach_thumbnails(env: &ScoutEnv<'_>, candidates: &mut [Candidate], bud
     }
 }
 
-fn record_activity(env: &ScoutEnv<'_>, kind: &str, title: &str, detail: Option<&str>, ok: Option<bool>) {
+pub(super) fn record_activity(env: &ScoutEnv<'_>, kind: &str, title: &str, detail: Option<&str>, ok: Option<bool>) {
     let db = env.db.lock().unwrap();
     crate::activity::record(&db, env.profile_id, kind, title, detail, ok, None);
 }
@@ -504,11 +444,9 @@ async fn recover_stall(env: &ScoutEnv<'_>, session_id: &str, target: &str, follo
 }
 
 /// Switches to the 12h age window and lets posts dropped as stale be read again.
-fn widen_age(max_age_secs: &mut i64, seen: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
+fn widen_age(max_age_secs: &mut i64, second_look: &mut HashSet<String>, stale_ids: &mut Vec<String>) {
     *max_age_secs = WIDE_MAX_AGE_SECS;
-    for id in stale_ids.drain(..) {
-        seen.remove(&id);
-    }
+    second_look.extend(stale_ids.drain(..));
 }
 
 /// Whether the target is an endless home timeline (For You / Following) rather than a finite profile page.
@@ -664,8 +602,8 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let max_duration = Duration::from_secs(params.max_duration_sec.max(0) as u64);
     let mut seen_in_session: HashSet<String> = HashSet::new();
     let mut filtered = FilterCounts::default();
-    let (mut scored, mut queued, mut heuristic_scored) = (0i64, 0i64, 0i64);
-    let mut model_name = String::from("heuristic");
+    let (mut scored, mut queued, mut best_score) = (0i64, 0i64, 0f64);
+    let mut usage = ModelUse::default();
     let mut empty_scrolls = 0u32;
     let mut soft_errors = Strikes::default();
     let mut format_candidates = 0i64;
@@ -712,12 +650,12 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     let mut ran_dry: Option<&'static str> = None;
     let mut switched_source = false;
     let mut stale_ids: Vec<String> = vec![];
+    let mut second_look: HashSet<String> = HashSet::new();
     let (mut target_idx, mut target_new) = (0usize, 0usize);
     let mut target_queued_start = 0i64;
     let mut reloaded_this_target = false;
     let mut paused_total = Duration::ZERO;
     let mut thumb_budget = MAX_THUMBS_PER_SESSION;
-    let mut reply_budget = env.reply_reads;
     let initial_url = targets.first().map(String::as_str).unwrap_or(X_HOME_URL);
     if env
         .cancellable(async {
@@ -759,7 +697,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
             let fallback = fallback_targets(if search_mode { "for_you" } else { &params.feed_source }, &watchlist);
             let step = if max_age_secs < WIDE_MAX_AGE_SECS {
-                widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+                widen_age(&mut max_age_secs, &mut second_look, &mut stale_ids);
                 "widen_age"
             } else if !switched_source && fallback != targets {
                 switched_source = true;
@@ -844,16 +782,15 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         let mut new_ids = 0;
         let mut candidates: Vec<Candidate> = vec![];
         for post in read.posts {
-            let Some(id) = post.id.clone() else {
-                filtered.invalid += 1;
-                continue;
-            };
-            if seen_in_session.contains(&id) {
+            let Some(id) = post.id.clone() else { continue };
+            let is_second_look = second_look.remove(&id);
+            if seen_in_session.contains(&id) && !is_second_look {
                 continue;
             }
             if fresh_evaluated >= params.max_posts || seen_in_session.len() as i64 >= scanned_ceiling {
                 break;
             }
+            filtered.stale -= u32::from(is_second_look);
             seen_in_session.insert(id.clone());
             new_ids += 1;
             target_new += 1;
@@ -882,7 +819,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
             let age_secs = post.time.as_deref().and_then(parse_rfc3339_unix).map(|t| (cfg.now_unix - t).max(0)).unwrap_or(3600);
             let v = velocity(&metrics, age_secs);
-            let outlier = outlier_for(&post, &metrics, age_secs / 60, author_followers, &[]);
+            let outlier = outlier_for(&post, &metrics, age_secs / 60, author_followers);
             candidates.push(Candidate { post, metrics, age_minutes: age_secs / 60, velocity: v, author_followers, outlier, image: None });
             if search_mode {
                 lane_evaluated += 1;
@@ -890,11 +827,9 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             }
         }
         if max_age_secs == DEFAULT_MAX_AGE_SECS && queued == 0 && filtered.stale >= WIDEN_AGE_AFTER_STALE {
-            widen_age(&mut max_age_secs, &mut seen_in_session, &mut stale_ids);
+            widen_age(&mut max_age_secs, &mut second_look, &mut stale_ids);
             log::info!("scout {session_id}: most posts were older than 6h and nothing is queued; widening to 12h");
         }
-        if !super::views::fill_missing_views(env, session_id, &mut candidates).await { continue 'main; }
-        read_reply_concentration(env, session_id, &mut candidates, &mut reply_budget).await;
         attach_thumbnails(env, &mut candidates, &mut thumb_budget).await;
         if env.should_stop() {
             continue 'main;
@@ -904,13 +839,13 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
             if env.should_stop() {
                 continue 'main;
             }
-            let Some(results) = score_batch(env, &rubric, batch, &prefs, &mut heuristic_scored, &mut model_name).await else {
+            let Some(results) = score_batch(env, session_id, &rubric, batch, &prefs, &mut usage).await else {
                 continue 'main;
             };
             if env.should_stop() {
                 continue 'main;
             }
-            let mut to_draft: Vec<(String, String, String)> = vec![];
+            let mut to_draft: Vec<QueuedPost> = vec![];
             {
                 let db = env.db.lock().unwrap();
                 for (c, s, model) in results {
@@ -929,52 +864,15 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
                         &c.outlier.breakout_flags,
                     ) {
                         scored += 1;
+                        best_score = best_score.max(s.score);
                         if s.score >= params.threshold {
                             queued += 1;
-                            to_draft.push((eval_id, s.angle, s.reasoning));
+                            to_draft.push(QueuedPost { evaluation_id: eval_id, angle: s.angle, reasoning: s.reasoning, image: c.image });
                         }
                     }
                 }
             }
-            if env.completion.is_configured(TaskSlot::ReplyDrafting) && !to_draft.is_empty() {
-                for (eval_id, angle, reasoning) in to_draft {
-                    if env.should_stop() {
-                        continue 'main;
-                    }
-                    let prep = {
-                        let db = env.db.lock().unwrap();
-                        let Ok(draft_id) = draft_repo::create_for_evaluation(&db, env.profile_id, &eval_id) else { continue };
-                        let Ok(view) = draft_repo::get_view(&db, &draft_id) else { continue };
-                        if !view.edited_text.trim().is_empty() || !view.variants.is_empty() {
-                            continue;
-                        }
-                        let Ok(style) = draft_repo::load_style_for_generation(&db, env.profile_id, &view.post.text) else { continue };
-                        let context = draft_repo::post_context(&db, &view.post.observed_id).ok().flatten();
-                        Some((draft_id, view, style, context))
-                    };
-                    let Some((draft_id, view, style, context)) = prep else { continue };
-                    let req = GenRequest {
-                        quote: view.kind == "quote",
-                        handle: &view.post.handle,
-                        post_text: &view.post.text,
-                        max_chars: DEFAULT_MAX_CHARS,
-                        style: &style,
-                        instruction: Instruction::Fresh,
-                        current: None,
-                        angle: (!angle.trim().is_empty()).then_some(angle.as_str()),
-                        model_hint: None,
-                        context: context.as_deref(),
-                        why_working: (!reasoning.trim().is_empty()).then_some(reasoning.as_str()),
-                    };
-                    let Some(res) = env.cancellable(draft_gen::generate(&*env.completion, &req)).await else {
-                        continue 'main;
-                    };
-                    if let Ok(gen) = res {
-                        let db = env.db.lock().unwrap();
-                        let _ = draft_repo::add_variants(&db, &draft_id, &gen.variants, &gen.model);
-                    }
-                }
-            }
+            draft_queued(env, session_id, &to_draft, &mut usage).await;
         }
         if env.should_stop() {
             continue 'main;
@@ -1198,7 +1096,9 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
     };
 
     let scanned = seen_in_session.len() as i64;
-    let summary = SessionSummary { reason: reason.clone(), scanned, scored, queued, filtered, model: model_name, heuristic_scored, format_candidates, keywords: keyword_stats };
+    let mut summary = SessionSummary { reason: reason.clone(), scanned, scored, queued, filtered, model: usage.model, heuristic_scored: usage.heuristic_scored, format_candidates, keywords: keyword_stats, why: None };
+    let has_model = env.completion.is_configured(TaskSlot::PostScoring);
+    summary.why = explain(&summary, &Scoring { limit: params.threshold, best: best_score, has_model, problem: usage.problem.as_deref() });
     {
         let db = env.db.lock().unwrap();
         let _ = repo::update_progress(&db, session_id, scanned, queued);
@@ -1208,7 +1108,7 @@ pub async fn run_session(env: &ScoutEnv<'_>, session_id: &str, params: &SessionP
         env,
         "scout",
         &format!("Scout finished ({reason})"),
-        Some(&format!("{scanned} scanned, {scored} scored, {queued} queued, {format_candidates} viral format candidates")),
+        Some(&summary.why.as_ref().map_or_else(|| format!("{scanned} scanned, {scored} scored, {queued} queued, {format_candidates} viral format candidates"), |why| why.message.clone())),
         Some(!matches!(reason.as_str(), "browser_error" | "logged_out" | "challenge" | "suspended" | "locked")),
     );
     env.sink.emit("scout:finished", json!({ "session_id": session_id, "summary": summary }));
@@ -1221,7 +1121,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use crate::browser::mock::MockDriver;
     use crate::browser::ChromeLaunchConfig;
-    use crate::completion::{ScriptedProvider, UnconfiguredProvider};
+    use crate::completion::{CompletionRequest, ScriptedProvider, UnconfiguredProvider};
     use crate::control::CollectSink;
     use crate::drafts::repo::testutil::db;
     use serde_json::{json, Value};
@@ -1291,7 +1191,7 @@ mod tests {
     }
 
     fn env<'a>(f: &'a Fixture, b: &'a BrowserService, p: Arc<dyn CompletionProvider>) -> ScoutEnv<'a> {
-        ScoutEnv { db: &f.db, browser: b, completion: p, kill: &f.kill, sink: &f.sink, profile_id: &f.profile, stop: &f.stop, pause: &f.pause, thumbs_dir: None, idle_poll_ms: 2, pause_ms: (0, 0), relaunch: None, reply_reads: super::super::replies::REPLY_READS_PER_SESSION, activity_pause: ActivityPause::PageInput }
+        ScoutEnv { db: &f.db, browser: b, completion: p, kill: &f.kill, sink: &f.sink, profile_id: &f.profile, stop: &f.stop, pause: &f.pause, thumbs_dir: None, idle_poll_ms: 2, pause_ms: (0, 0), relaunch: None, activity_pause: ActivityPause::PageInput }
     }
 
     #[tokio::test]
@@ -1773,7 +1673,7 @@ mod tests {
         let mock = search_mock(|u| json!({ "state": "ok", "me": "me", "url": u, "posts": [], "empty": true }));
         let b = browser(&mock).await;
         let f = fixture();
-        crate::storage::repo::set_setting(&f.db.lock().unwrap(), "scout_watchlist", r#"["naval"]"#).unwrap();
+        crate::formats::repo::add_watch(&f.db.lock().unwrap(), &f.profile, "naval", None).unwrap();
         let p = SessionParams { feed_source: "watchlist".into(), max_duration_sec: 600, ..params(500, Some(5)) };
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         let e = env(&f, &b, Arc::new(UnconfiguredProvider));
@@ -1841,95 +1741,8 @@ mod tests {
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
         assert_eq!(s.reason, "queue_goal", "the same 9h-old posts queue once the window is 12h");
-        assert_eq!((s.filtered.stale, s.queued), (4, 4));
+        assert_eq!((s.filtered.stale, s.queued), (0, 4));
         assert_eq!(fallback_steps(&f), vec!["widen_age"]);
-    }
-
-    const READ_REPLIES: &str = "data-testid=\"tweetText\"";
-
-    /// `n` strong posts (worth a status-page read) and a reply page written by `repliers`.
-    fn thread_mock(n: usize, repliers: &'static [&'static str]) -> MockDriver {
-        MockDriver::new().with_eval_fn(move |js| {
-            if js.contains("posts.push") {
-                let mut f = feed(n, 0);
-                for p in f["posts"].as_array_mut().unwrap() {
-                    p["metrics_label"] = json!("14 replies, 10 reposts, 120 likes, 10 bookmarks, 6000 views");
-                    p["text"] = json!("Shipped the new parser today");
-                }
-                return f;
-            }
-            if js.contains(READ_REPLIES) && !js.contains("posts.push") {
-                return json!(repliers.iter().enumerate().map(|(i, h)| json!({ "id": format!("9{i}"), "handle": h, "text": "r", "promoted": false, "metrics": "" })).collect::<Vec<_>>());
-            }
-            json!(null)
-        })
-    }
-
-    const POD: &[&str] = &["a", "b", "c", "a", "b", "c", "x", "y", "z", "a", "b"];
-    const SPREAD: &[&str] = &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"];
-
-    async fn stored_outlier(mock: MockDriver, reply_reads: u32) -> (f64, Fixture, MockDriver) {
-        let b = browser(&mock).await;
-        let f = fixture();
-        let p = params(1, None);
-        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
-        let s = run_session(&ScoutEnv { reply_reads, ..env(&f, &b, Arc::new(UnconfiguredProvider)) }, &sid, &p).await;
-        assert_eq!(s.scored, 1);
-        let score: f64 = f.db.lock().unwrap().query_row("SELECT outlier_score FROM scout_evaluations", [], |r| r.get(0)).unwrap();
-        (score, f, mock)
-    }
-
-    fn status_reads(mock: &MockDriver) -> Vec<String> {
-        navigations(mock).into_iter().filter(|u| u.contains("/status/")).collect()
-    }
-
-    #[tokio::test]
-    async fn a_pod_thread_under_a_strong_candidate_costs_five_points() {
-        let (spread, _, m1) = stored_outlier(thread_mock(1, SPREAD), 6).await;
-        let (pod, _, m2) = stored_outlier(thread_mock(1, POD), 6).await;
-        let (unread, _, m3) = stored_outlier(thread_mock(1, POD), 0).await;
-        assert!((super::super::replies::REPLY_READ_MIN_OUTLIER..100.0).contains(&spread), "candidate is strong but unclamped: {spread}");
-        assert_eq!(((spread - pod) * 10.0).round() / 10.0, super::super::outlier::REPLY_CONCENTRATION_PENALTY);
-        assert_eq!(unread, spread, "without a read there is no evidence and no delta");
-        assert_eq!(status_reads(&m1), vec!["https://x.com/user0/status/1000".to_string()]);
-        assert_eq!(status_reads(&m2).len(), 1);
-        assert!(status_reads(&m3).is_empty(), "visible-window sessions never open status pages");
-    }
-
-    #[tokio::test]
-    async fn weak_or_quiet_candidates_are_never_read() {
-        let mock = MockDriver::new().with_eval_fn(|js| if js.contains("posts.push") { feed(5, 0) } else { json!(null) });
-        let b = browser(&mock).await;
-        let f = fixture();
-        let p = params(5, None);
-        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
-        run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
-        assert!(status_reads(&mock).is_empty(), "2-reply posts do not earn a status-page read");
-    }
-
-    #[tokio::test]
-    async fn status_page_reads_are_capped_per_session() {
-        let mock = thread_mock(10, POD);
-        let b = browser(&mock).await;
-        let f = fixture();
-        let p = params(10, None);
-        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
-        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
-        assert_eq!(s.scored, 10);
-        assert_eq!(status_reads(&mock).len(), super::super::replies::REPLY_READS_PER_SESSION as usize);
-    }
-
-    #[tokio::test]
-    async fn a_failed_reply_read_never_ends_or_warns_the_session() {
-        let mock = thread_mock(3, POD).with_eval_failure(|js| js.contains(READ_REPLIES) && !js.contains("posts.push"));
-        let b = browser(&mock).await;
-        let f = fixture();
-        let p = params(50, Some(3));
-        let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
-        let s = run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;
-        assert_eq!((s.reason.as_str(), s.queued), ("queue_goal", 3));
-        assert_eq!(status_reads(&mock).len(), 3);
-        assert!(!f.sink.0.lock().unwrap().iter().any(|(e, _)| e == "scout:warning" || e == "scout:error"));
     }
 
     #[test]
@@ -2027,7 +1840,9 @@ mod tests {
         let mock = MockDriver::new().with_eval_fn(|_| feed(12, 0));
         let b = browser(&mock).await;
         let f = fixture();
-        crate::storage::repo::set_setting(&f.db.lock().unwrap(), "scout_watchlist", r#"["naval","paulg"]"#).unwrap();
+        for handle in ["naval", "paulg"] {
+            crate::formats::repo::add_watch(&f.db.lock().unwrap(), &f.profile, handle, None).unwrap();
+        }
         let p = SessionParams { feed_source: "watchlist".into(), ..params(100, None) };
         let sid = repo::create_session(&f.db.lock().unwrap(), &f.profile, &p).unwrap();
         run_session(&env(&f, &b, Arc::new(UnconfiguredProvider)), &sid, &p).await;

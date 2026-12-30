@@ -107,8 +107,8 @@ pub fn local_extract_js() -> String {
         r#"{mark}(() => {{
   const meMatch = ((document.body && document.body.innerText) || '').match(/@([A-Za-z0-9_]{{1,15}})/);
   const me = meMatch ? meMatch[1] : null;
-  const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
-  const VIEW_KIND = /view|aufruf|impression|visualiz|\bvues?\b|ansicht/i;
+  const ENGAGE_KIND = /repl|antwort|respuesta|r[eé]ponse|risposta|like|gusta|aime|gef[aä]llt|mi piace|repost|retweet|retuit|republi|bookmark|lesezeichen|marcador|signet|favori|segnalibr|view|aufruf|impression|visualiz|\bvues?\b|ansicht|angezeigt/i;
+  const VIEW_KIND = /view|aufruf|impression|visualiz|\bvues?\b|ansicht|angezeigt/i;
   const metricsLabel = (root) => {{
     const groups = [...root.querySelectorAll('[role="group"][aria-label]')];
     const hit = groups.find(g => {{
@@ -138,7 +138,8 @@ pub fn local_extract_js() -> String {
     }}
     if (label) return label;
     const lines = (root.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-    const metricLines = lines.filter(line => /\d/.test(line) && ENGAGE_KIND.test(line) && line.length < 80);
+    const written = [...root.querySelectorAll('[data-testid="tweetText"]')].map(el => el.innerText || '').join('\n');
+    const metricLines = lines.filter(line => /\d/.test(line) && ENGAGE_KIND.test(line) && line.length < 80 && !written.includes(line));
     return metricLines.length ? metricLines.join(', ') : null;
   }};
   const byId = new Map();

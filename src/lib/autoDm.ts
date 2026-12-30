@@ -9,7 +9,7 @@ export const DEFAULT_AUTO_DM_SETTINGS: AutoDmSettings = {
 };
 
 export const AUTO_DM_CONSENT_LINE =
-  "Only draft people who messaged you first or replied with a keyword you stated. Liking or following is not consent.";
+  "Write only to people who wrote to you first, or who answered with a keyword that you gave. A like or a follow is not permission.";
 
 export type AutoDmTriggerKind = "prior_ask" | "keyword_reply";
 
@@ -31,7 +31,7 @@ export interface SuggestInput {
   recipient_handle: string;
   trigger_kind: AutoDmTriggerKind;
   trigger_note: string;
-  text?: string | null;
+  text: string | null;
 }
 
 export interface AutoDmQueueView {
@@ -39,6 +39,7 @@ export interface AutoDmQueueView {
   consent_line: string;
   confirmed_today: number;
   drafts: AutoDmDraft[];
+  sent: AutoDmDraft[];
 }
 
 export interface AutoDmApi {
@@ -49,15 +50,18 @@ export interface AutoDmApi {
   edit(id: string, text: string): Promise<AutoDmDraft>;
   discard(id: string): Promise<void>;
   send(id: string, expectedText: string): Promise<AutoDmDraft>;
+  openMessagesOnX(): Promise<void>;
+}
+
+export function isPossiblyOnX({ status, user_approved_at }: Pick<AutoDmDraft, "status" | "user_approved_at">): boolean {
+  return status === "failed" && user_approved_at !== null;
 }
 
 /** Calm one-liner under a DM draft. */
 export function dmStatusLine(d: Pick<AutoDmDraft, "status" | "error_message">): string | null {
   switch (d.status) {
     case "sending":
-      return "Confirming…";
-    case "confirmed":
-      return "Confirmed";
+      return "Sending…";
     case "sent":
       return "Sent";
     case "failed":

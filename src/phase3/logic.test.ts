@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, normalizeBundle, replyInFlight, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
+import { charInfo, compactCount, editDistance, factorLabel, filterCommands, formatDuration, matchShortcut, sectionShortcut, normalizeBundle, replyInFlight, repostMenuOptions, publishLine, relativeTime, scoreLine, sessionCounts, stepSummary, toggleInBundle } from "./logic";
+import { SECTIONS } from "../components/sections";
 
 describe("bundles", () => {
   it("orders actions and keeps one text action", () => {
@@ -16,7 +17,8 @@ describe("bundles", () => {
 
 describe("text helpers", () => {
   it("counts code points and flags overflow", () => {
-    expect(charInfo("hi 👋")).toMatchObject({ count: 4, over: false });
+    expect(charInfo("hi 👋")).toMatchObject({ count: 5, over: false });
+    expect(charInfo(`${"x".repeat(156)} https://example.com/${"p".repeat(160)}`)).toMatchObject({ count: 180, over: false });
     expect(charInfo("x".repeat(281)).over).toBe(true);
     expect(charInfo("abc", 5).remaining).toBe(2);
   });
@@ -50,9 +52,17 @@ describe("relativeTime", () => {
 });
 
 describe("shortcuts", () => {
-  it("recognises the palette and publish combos anywhere", () => {
-    expect(matchShortcut({ key: "k", metaKey: true })).toBe("palette");
-    expect(matchShortcut({ key: "Enter", ctrlKey: true, target: { tagName: "TEXTAREA" } })).toBe("publish");
+  it("opens the palette and each page of the sidebar from any field", () => {
+    const field = { tagName: "TEXTAREA" };
+    expect(matchShortcut({ key: "k", metaKey: true, target: field })).toBe("palette");
+    expect(SECTIONS.map((_, index) => sectionShortcut({ key: String(index + 1), ctrlKey: true, target: field }))).toEqual(SECTIONS.map(({ id }) => id));
+    expect(sectionShortcut({ key: "9", metaKey: true })).toBeNull();
+    expect(sectionShortcut({ key: "1" })).toBeNull();
+  });
+
+  it("leaves Enter to the button or link that has the focus", () => {
+    expect(matchShortcut({ key: "Enter", target: { tagName: "BUTTON" } })).toBeNull();
+    expect(matchShortcut({ key: "Enter", target: { tagName: "BODY" } })).toBe("open");
   });
 
   it("ignores plain keys while typing", () => {
@@ -77,7 +87,7 @@ describe("palette and steps", () => {
   it("summarises publish progress", () => {
     const s = stepSummary([
       { action: "like", status: "done", detail: null },
-      { action: "reply", status: "uncertain", detail: "Not confirmed yet" },
+      { action: "reply", status: "failed", detail: "the composer did not open" },
     ]);
     expect(s).toMatchObject({ done: 1, total: 2 });
     expect(s.blocked?.action).toBe("reply");
@@ -111,7 +121,6 @@ describe("publishLine", () => {
     expect(publishLine("published")).toEqual({ text: "Posted", action: null });
     expect(publishLine("publishing")).toEqual({ text: "Checking…", action: null });
     expect(publishLine("queued_for_publish")).toEqual({ text: "Checking…", action: null });
-    expect(publishLine("unconfirmed")).toEqual({ text: "Not confirmed yet", action: null });
     expect(publishLine("published", "Not done: like.")).toEqual({ text: "Posted", action: null, reason: "Not done: like." });
     expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again", reason: "the composer did not open" });
     expect(publishLine("draft")).toBeNull();
@@ -120,13 +129,12 @@ describe("publishLine", () => {
   it("hides a reply while it is sending or being checked", () => {
     expect(replyInFlight("queued_for_publish")).toBe(true);
     expect(replyInFlight("publishing")).toBe(true);
-    expect(replyInFlight("unconfirmed")).toBe(false);
     expect(replyInFlight("failed")).toBe(false);
     expect(replyInFlight("published")).toBe(false);
   });
 
   it("never tells the user to go check X", () => {
-    const all = [publishLine("published"), publishLine("publishing"), publishLine("unconfirmed"), publishLine("failed", "x")];
+    const all = [publishLine("published"), publishLine("publishing"), publishLine("failed", "x")];
     for (const l of all) expect(`${l?.text} ${l?.action}`).not.toMatch(/check (x|your)|profile|look at/i);
   });
 });

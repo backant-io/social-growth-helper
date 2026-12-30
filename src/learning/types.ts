@@ -104,13 +104,13 @@ export interface ModelStat {
 export interface BucketStat {
   label: string;
   n: number;
-  mean_normalized: number;
+  typical_normalized: number;
 }
 
 export interface TimingReport {
   age: BucketStat[];
   tier: BucketStat[];
-  overall_mean: number | null;
+  overall_typical: number | null;
   scored_items: number;
 }
 
@@ -151,6 +151,8 @@ export interface Signals {
   weakest: OutcomeBrief[];
   last_run: ReflectionSummary | null;
   proposed: number;
+  missing: string[];
+  examined: string | null;
 }
 
 export interface LearningOverview {

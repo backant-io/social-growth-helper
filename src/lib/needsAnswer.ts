@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 import { inTauri, listen } from "./api";
-import type { UnknownResult } from "./ogcDraft";
 
 export interface NeedsAnswer {
   draft_id: string;
@@ -8,9 +7,8 @@ export interface NeedsAnswer {
   handle: string | null;
   post_url: string | null;
   text: string;
-  status: "failed" | "unconfirmed";
+  media_paths: string[];
   reason: string | null;
-  unknown_result: UnknownResult | null;
 }
 
 interface Waiting {
@@ -48,6 +46,10 @@ function subscribe(reader: () => void): () => void {
 
 export function useNeedsAnswer(): Waiting {
   return useSyncExternalStore(subscribe, () => waiting, () => waiting);
+}
+
+export function notOnXLine(count: number): string {
+  return `${count === 1 ? "1 post" : `${count} posts`} did not go out`;
 }
 
 export function answerTitle(item: Pick<NeedsAnswer, "kind" | "handle">): string {

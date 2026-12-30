@@ -32,6 +32,16 @@ describe("browserNotices", () => {
 
   it("asks for an X login when the managed profile has none", () => {
     const n = browserNotices({ ...base, x_logged_in: false });
-    expect(n).toEqual([{ id: "x-login", text: "Log in to X in the app window once. Scout needs that login." }]);
+    expect(n).toEqual([{ id: "x-login", text: "Sign in to X one time in the X window. Scout needs it." }]);
+  });
+
+  it("tells the user to sign in when the window is open", () => {
+    const n = browserNotices({ ...base, x_logged_in: false, running: true });
+    expect(n).toEqual([{ id: "x-login", text: "The X window is open. Sign in there." }]);
+  });
+
+  it("asks only for Chrome when there is no browser, because the login needs it", () => {
+    const n = browserNotices({ ...base, x_logged_in: false, problem: "Install Google Chrome." });
+    expect(n).toEqual([{ id: "no-browser", text: "Install Google Chrome." }]);
   });
 });

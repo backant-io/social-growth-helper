@@ -18,6 +18,7 @@ const tauriApi: AutoDmApi = {
   suggest: (input) => call("auto_dm_suggest", { input }),
   edit: (id, text) => call("auto_dm_edit", { id, text }),
   discard: (id) => call("auto_dm_discard", { id }),
+  openMessagesOnX: () => call("auto_dm_open_x"),
   send: (id, expectedText) => call("auto_dm_send", { id, expectedText }),
 };
 

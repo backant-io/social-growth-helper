@@ -3,7 +3,8 @@
 //! Clicks go through real CDP mouse events at the element's centre; text goes through `insert_text`.
 
 use super::evidence::Lookout;
-use super::posting::{Ledger, NotPosted, PostButton, PostResult};
+use super::posting::{Ledger, NotPosted, PostButton};
+use super::reply_agent::{model_ready, What, Writer};
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::completion::{CompletionProvider, TaskSlot};
 use crate::control::KillSwitch;
@@ -137,21 +138,6 @@ impl Page<'_> {
         Ok(false)
     }
 
-    async fn wait_eval_bool(&self, script: &str, want: bool) -> Result<bool, NotPosted> {
-        for _ in 0..self.t.polls {
-            if let Ok(v) = self.d.eval_json(script).await {
-                if v.as_bool() == Some(want) || (want && v.is_string()) {
-                    return Ok(true);
-                }
-            }
-            if self.kill.is_engaged() {
-                return Err(NotPosted::because("stopped by the kill switch before submitting"));
-            }
-            self.nap(self.t.poll_ms).await;
-        }
-        Ok(false)
-    }
-
     pub async fn perform_toggle(&self, kind: ActionKind, undo: bool) -> Outcome {
         match self.toggle(kind, undo).await {
             Ok(o) => o,
@@ -249,52 +235,28 @@ impl Page<'_> {
         Ok(Outcome::Done { detail: Some("via the author menu".into()) })
     }
 
-    pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<PostResult, NotPosted> {
+    pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<(), NotPosted> {
         let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
         let button = self.write_text(kind, text).await?;
-        let pressed = ledger.press(self.d, button, &eyes).await?;
-        let mut proof = eyes.proof_of(pressed.attempt()).await;
-        if proof.is_none() && kind == ActionKind::Reply {
-            match super::reply_agent::confirm_posted(self.vision, self.d, self.kill, self.handle, self.post_id, text).await {
-                Ok(true) => proof = eyes.proof_of(pressed.attempt()).await,
-                Ok(false) => log::warn!("reply agent did not see the posted reply under the target post"),
-                Err(e) => log::warn!("reply agent could not confirm the posted reply ({})", e.reason()),
-            }
-        }
-        Ok(ledger.finish(&pressed, proof))
+        ledger.press(self.d, button, &eyes).await
     }
 
     async fn write_text(&self, kind: ActionKind, text: &str) -> Result<PostButton, NotPosted> {
-        if kind == ActionKind::Reply {
-            return super::reply_agent::prepare_reply(self.vision, self.d, self.kill, self.handle, self.post_id, text).await;
-        }
-        if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
-            return Err(NotPosted::because("the repost menu was not found"));
-        }
-        if !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
-            return Err(NotPosted::because("the Quote option was not found in the menu"));
-        }
-        let composer = selectors::composer_text_js();
-        if !self.wait_eval_bool(&composer, true).await? {
-            return Err(NotPosted::because("the composer did not open"));
-        }
-        self.d.insert_text(text).await?;
-        self.nap(self.t.settle_ms).await;
-        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let read_back = self.d.eval_json(&composer).await?;
-        if read_back.as_str().map(norm).as_deref() != Some(norm(text).as_str()) {
-            return Err(NotPosted::because("the composer text did not match the approved text; nothing was posted"));
-        }
-        if !self.wait_eval_bool(&selectors::submit_ready_js(), true).await? {
-            return Err(NotPosted::because("the post button never became ready"));
-        }
-        let rect = self.d.eval_json(&selectors::submit_rect_js()).await?;
-        let (Some(x), Some(y)) = (rect.get("x").and_then(|v| v.as_f64()), rect.get("y").and_then(|v| v.as_f64())) else {
-            return Err(NotPosted::because("the post button could not be located"));
+        let provider = model_ready(self.vision)?;
+        let (handle, post_id) = (self.handle, self.post_id);
+        let (what, wait) = if kind == ActionKind::Reply {
+            (What::Reply { handle, post_id }, Duration::ZERO)
+        } else {
+            if !self.click(Some(post_id), &sel::RETWEET, None).await? {
+                return Err(NotPosted::because("the repost menu was not found"));
+            }
+            if !self.click(None, &sel::QUOTE_ITEM, None).await? && !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
+                return Err(NotPosted::because("the Quote option was not found in the menu"));
+            }
+            (What::Quote { handle, post_id }, Duration::from_secs(12))
         };
-        if self.kill.is_engaged() {
-            return Err(NotPosted::because("stopped by the kill switch before submitting"));
-        }
-        Ok(PostButton { x, y })
+        let writer = Writer { provider, d: self.d, kill: self.kill, what, text, media: 0, wait };
+        writer.write().await?;
+        writer.find_submit().await
     }
 }

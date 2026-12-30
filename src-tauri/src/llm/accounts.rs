@@ -51,7 +51,8 @@ pub fn build_provider_for_account(
             acct.config.endpoint_override.clone().unwrap_or_default(),
             acct.keychain_ref.clone(),
             secrets,
-        )),
+        )
+        .with_typed_models(&acct.config.custom_models)),
     }
 }
 
@@ -59,7 +60,7 @@ pub(crate) async fn refresh_provider_models_inner(
     state: &AppState,
     account_id: &str,
 ) -> AppResult<Vec<ModelInfo>> {
-    let acct = {
+    let mut acct = {
         let db = state.db.lock().unwrap();
         llm_repo::get_provider_account(&db, account_id)?
             .ok_or_else(|| AppError::Validation("provider account not found".into()))?
@@ -106,7 +107,13 @@ pub(crate) async fn refresh_provider_models_inner(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| AppError::Validation("no server URL is configured for this provider".into()))?;
             let p = OpenAiCompatProvider::new(acct.id.clone(), base, acct.keychain_ref.clone(), state.secrets.clone());
-            p.fetch_model_ids().await.map_err(AppError::Llm)?
+            let models = p.fetch_models().await.map_err(AppError::Llm)?;
+            let ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
+            acct = llm_repo::change_config(&state.db.lock().unwrap(), account_id, |config| {
+                config.server_models = ids.clone();
+                config.text_only_models = models.into_iter().filter(|m| m.is_text_only).map(|m| m.id).collect();
+            })?;
+            ids
         }
         ProviderType::XaiOAuth => {
             let p = XaiOAuthProvider::new(
@@ -122,11 +129,7 @@ pub(crate) async fn refresh_provider_models_inner(
     if !remote.is_empty() {
         state.remote_models.lock().unwrap().insert(acct.id.clone(), remote.clone());
     }
-    Ok(catalog::merge_catalog(
-        acct.provider_type,
-        &remote,
-        &acct.config.custom_models,
-    ))
+    Ok(catalog::models_of(&acct, &remote))
 }
 
 #[tauri::command]
@@ -145,10 +148,25 @@ pub async fn llm_connect_openai_compatible(
     api_key: Option<String>,
     models: Option<Vec<String>>,
 ) -> AppResult<ProviderAccountView> {
+    connect_openai_compatible(&state, label, base_url, api_key, models).await
+}
+
+pub(crate) async fn connect_openai_compatible(
+    state: &AppState,
+    label: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+    models: Option<Vec<String>>,
+) -> AppResult<ProviderAccountView> {
     let base = base_url.trim();
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::Validation(
             "server URL must start with http:// or https://".into(),
+        ));
+    }
+    if reqwest::Url::parse(base).is_err() {
+        return Err(AppError::Validation(
+            "This is not a complete server address. Example: http://127.0.0.1:8080/v1".into(),
         ));
     }
     let id = "openai_compatible".to_string();
@@ -167,6 +185,11 @@ pub async fn llm_connect_openai_compatible(
         llm_repo::get_provider_account(&db, &id)?
     };
     let mut cfg = existing.as_ref().map(|a| a.config.clone()).unwrap_or_default();
+    if cfg.endpoint_override.as_deref() != Some(base) {
+        cfg.server_models.clear();
+        state.remote_models.lock().unwrap().remove(&id);
+    }
+    cfg.text_only_models.clear();
     cfg.endpoint_override = Some(base.to_string());
     for m in models.unwrap_or_default() {
         let t = m.trim();
@@ -195,7 +218,7 @@ pub async fn llm_connect_openai_compatible(
         let db = state.db.lock().unwrap();
         llm_repo::upsert_provider_account(&db, &acct)?;
     }
-    sync_router_from_db(&state)?;
+    sync_router_from_db(state)?;
     let status = state
         .llm_router
         .health_check_account(&id)
@@ -215,5 +238,5 @@ pub async fn llm_connect_openai_compatible(
         llm_repo::get_provider_account(&db, &id)?
             .ok_or_else(|| AppError::Other("provider disappeared".into()))?
     };
-    Ok(to_account_view(&state, updated, &[]))
+    Ok(to_account_view(state, updated, &[]))
 }

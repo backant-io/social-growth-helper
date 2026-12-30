@@ -1,3 +1,5 @@
+import { btn, btnDanger, Modal } from "./ui";
+
 interface Props {
   jobs: string[];
   onCancel: () => void;
@@ -6,26 +8,26 @@ interface Props {
 
 export function QuitGuardModal({ jobs, onCancel, onQuit }: Props) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6" role="alertdialog" aria-modal="true" aria-label="Quit while work is running">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-[var(--bg)] p-6 shadow-xl dark:border-zinc-800">
-        <h2 className="mb-2 text-lg font-semibold">Work is still running</h2>
-        <p className="mb-3 text-sm text-zinc-600 dark:text-zinc-400">
-          Quitting stops these jobs at the next safe point and closes the X window.
-        </p>
-        <ul className="mb-4 list-disc pl-5 text-sm">
-          {jobs.map((j, i) => (
-            <li key={`${j}-${i}`}>{j}</li>
-          ))}
-        </ul>
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className="rounded-lg px-4 py-2 text-sm text-zinc-700 dark:text-zinc-300">
+    <Modal
+      title="Work is still running"
+      onClose={onCancel}
+      actions={
+        <>
+          <button type="button" data-autofocus className={btn} onClick={onCancel}>
             Keep working
           </button>
-          <button type="button" onClick={onQuit} className="rounded-lg bg-red-600 px-4 py-2 text-sm text-white">
+          <button type="button" className={btnDanger} onClick={onQuit}>
             Stop and quit
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p className="text-sm">These jobs stop, and the X window closes:</p>
+      <ul className="mt-2 list-disc pl-5 text-sm">
+        {jobs.map((job) => (
+          <li key={job}>{job}</li>
+        ))}
+      </ul>
+    </Modal>
   );
 }

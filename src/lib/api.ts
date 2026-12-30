@@ -314,7 +314,7 @@ export const api = {
     saveMock(s);
     return visible;
   },
-  async launchX(): Promise<boolean> {
+  async launchX(): Promise<void> {
     return call("browser_launch_x");
   },
   async closeX(): Promise<void> {
@@ -446,7 +446,7 @@ export const api = {
     const s = mockState();
     const custom = [...(s.providers.find((p) => p.id === "openai_compatible")?.config.custom_models ?? [])];
     for (const m of models ?? []) { const t = m.trim(); if (t && !custom.includes(t)) custom.push(t); }
-    const acct: ProviderAccountView = { id: "openai_compatible", provider_type: "openai_compatible", label: label?.trim() || "Custom / local server", billing_lane: "api", status: "connected", last_verified_at: new Date().toISOString(), last_error: null, has_secret: Boolean(apiKey?.trim()), config: { custom_models: custom, endpoint_override: base, cli_binary_path: null }, models: defaultModelsFor("openai_compatible"), personal_use_notice: null };
+    const acct: ProviderAccountView = { id: "openai_compatible", provider_type: "openai_compatible", label: label?.trim() || "Custom / local server", billing_lane: "api", status: "connected", last_verified_at: new Date().toISOString(), last_error: null, has_secret: Boolean(apiKey?.trim()), config: { custom_models: custom, endpoint_override: base, cli_binary_path: null }, models: [...custom, "local-model"].map((id) => ({ id, display_name: id, provider_type: "openai_compatible", capabilities: { vision: true, json_schema: true, streaming: false, thinking: false }, is_custom: id !== "local-model" })), personal_use_notice: null };
     s.providers = [...s.providers.filter((p) => p.id !== acct.id), acct];
     saveMock(s);
     return acct;

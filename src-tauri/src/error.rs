@@ -8,7 +8,9 @@ pub enum AppError {
     Migration(String),
     #[error("{0}")]
     Validation(String),
-    #[error("rules of engagement not acknowledged: complete the intro tour first")]
+    #[error("[ask:repeat] {0}")]
+    AskBeforeRepeat(String),
+    #[error("Finish the setup first. The app reads and posts on X only after you confirm the rules.")]
     RulesNotAcknowledged,
     #[error(transparent)]
     Secret(#[from] crate::secrets::SecretError),

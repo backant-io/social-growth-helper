@@ -1,7 +1,8 @@
 //! Plugs the Phase 2 [`LlmRouter`] into the Phase 3 [`CompletionProvider`] seam: scoring, drafting and the
 //! vision fallback all run through the user's task routes, rate guards and fallbacks (LLM-15, LLM-20).
 
-use super::catalog::merge_catalog;
+use super::catalog::models_of;
+use super::fallback::ModelProblem;
 use super::prompts::{get_active_prompt, resolve_prompt};
 use super::repo::{get_task_route, list_provider_accounts};
 use super::router::{LlmRouter, RouteOverride};
@@ -51,7 +52,7 @@ pub fn model_options(conn: &Connection) -> Vec<ModelOption> {
     accounts
         .iter()
         .flat_map(|a| {
-            merge_catalog(a.provider_type, &[], &a.config.custom_models)
+            models_of(a, &[])
                 .into_iter()
                 .map(move |m| ModelOption { value: format!("{}::{}", a.id, m.id), label: format!("{} - {}", a.label, m.label) })
         })
@@ -68,13 +69,13 @@ pub fn resolve_hint(conn: &Connection, hint: &str) -> Option<RouteOverride> {
     }
     let h = hint.to_lowercase();
     for a in &accounts {
-        let models = merge_catalog(a.provider_type, &[], &a.config.custom_models);
+        let models = models_of(a, &[]);
         if let Some(m) = models.iter().find(|m| m.id.to_lowercase() == h) {
             return Some(make(&a.id, &m.id));
         }
     }
     for a in &accounts {
-        let models = merge_catalog(a.provider_type, &[], &a.config.custom_models);
+        let models = models_of(a, &[]);
         let by_label = a.label.to_lowercase().contains(&h) || a.provider_type.as_str().contains(&h);
         if let Some(m) = models.iter().find(|m| by_label || m.id.to_lowercase().contains(&h)) {
             return Some(make(&a.id, &m.id));
@@ -88,6 +89,13 @@ impl CompletionProvider for RouterCompletion {
     fn is_configured(&self, task: TaskSlot) -> bool {
         let conn = self.db.lock().unwrap();
         get_task_route(&conn, task_type(task)).map(|r| r.provider_account_id.is_some() && r.model_id.is_some()).unwrap_or(false)
+    }
+
+    fn problem(&self, task: TaskSlot) -> Option<ModelProblem> {
+        self.router.problem(&self.db.lock().unwrap(), task_type(task)).unwrap_or_else(|e| {
+            log::warn!("could not read the state of the AI models: {e}");
+            None
+        })
     }
 
     async fn complete(&self, req: CompletionRequest) -> Result<Completion, CompletionError> {
@@ -113,8 +121,12 @@ impl CompletionProvider for RouterCompletion {
             let routed = get_task_route(&self.db.lock().unwrap(), task).ok().and_then(|r| r.temperature);
             routed.is_none_or(|t| t < floor).then_some(floor)
         });
-        let mut parts = vec![LlmContentPart::Text { text: user }];
-        parts.extend(req.images.iter().filter(|b| !b.is_empty()).map(|b| LlmContentPart::ImageBase64 { media_type: media_type(b).into(), data_base64: b.clone() }));
+        let mut parts = vec![if req.needs_images { LlmContentPart::AboutTheImages { text: user } } else { LlmContentPart::Text { text: user } }];
+        let images: Vec<LlmContentPart> = req.images.iter().filter(|b| !b.is_empty()).map(|b| LlmContentPart::ImageBase64 { media_type: media_type(b).into(), data_base64: b.clone() }).collect();
+        if !images.is_empty() && !req.image_note.is_empty() {
+            parts.push(LlmContentPart::AboutTheImages { text: req.image_note.clone() });
+        }
+        parts.extend(images);
         let llm = LlmRequest {
             task_type: task,
             model_id: String::new(),
@@ -128,6 +140,7 @@ impl CompletionProvider for RouterCompletion {
         };
         let resp = self.router.complete(&self.db, llm, override_route).await.map_err(|e| match e.kind {
             LlmErrorKind::UnsetRoute => CompletionError::NotConfigured(req.task),
+            LlmErrorKind::UnsupportedCapability if req.needs_images => CompletionError::PictureNotSeen,
             _ => CompletionError::Failed(e.to_string()),
         })?;
         let text = match (&resp.structured_json, resp.text.trim().is_empty()) {

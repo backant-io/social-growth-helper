@@ -1,24 +1,59 @@
 use super::super::{
-    classify_reqwest_error, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
+    classify_reqwest_error, kind_of_http_failure, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest,
     ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
 };
 use super::xai_oauth::{build_openai_chat_payload, parse_openai_chat_response};
 use crate::secrets::SecretsService;
 use crate::util::now_rfc3339;
 use async_trait::async_trait;
-use reqwest::Client;
-use serde_json::Value;
+use reqwest::{Client, RequestBuilder};
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+const NO_PICTURES: [&str; 10] = [
+    "image input is not supported",
+    "image inputs are not supported",
+    "images are not supported",
+    "not support image",
+    "not support vision",
+    "not a multimodal model",
+    "at most 0 image",
+    "that support image input",
+    "missing data required for image input",
+    "unknown variant `image_url`",
+];
 
 pub fn normalize_base_url(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
 }
 
+fn without_login(address: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(address) else { return address.to_string() };
+    match (url.set_username(""), url.set_password(None)) {
+        (Ok(()), Ok(())) => normalize_base_url(url.as_str()),
+        _ => address.to_string(),
+    }
+}
+
+pub struct ServerModel {
+    pub id: String,
+    pub is_text_only: bool,
+}
+
+fn server_model(raw: &Value) -> Option<ServerModel> {
+    let id = raw["id"].as_str().map(str::trim).filter(|id| !id.is_empty())?;
+    let kinds = raw["architecture"]["input_modalities"].as_array();
+    let is_text_only = raw["capabilities"]["vision"] == false || kinds.is_some_and(|kinds| !kinds.iter().any(|kind| kind == "image"));
+    Some(ServerModel { id: id.to_string(), is_text_only })
+}
+
 pub struct OpenAiCompatProvider {
     account_id: String,
-    base_url: String,
+    address: String,
+    shown_address: String,
     keychain_ref: Option<String>,
+    has_typed_models: bool,
     secrets: Arc<SecretsService>,
     client: Client,
 }
@@ -31,29 +66,41 @@ impl OpenAiCompatProvider {
         secrets: Arc<SecretsService>,
     ) -> Self {
         let client = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .build()
             .unwrap_or_else(|_| Client::new());
+        let address = normalize_base_url(&base_url.into());
         Self {
             account_id: account_id.into(),
-            base_url: normalize_base_url(&base_url.into()),
+            shown_address: without_login(&address),
+            address,
             keychain_ref,
+            has_typed_models: false,
             secrets,
             client,
         }
     }
 
+    pub fn with_typed_models(self, typed: &[String]) -> Self {
+        Self { has_typed_models: !typed.is_empty(), ..self }
+    }
+
     fn base(&self) -> Result<&str, LlmError> {
-        if self.base_url.is_empty() {
+        if self.shown_address.is_empty() {
             return Err(LlmError::new(
                 LlmErrorKind::InvalidConfig,
                 "No server URL is configured for this provider. Reconnect it with a URL.",
             ));
         }
-        Ok(&self.base_url)
+        Ok(&self.shown_address)
     }
 
-    fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.address)
+    }
+
+    fn auth(&self, rb: RequestBuilder) -> RequestBuilder {
         let Some(kref) = self.keychain_ref.as_deref().filter(|k| !k.trim().is_empty()) else {
             return rb;
         };
@@ -63,37 +110,108 @@ impl OpenAiCompatProvider {
         }
     }
 
-    pub async fn fetch_model_ids(&self) -> Result<Vec<String>, LlmError> {
-        let base = self.base()?;
-        let res = self
-            .auth(self.client.get(format!("{base}/models")).timeout(Duration::from_secs(15)))
-            .send()
-            .await
-            .map_err(|e| classify_reqwest_error(base, &e))?;
-        if !res.status().is_success() {
-            return Err(LlmError::new(
-                LlmErrorKind::ProviderDown,
-                format!("{base}/models returned HTTP {}", res.status()),
-            ));
+    async fn ask(&self, base: &str, request: RequestBuilder) -> Result<(u16, String), LlmError> {
+        let res = self.auth(request).send().await.map_err(|e| no_answer(base, &e))?;
+        let status = res.status().as_u16();
+        let text = res.text().await.map_err(|e| no_answer(base, &e))?;
+        Ok((status, text))
+    }
+
+    async fn model_list(&self, base: &str) -> Result<Option<Vec<ServerModel>>, LlmError> {
+        let (status, text) = self.ask(base, self.client.get(self.url("/models")).timeout(Duration::from_secs(15))).await?;
+        if has_no_such_path(status) {
+            return Ok(None);
         }
-        let v: Value = res
-            .json()
-            .await
-            .map_err(|e| LlmError::new(LlmErrorKind::ProviderDown, e.to_string()))?;
-        let ids = v["data"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(ids)
+        if !is_success(status) {
+            return Err(refusal(base, status, &text));
+        }
+        let body = serde_json::from_str::<Value>(&text).ok().filter(|body| body["error"].is_null()).ok_or_else(|| wrong_address(base))?;
+        let list = body.as_array().or_else(|| body["data"].as_array());
+        let has_list = list.is_some() || body["object"] == "list";
+        Ok(has_list.then(|| list.into_iter().flatten().filter_map(server_model).collect()))
+    }
+
+    pub async fn fetch_models(&self) -> Result<Vec<ServerModel>, LlmError> {
+        let base = self.base()?;
+        let models = self.model_list(base).await?.unwrap_or_default();
+        if models.is_empty() {
+            return Err(no_models(base));
+        }
+        Ok(models)
+    }
+
+    async fn check(&self) -> Result<String, LlmError> {
+        let base = self.base()?;
+        let list = self.model_list(base).await?;
+        let empty_question = self.client.post(self.url("/chat/completions")).timeout(Duration::from_secs(5)).json(&json!({}));
+        let answer = self.ask(base, empty_question).await;
+        match answer {
+            Ok((status @ (401 | 403), text)) => return Err(refusal(base, status, &text)),
+            Ok((status, text)) if list.is_none() && has_no_such_path(status) && !is_about_a_model(&text) => return Err(wrong_address(base)),
+            Err(e) if list.is_none() => return Err(e),
+            Ok(_) | Err(_) => {}
+        }
+        if list.unwrap_or_default().is_empty() && !self.has_typed_models {
+            return Err(no_models(base));
+        }
+        Ok(format!("Server reachable at {base}"))
     }
 }
 
-fn server_answers(status: reqwest::StatusCode) -> bool {
-    status.is_success() || status.as_u16() == 404 || status.as_u16() == 405
+fn is_success(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+fn has_no_such_path(status: u16) -> bool {
+    matches!(status, 404 | 405)
+}
+
+fn is_about_a_model(refusal: &str) -> bool {
+    !refusal.trim_start().starts_with('<') && refusal.to_lowercase().contains("model")
+}
+
+fn wrong_address(base: &str) -> LlmError {
+    LlmError::new(
+        LlmErrorKind::InvalidConfig,
+        format!("There is no OpenAI-compatible API at {base}. Correct the address. It usually ends with /v1."),
+    )
+}
+
+fn no_models(base: &str) -> LlmError {
+    LlmError::new(
+        LlmErrorKind::InvalidConfig,
+        format!("The server at {base} shows no models. Load a model on the server, or type the model IDs."),
+    )
+}
+
+fn no_answer(base: &str, error: &reqwest::Error) -> LlmError {
+    let found = classify_reqwest_error(base, error);
+    match found.kind {
+        LlmErrorKind::Offline => LlmError::new(found.kind, format!("No server answers at {base}. Start the server, or correct the address.")),
+        _ => found,
+    }
+}
+
+fn refusal(base: &str, status: u16, detail: &str) -> LlmError {
+    let lower = detail.to_lowercase();
+    let detail: String = detail.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+    match status {
+        401 | 403 => LlmError::new(LlmErrorKind::AuthExpired, format!("The server at {base} did not accept the API key (HTTP {status}). Enter the correct key.")),
+        429 => LlmError::new(LlmErrorKind::RateLimited, "The server rate limit was reached (429)."),
+        _ if NO_PICTURES.iter().any(|sign| lower.contains(sign)) => {
+            LlmError::new(LlmErrorKind::UnsupportedCapability, format!("The model on {base} cannot see pictures: {detail}"))
+        }
+        _ => LlmError::new(kind_of_http_failure(status, &lower), format!("{base} returned HTTP {status}: {detail}")),
+    }
+}
+
+fn health_of(kind: LlmErrorKind) -> ProviderHealth {
+    match kind {
+        LlmErrorKind::AuthExpired => ProviderHealth::Expired,
+        LlmErrorKind::Offline => ProviderHealth::Offline,
+        LlmErrorKind::InvalidConfig => ProviderHealth::Disconnected,
+        _ => ProviderHealth::Error,
+    }
 }
 
 #[async_trait]
@@ -116,96 +234,28 @@ impl LlmProvider for OpenAiCompatProvider {
     }
 
     async fn health_check(&self) -> Result<ProviderStatus, LlmError> {
-        let checked_at = now_rfc3339();
-        let base = match self.base() {
-            Ok(b) => b,
-            Err(e) => {
-                return Ok(ProviderStatus {
-                    health: ProviderHealth::Disconnected,
-                    message: e.message,
-                    checked_at,
-                    details: None,
-                })
-            }
+        let (health, message) = match self.check().await {
+            Ok(message) => (ProviderHealth::Connected, message),
+            Err(e) => (health_of(e.kind), e.message),
         };
-        match self
-            .auth(self.client.get(format!("{base}/models")).timeout(Duration::from_secs(15)))
-            .send()
-            .await
-        {
-            Ok(res) if res.status().as_u16() == 401 || res.status().as_u16() == 403 => Ok(ProviderStatus {
-                health: ProviderHealth::Expired,
-                message: "The server rejected the API key (HTTP 401/403).".into(),
-                checked_at,
-                details: None,
-            }),
-            Ok(res) if server_answers(res.status()) => {
-                Ok(ProviderStatus {
-                    health: ProviderHealth::Connected,
-                    message: format!("Server reachable at {base}"),
-                    checked_at,
-                    details: None,
-                })
-            }
-            Ok(res) => Ok(ProviderStatus {
-                health: ProviderHealth::Error,
-                message: format!("{base} returned HTTP {}", res.status()),
-                checked_at,
-                details: None,
-            }),
-            Err(e) => {
-                let err = classify_reqwest_error(base, &e);
-                Ok(ProviderStatus {
-                    health: if err.kind == LlmErrorKind::Offline {
-                        ProviderHealth::Offline
-                    } else {
-                        ProviderHealth::Error
-                    },
-                    message: err.message,
-                    checked_at,
-                    details: None,
-                })
-            }
-        }
+        Ok(ProviderStatus { health, message, checked_at: now_rfc3339(), details: None })
     }
 
     async fn complete(&self, req: &LlmRequest) -> Result<LlmRawResponse, LlmError> {
         let base = self.base()?;
         let payload = build_openai_chat_payload(req);
         let t0 = Instant::now();
-
-        let res = self
-            .auth(self.client.post(format!("{base}/chat/completions")))
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| classify_reqwest_error(base, &e))?;
-
-        let status = res.status();
-        let body: Value = res.json().await.map_err(|e| {
-            LlmError::new(LlmErrorKind::ProviderDown, format!("bad JSON from {base}: {e}"))
-        })?;
-
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(LlmError::new(
-                LlmErrorKind::AuthExpired,
-                "The server rejected the API key (HTTP 401/403).",
-            ));
+        let (status, text) = self.ask(base, self.client.post(self.url("/chat/completions")).json(&payload)).await?;
+        if !is_success(status) {
+            return Err(refusal(base, status, &text));
         }
-        if status.as_u16() == 429 {
-            return Err(LlmError::new(
-                LlmErrorKind::RateLimited,
-                "The server rate limit was reached (429).",
-            ));
+        let body: Value = serde_json::from_str(&text)
+            .map_err(|e| LlmError::new(LlmErrorKind::ProviderDown, format!("bad JSON from {base}: {e}")))?;
+        let answer = parse_openai_chat_response(&body, t0.elapsed().as_millis() as u64)?;
+        if answer.text.trim().is_empty() {
+            return Err(LlmError::new(LlmErrorKind::ProviderDown, format!("The server at {base} gave an empty answer.")));
         }
-        if !status.is_success() {
-            return Err(LlmError::new(
-                LlmErrorKind::ProviderDown,
-                format!("{base} HTTP {status}: {body}"),
-            ));
-        }
-
-        parse_openai_chat_response(&body, t0.elapsed().as_millis() as u64)
+        Ok(answer)
     }
 }
 
@@ -284,6 +334,17 @@ mod tests {
         p.complete(&req()).await.unwrap();
         let (line_auth, _) = rx.recv().unwrap();
         assert!(line_auth.contains("Bearer sk-local"), "{line_auth}");
+    }
+
+    #[tokio::test]
+    async fn a_login_in_the_address_goes_to_the_server_and_never_into_a_message() {
+        let (base, rx) = serve_once(r#"{"choices":[{"message":{"content":""}}]}"#);
+        let address = base.replace("http://", "http://user:hunter-pass@");
+        let p = OpenAiCompatProvider::new("acc", address, None, test_secrets());
+        let refused = p.complete(&req()).await.unwrap_err().message;
+        assert_eq!(refused, format!("The server at {base} gave an empty answer."));
+        let (line_auth, _) = rx.recv().unwrap();
+        assert!(line_auth.contains("Basic dXNlcjpodW50ZXItcGFzcw=="), "{line_auth}");
     }
 
     #[tokio::test]

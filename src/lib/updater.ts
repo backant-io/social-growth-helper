@@ -25,7 +25,7 @@ export async function checkForAppUpdate(): Promise<UpdateStatus> {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     // No release yet / offline — keep calm, not a hard failure for day-to-day use.
-    if (/not found|404|failed to fetch|error sending request|no release/i.test(message)) {
+    if (/not found|404|failed to fetch|error sending request|no release|valid release json/i.test(message)) {
       return { kind: "up-to-date" };
     }
     return { kind: "error", message };

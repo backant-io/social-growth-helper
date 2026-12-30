@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { UnknownResultPanel } from "../components/UnknownResultPanel";
-import { listen } from "../lib/api";
+import { btn, btnDanger, Modal } from "../components/ui";
+import { errorText } from "../lib/errors";
+import { setAlsoLike, useAlsoLike } from "./alsoLike";
 import { p3 } from "./api";
-import { enqueueGeneration } from "./genQueue";
 import { charInfo, publishLine } from "./logic";
-import { enqueueSend, waitUntilDraftSettles } from "./sendQueue";
-import type { DraftView, QueueItem } from "./types";
+import { changeReply, openReply, sendReply, showEarlierText, skipReply, textOf, typeReply, useReply, waitsForDraft, writeReply } from "./replies";
+import type { DraftView, ModelProblem, QueueItem } from "./types";
 import { muted, Notice } from "./ui";
 
 interface Props {
@@ -18,26 +18,28 @@ interface Props {
   openDraft?: () => Promise<DraftView>;
   /** False leaves the box empty until the user asks for a draft. */
   autoDraft?: boolean;
+  isOwnPost?: boolean;
+  skipHasUndo?: boolean;
+  onModelProblem?: (problem: ModelProblem) => void;
 }
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const quiet = "rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50";
+const likeSwitch =
+  "relative h-4 w-7 shrink-0 appearance-none rounded-full bg-zinc-400 transition-colors before:absolute before:top-0.5 before:left-0.5 before:size-3 before:rounded-full before:bg-white before:transition-transform checked:bg-zinc-950 checked:before:translate-x-3 dark:bg-zinc-600 dark:checked:bg-zinc-50 dark:checked:before:bg-zinc-950";
 
 /** The reply that sits under a post card: pre-filled, editable in place, one control for a fresh version. */
-export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true }: Props) {
+export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, autoDraft = true, isOwnPost = false, skipHasUndo = false, onModelProblem }: Props) {
   const evalId = item.evaluation_id;
   const openRef = useRef(openDraft);
   openRef.current = openDraft;
   const open = useCallback(() => (openRef.current ? openRef.current() : p3.draftOpen(evalId)), [evalId]);
-  const [draft, setDraft] = useState<DraftView | null>(null);
-  const [text, setText] = useState(item.draft_text ?? "");
-  const [generating, setGenerating] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
+  const reply = useReply(evalId);
+  const { draft, error, saveProblem } = reply;
+  const text = textOf(reply, item.draft_text);
+  const alsoLike = useAlsoLike();
   const [near, setNear] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const started = useRef(false);
-  const dirty = useRef(false);
 
   useEffect(() => {
     const el = root.current;
@@ -51,137 +53,40 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
     return () => io.disconnect();
   }, [near]);
 
-  const fresh = useCallback(
-    async (d: DraftView, instruction: string | null) => {
-      setGenerating(true);
-      setError(null);
-      try {
-        const known = new Set(d.variants.map((v) => v.id));
-        let updated = await enqueueGeneration(() => p3.draftGenerate(d.id, instruction, null));
-        const added = updated.variants.find((v) => !known.has(v.id));
-        if (added && updated.edited_text !== added.text) updated = await p3.draftSelectVariant(updated.id, added.id);
-        setDraft(updated);
-        setText(updated.edited_text);
-        dirty.current = false;
-        setWarnings([]);
-      } catch (e) {
-        setError(message(e));
-      } finally {
-        setGenerating(false);
-      }
-    },
-    [],
-  );
-
   useEffect(() => {
     if (!near || started.current) return;
     started.current = true;
-    void (async () => {
-      try {
-        const d = await open();
-        setDraft(d);
-        const existing = (d.edited_text || item.draft_text || "").trim();
-        if (existing) {
-          setText(d.edited_text || item.draft_text || "");
-        } else if (d.variants.length > 0) {
-          const v = await p3.draftSelectVariant(d.id, d.variants[0].id);
-          setDraft(v);
-          setText(v.edited_text);
-        } else if (canDraft && autoDraft) {
-          await fresh(d, null);
-        }
-      } catch (e) {
-        setError(message(e));
-      }
-    })();
-  }, [near, open, item.draft_text, canDraft, autoDraft, fresh]);
-
-  useEffect(() => {
-    const off = listen<{ draft_id: string }>("publish:update", (payload) => {
-      if (!draft || payload.draft_id !== draft.id) return;
-      void p3
-        .draftGet(draft.id)
-        .then((d) => {
-          setDraft(d);
-          setSending(d.status === "queued_for_publish" || d.status === "publishing");
-          onChanged();
-        })
-        .catch(() => undefined);
-    });
-    return () => void off.then((f) => f());
-  }, [draft, onChanged]);
+    void openReply(evalId, open, { shown: item.draft_text, canWrite: canDraft && autoDraft, onModelProblem });
+  }, [near, evalId, open, item.draft_text, canDraft, autoDraft, onModelProblem]);
 
   const replyInstead = async () => {
     if (!draft) return;
-    setError(null);
     try {
-      setDraft(await p3.draftSetMode(draft.id, "reply"));
+      changeReply(evalId, { draft: await p3.draftSetMode(draft.id, "reply"), error: null });
     } catch (e) {
-      setError(message(e));
+      changeReply(evalId, { error: errorText(e) });
     }
   };
 
-  const regenerate = async () => {
-    const d = draft ?? (await open().catch(() => null));
-    if (d) await fresh(d, "regenerate");
-  };
+  const regenerate = () => (draft ? writeReply(evalId, open, { shown: text, instruction: "regenerate", onModelProblem }) : openReply(evalId, open, { shown: item.draft_text, canWrite: true, onModelProblem }));
 
-  const save = () => {
-    if (!draft || !dirty.current) return;
-    dirty.current = false;
-    void p3.draftSaveEdit(draft.id, text).then(setDraft).catch(() => undefined);
-  };
-
-  const send = async () => {
-    const body = text.trim();
-    if (!body) return;
-    setError(null);
-    if (!draft) {
-      setDraft(await open().catch((e: unknown) => (setError(message(e)), null)));
-      return;
-    }
-    const d = draft;
-    setSending(true);
-    try {
-      await enqueueSend(async () => {
-        const saved = await p3.draftSaveEdit(d.id, body);
-        setDraft(saved);
-        const found = await p3.draftCheck(d.id);
-        setWarnings(found);
-        if (charInfo(body).over) return;
-        await p3.publishDraft(d.id, body, d.kind);
-        onChanged();
-        await waitUntilDraftSettles(d.id, () => p3.draftGet(d.id));
-        setDraft(await p3.draftGet(d.id));
-        onChanged();
-      });
-      setSending(false);
-    } catch (e) {
-      setError(message(e));
-      setSending(false);
-    }
-  };
-
-  const decided = async (draftId: string, answer: "on_x" | "not_on_x") => {
-    const after = await p3.draftGet(draftId);
-    setDraft(after);
-    onChanged();
-    if (answer === "not_on_x" && undecided) await send();
-  };
+  const send = () => sendReply(evalId, { text: text.trim(), mode: quoting ? "quote" : "reply", alsoLike: canLike && alsoLike }, open, onChanged);
 
   const status = draft?.status ?? item.draft_status;
   const sent = status === "published";
-  const busy = sending || status === "queued_for_publish" || status === "publishing";
+  const busy = reply.isSending || status === "queued_for_publish" || status === "publishing";
   const info = charInfo(text);
-  const undecided = status === "unconfirmed";
-  const unknown = draft?.unknown_result ?? null;
   const line = publishLine(status, draft ? draft.error_message : item.draft_error);
   const url = draft?.published_url ?? item.draft_published_url;
 
   const quoting = draft?.kind === "quote";
+  const canLike = !quoting && !isOwnPost;
+  const generating = reply.writingFrom !== null;
   const noun = quoting ? "quote" : "reply";
 
   const near280 = info.count > 240;
+  const canUndo = reply.earlier.length > 0 && !(busy || sent);
+  const canSend = !(busy || sent || waitsForDraft(reply) || !text.trim() || info.over);
 
   return (
     <div ref={root} className="space-y-2">
@@ -193,13 +98,20 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
           id={`reply-${evalId}`}
           rows={2}
           value={text}
-          disabled={busy || sent || undecided}
-          placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Post your ${noun}, or assign a reply model in Settings to draft one.`}
-          onChange={(e) => {
-            dirty.current = true;
-            setText(e.target.value);
+          disabled={busy || sent}
+          placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Write your ${noun}`}
+          onChange={(e) => typeReply(evalId, e.target.value, open)}
+          onKeyDown={(e) => {
+            if (!(e.metaKey || e.ctrlKey)) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (canSend) void send();
+            }
+            if (e.key === "z" && canUndo && text === (draft?.initial_text ?? "")) {
+              e.preventDefault();
+              showEarlierText(evalId, text, open);
+            }
           }}
-          onBlur={save}
           className="block w-full resize-none bg-transparent text-[15px] leading-[1.35] outline-none placeholder:text-zinc-500 disabled:opacity-70"
           style={{ fieldSizing: "content", minHeight: "2.75rem" } as CSSProperties}
         />
@@ -209,9 +121,9 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
               <button
                 type="button"
                 onClick={() => void regenerate()}
-                disabled={generating || busy || undecided || !canDraft}
+                disabled={generating || busy || !canDraft}
                 aria-label={`Write a new ${noun}`}
-                title={canDraft ? `Write a new ${noun}` : "Assign a reply model in Settings"}
+                title={canDraft ? `Write a new ${noun}` : "Connect an AI in Settings first"}
                 className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={generating ? "animate-spin" : ""} aria-hidden="true">
@@ -220,18 +132,24 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
                 </svg>
               </button>
             )}
+            {canUndo && (
+              <button type="button" onClick={() => showEarlierText(evalId, text, open)} title="Show the text before this one" className={quiet}>
+                Undo
+              </button>
+            )}
             {!sent && quoting && (
-              <button type="button" data-testid="quote-cancel" onClick={() => void replyInstead()} disabled={busy || undecided} className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50">
+              <button type="button" data-testid="quote-cancel" onClick={() => void replyInstead()} disabled={busy} className={quiet}>
                 Reply instead
               </button>
             )}
             {!sent && (
               <button
                 type="button"
-                onClick={() => onDismiss("other")}
+                onClick={() => (skipHasUndo ? onDismiss("other") : skipReply(evalId, item.draft_text, () => onDismiss("other")))}
+                disabled={busy}
                 aria-label="Skip this post"
-                title="Skip this post"
-                className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
+                title={busy ? "Your reply goes out now" : "Skip this post"}
+                className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
                   <path d="M6 6l12 12M18 6 6 18" />
@@ -240,26 +158,40 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
             )}
           </div>
           <div className="flex items-center gap-3">
+            {canLike && !busy && !sent && (
+              <label className={`flex items-center gap-2 text-xs ${muted}`}>
+                <input type="checkbox" role="switch" className={likeSwitch} checked={alsoLike} onChange={(e) => setAlsoLike(e.target.checked)} />
+                Like the post too
+              </label>
+            )}
             {near280 && <span className={`text-xs tabular-nums ${info.over ? "text-rose-600 dark:text-rose-400" : muted}`}>{280 - info.count}</span>}
-            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={busy || sent || undecided || generating || !text.trim() || info.over} onClick={() => void send()}>
+            <button type="button" className="rounded-full bg-zinc-950 px-4 py-1.5 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-zinc-50 dark:text-zinc-950" disabled={!canSend} onClick={() => void send()}>
               {sent ? "Sent" : busy ? "Sending" : quoting ? "Quote" : "Reply"}
             </button>
           </div>
         </div>
       </div>
 
-      {warnings.length > 0 && <Notice tone="warn">{warnings.join(" ")}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
-      {line && line.action && (
+      {saveProblem && !error && (
+        <Notice tone="error">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{saveProblem}</span>
+            <button type="button" className={btn} onClick={() => typeReply(evalId, text, open)}>
+              Try again
+            </button>
+          </div>
+        </Notice>
+      )}
+      {line && line.action && !error && (
         <div className="flex items-center gap-3 text-sm">
           <span className={muted}>{line.reason ? `${line.text}: ${line.reason}` : line.text}</span>
-          <button type="button" data-testid="publish-retry" className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-bold hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800" disabled={busy || generating || !text.trim() || info.over} onClick={() => void send()}>
+          <button type="button" data-testid="publish-retry" className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-bold hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800" disabled={!canSend} onClick={() => void send()}>
             {line.action}
           </button>
         </div>
       )}
-      {unknown && draft && <UnknownResultPanel result={unknown} draftId={draft.id} onDecided={(answer) => decided(draft.id, answer)} onDiscard={() => p3.draftDiscard(draft.id, null).then(onChanged).catch((e) => setError(message(e)))} />}
-      {line && !line.action && !sent && !unknown && (
+      {line && !line.action && !sent && (
         <p aria-live="polite" className={`text-sm ${muted}`}>
           {line.text}
         </p>
@@ -273,6 +205,31 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
             </a>
           )}
         </p>
+      )}
+      {reply.isAskingToSkip && (
+        <Modal
+          title="Skip this post?"
+          onClose={() => changeReply(evalId, { isAskingToSkip: false })}
+          actions={
+            <>
+              <button type="button" data-autofocus className={btn} onClick={() => changeReply(evalId, { isAskingToSkip: false })}>
+                Back
+              </button>
+              <button
+                type="button"
+                className={btnDanger}
+                onClick={() => {
+                  changeReply(evalId, { isAskingToSkip: false });
+                  onDismiss("other");
+                }}
+              >
+                Skip
+              </button>
+            </>
+          }
+        >
+          <p className={`text-sm ${muted}`}>The text of your reply is deleted.</p>
+        </Modal>
       )}
     </div>
   );

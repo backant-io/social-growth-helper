@@ -96,6 +96,14 @@ pub fn insert_draft(conn: &Connection, profile_id: &str, d: &InsightDraft, sampl
     Ok((n > 0).then_some(id))
 }
 
+pub fn raised_before(conn: &Connection, profile_id: &str, prefix: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT substr(dedupe_key, length(?2) + 1) FROM learning_insights WHERE profile_id = ?1 AND substr(dedupe_key, 1, length(?2)) = ?2",
+    )?;
+    let raised = stmt.query_map([profile_id, prefix], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(raised)
+}
+
 const COLS: &str = "id, cycle_date, category, hypothesis, evidence_json, confidence, proposed_patch_json, original_patch_json, status,
                     decided_at, created_at, sample_size, low_confidence, applied_version, source";
 

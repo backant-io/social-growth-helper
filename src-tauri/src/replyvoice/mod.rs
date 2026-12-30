@@ -64,7 +64,7 @@ mod tests {
     }
 
     fn req<'a>(style: &'a StyleContext, quote: bool) -> GenRequest<'a> {
-        GenRequest { quote, handle: "naval", post_text: "post", max_chars: 280, style, instruction: Instruction::Fresh, current: None, angle: None, model_hint: None, context: None, why_working: None }
+        GenRequest { quote, handle: "naval", post_text: "post", max_chars: 280, style, instruction: Instruction::Fresh, current: None, angle: None, model_hint: None, context: None, why_working: None, media: &[], image: None }
     }
 
     #[test]

@@ -1,4 +1,5 @@
-use super::repo::{self, QueueItem, SessionParams, SessionView};
+use super::history::{self, SessionView};
+use super::repo::{self, QueueItem, SessionParams};
 use super::session::{run_session, ActivityPause, ScoutEnv};
 use crate::control::{EventSink, StopSignal};
 use crate::error::{AppError, AppResult};
@@ -29,7 +30,7 @@ fn now_unix() -> i64 {
 pub fn scout_status(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppResult<ScoutStatus> {
     let db = state.db.lock().unwrap();
     let running = p3.scout.lock().unwrap().as_ref().map(|s| s.session_id.clone());
-    Ok(ScoutStatus { running: running.is_some(), session_id: running, threshold: repo::get_threshold(&db)?, last_params: repo::last_params(&db)?, recent: repo::recent_sessions(&db, &state.profile_id, 5)? })
+    Ok(ScoutStatus { running: running.is_some(), session_id: running, threshold: repo::get_threshold(&db)?, last_params: repo::last_params(&db)?, recent: history::recent_sessions(&db, &state.profile_id, 5)? })
 }
 
 #[tauri::command]
@@ -46,7 +47,7 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
         return Err(AppError::Validation("Everything is paused (kill switch on). Resume it before scouting.".into()));
     }
     if matches!(params.feed_source.as_str(), "watchlist" | "both") && crate::phase3::get_watchlist(&state.db.lock().unwrap()).is_empty() {
-        return Err(AppError::Validation("Add accounts to your watchlist in Settings first.".into()));
+        return Err(AppError::Validation("You watch no profiles yet. Select Watch in Discover > Profiles first.".into()));
     }
     // Background Scout seeds from x-default; without a usable auth_token it would empty-queue as logged_out.
     crate::commands::require_usable_x_login(&app, &state).await?;
@@ -93,8 +94,6 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
             idle_poll_ms: 1000,
             pause_ms: (1800, 3600),
             relaunch: Some(&relauncher),
-            // Status pages open as background tabs, which only stay out of sight in the headless Scout browser.
-            reply_reads: if background { super::replies::REPLY_READS_PER_SESSION } else { 0 },
             activity_pause: if background { ActivityPause::ManualOnly } else { ActivityPause::PageInput },
         };
         run_session(&env, &sid, &params).await;

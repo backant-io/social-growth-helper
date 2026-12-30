@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isLocked, isSetupSkipped, markSetupSkipped, clearSetupSkipped, needsSetup } from "./setupSkip";
 import { popoverPosition } from "./Spotlight";
-import { TOUR_STEPS } from "./tourSteps";
 
 describe("skip setup", () => {
   it("unlocks the screens without acknowledging the rules", () => {
@@ -22,14 +21,6 @@ describe("skip setup", () => {
 });
 
 describe("interactive tour", () => {
-  it("points every step at a real UI element and screen", () => {
-    for (const s of TOUR_STEPS) {
-      expect(s.target).toMatch(/^(nav-[a-z]+|main)$/);
-      expect(s.section).toBeTruthy();
-    }
-    expect(new Set(TOUR_STEPS.map((s) => s.target)).size).toBeGreaterThanOrEqual(6);
-  });
-
   it("places the coach mark beside the target, below it, or centred", () => {
     const view = { w: 1100, h: 780 };
     const side = popoverPosition({ top: 100, left: 10, width: 200, height: 40 }, view, 240);

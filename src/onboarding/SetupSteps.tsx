@@ -1,29 +1,28 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { btn, btnGhost, btnPrimary } from "../components/ui";
+import { useState, type ReactNode } from "react";
+import { NotRead } from "../components/ReadFailure";
+import { btnGhost, btnPrimary, danger, field, muted } from "../components/ui";
 import { api } from "../lib/api";
-import { useOnlineStatus } from "../lib/errors";
-import type { BrowserInfo, ProviderAccountView, StyleGuide, TaskModelRoute } from "../lib/types";
-import { BrowserPanel } from "../pages/SettingsPage";
-import { ModelsPanel } from "../pages/ModelsPanel";
-import { browserHint, providerHint, SETUP_STEP_COPY, type SetupHint } from "./tourSteps";
+import { errorText, useOnlineStatus } from "../lib/errors";
+import { useSetupBrowser } from "../lib/useBrowser";
+import { useLoaded } from "../lib/useLoaded";
+import { loadModels, ModelsPanel } from "../pages/ModelsPanel";
+import { DifferentBrowser } from "../pages/settings/BrowserPanel";
+import { saveGuide, useGuideForm } from "../pages/voice/useGuideForm";
+import { StepFooter, StepTitle } from "./StepFrame";
+import { browserHint, providerHint, SETUP_STEP_COPY, type SetupHint, type SetupKind } from "./tourSteps";
 
-type SetupKind = keyof typeof SETUP_STEP_COPY;
-
-interface Props {
-  kind: SetupKind;
-  rulesAcknowledged: boolean;
+interface StepProps {
   onBack: () => void;
   onNext: () => void;
-  finish?: boolean;
 }
 
-function Frame({ kind, hint, onBack, onNext, finish, children }: { kind: SetupKind; hint: SetupHint | null; onBack: () => void; onNext: () => void; finish?: boolean; children: ReactNode }) {
+function Frame({ kind, hint, onBack, buttons, children }: { kind: SetupKind; hint?: SetupHint; onBack: () => void; buttons: ReactNode; children?: ReactNode }) {
   const copy = SETUP_STEP_COPY[kind];
   return (
     <div className="flex h-full flex-col">
-      <h2 className="mb-2 text-xl font-semibold">{copy.title}</h2>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">{copy.intro}</p>
+      <StepTitle>{copy.title}</StepTitle>
+      <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto p-1">
+        <p className={`text-sm ${muted}`}>{copy.intro}</p>
         {hint && (
           <p role="status" data-testid="setup-hint" className={`text-sm ${hint.done ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
             {hint.text}
@@ -31,122 +30,129 @@ function Frame({ kind, hint, onBack, onNext, finish, children }: { kind: SetupKi
         )}
         {children}
       </div>
-      <div className="mt-4 flex justify-between border-t border-zinc-200 pt-4 dark:border-zinc-800">
-        <button type="button" onClick={onBack} className={btnGhost}>
-          Back
-        </button>
-        <button type="button" onClick={onNext} className={btnPrimary}>
-          {finish ? "Finish setup" : hint?.done ? "Next" : "Skip for now"}
-        </button>
-      </div>
+      <StepFooter onBack={onBack}>{buttons}</StepFooter>
     </div>
   );
 }
 
-function StyleGuideForm({ onSaved }: { onSaved: (g: StyleGuide) => void }) {
-  const [guide, setGuide] = useState<StyleGuide | null>(null);
-  const [prose, setProse] = useState("");
+function SkipButton({ onNext }: { onNext: () => void }) {
+  return (
+    <button type="button" onClick={onNext} className={btnGhost}>
+      Skip for now
+    </button>
+  );
+}
+
+function NextButton({ onNext }: { onNext: () => void }) {
+  return (
+    <button type="button" onClick={onNext} className={btnPrimary}>
+      Next
+    </button>
+  );
+}
+
+function Problem({ text }: { text: string }) {
+  return (
+    <p role="alert" className={`text-sm ${danger}`}>
+      {text}
+    </p>
+  );
+}
+
+function BrowserStep({ rulesAcknowledged, onBack, onNext }: StepProps & { rulesAcknowledged: boolean }) {
+  const browser = useSetupBrowser();
+  const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    api.styleGetActiveGuide().then((g) => {
-      setGuide(g);
-      setProse(g.free_text_guide);
-    });
-  }, []);
-
-  const save = async () => {
-    if (!guide) return;
+  const info = browser.value;
+  const problem = info?.x_logged_in ? null : error;
+  const open = async () => {
     setBusy(true);
     setError(null);
     try {
-      const saved = await api.styleSaveGuideVersion({
-        free_text_guide: prose,
-        learned_rules: guide.learned_rules,
-        banned_patterns: guide.banned_patterns,
-        max_reply_chars: guide.max_reply_chars,
-        emoji_policy: guide.emoji_policy,
-        hashtag_policy: guide.hashtag_policy,
-        note: "Saved during first-run setup",
-      });
-      setGuide(saved);
-      onSaved(saved);
+      await api.launchX();
+      await browser.reload();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
   };
-
-  return (
-    <div className="space-y-2">
-      <label className="block text-sm font-medium">
-        Style guide
-        <textarea
-          aria-label="Style guide"
-          rows={6}
-          className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-          value={prose}
-          onChange={(e) => setProse(e.target.value)}
-        />
-      </label>
-      {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-      <button
-        type="button"
-        onClick={save}
-        disabled={busy || !guide || !prose.trim()}
-        className={btn}
-      >
-        Save style guide
+  const buttons = info?.x_logged_in ? (
+    <NextButton onNext={onNext} />
+  ) : (
+    <>
+      <SkipButton onNext={onNext} />
+      <button type="button" className={btnPrimary} disabled={isBusy || !info?.install || !rulesAcknowledged} onClick={() => void open()}>
+        Open the X window
       </button>
-    </div>
+    </>
+  );
+  return (
+    <Frame kind="browser" hint={browser.error || problem ? undefined : browserHint(info, rulesAcknowledged)} onBack={onBack} buttons={buttons}>
+      {browser.error && <NotRead what="the state of the X window" {...browser} />}
+      {problem && <Problem text={problem} />}
+      {info && <DifferentBrowser info={info} browser={browser} />}
+    </Frame>
   );
 }
 
-export function SetupStep({ kind, rulesAcknowledged, onBack, onNext, finish }: Props) {
+function ProvidersStep({ onBack, onNext }: StepProps) {
   const offline = !useOnlineStatus();
-  const [providers, setProviders] = useState<ProviderAccountView[]>([]);
-  const [routes, setRoutes] = useState<TaskModelRoute[]>([]);
-  const [info, setInfo] = useState<BrowserInfo | null>(null);
-  const [styleSaved, setStyleSaved] = useState<StyleGuide | null>(null);
+  const models = useLoaded(loadModels);
+  const hint = models.value ? providerHint(models.value.providers, models.value.routes) : undefined;
+  return (
+    <Frame kind="providers" hint={hint} onBack={onBack} buttons={hint?.done ? <NextButton onNext={onNext} /> : <SkipButton onNext={onNext} />}>
+      {models.value && !models.error ? <ModelsPanel compact {...models.value} offline={offline} onChanged={models.reload} /> : <NotRead what="your AI models" {...models} />}
+    </Frame>
+  );
+}
 
-  const loadLlm = useCallback(async () => {
-    const [p, r] = await Promise.all([api.llmListProviders(), api.llmListTaskRoutes()]);
-    setProviders(p);
-    setRoutes(r);
-  }, []);
+function StyleStep({ onBack, onNext }: StepProps) {
+  const guide = useGuideForm();
+  const [isBusy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { value: form, isChanged } = guide;
+  const saveAndContinue = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (isChanged) await guide.save((next) => saveGuide(next, "From the setup"));
+      onNext();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const buttons = (
+    <>
+      {!isChanged && <SkipButton onNext={onNext} />}
+      {form && (
+        <button type="button" className={btnPrimary} disabled={isBusy || !form.free_text_guide.trim()} onClick={() => void saveAndContinue()}>
+          Save and continue
+        </button>
+      )}
+    </>
+  );
+  return (
+    <Frame kind="style" onBack={onBack} buttons={buttons}>
+      {form ? (
+        <textarea aria-label="How you write" rows={6} className={`${field} py-2`} value={form.free_text_guide} onChange={(e) => guide.edit({ free_text_guide: e.target.value })} />
+      ) : (
+        <NotRead what="your voice" {...guide} />
+      )}
+      {error && <Problem text={error} />}
+    </Frame>
+  );
+}
 
-  useEffect(() => {
-    if (kind === "providers") void loadLlm();
-    if (kind !== "browser") return;
-    const poll = () => void api.browserInfo().then(setInfo);
-    poll();
-    const timer = setInterval(poll, 2000);
-    return () => clearInterval(timer);
-  }, [kind, loadLlm]);
-
-  if (kind === "browser") {
-    return (
-      <Frame kind={kind} hint={browserHint(info, rulesAcknowledged)} onBack={onBack} onNext={onNext} finish={finish}>
-        <BrowserPanel rulesAcknowledged={rulesAcknowledged} />
-      </Frame>
-    );
+export function SetupStep({ kind, rulesAcknowledged, ...step }: StepProps & { kind: SetupKind; rulesAcknowledged: boolean }) {
+  switch (kind) {
+    case "browser":
+      return <BrowserStep rulesAcknowledged={rulesAcknowledged} {...step} />;
+    case "providers":
+      return <ProvidersStep {...step} />;
+    case "style":
+      return <StyleStep {...step} />;
   }
-  if (kind === "providers") {
-    return (
-      <Frame kind={kind} hint={providerHint(providers)} onBack={onBack} onNext={onNext} finish={finish}>
-        <ModelsPanel compact providers={providers} routes={routes} offline={offline} onChanged={loadLlm} />
-      </Frame>
-    );
-  }
-  if (kind === "style") {
-    const hint = styleSaved ? { done: true, text: `Saved style guide v${styleSaved.version}.` } : null;
-    return (
-      <Frame kind={kind} hint={hint} onBack={onBack} onNext={onNext} finish={finish}>
-        <StyleGuideForm onSaved={setStyleSaved} />
-      </Frame>
-    );
-  }
-  return null;
 }

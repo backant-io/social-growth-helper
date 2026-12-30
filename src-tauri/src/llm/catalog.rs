@@ -1,5 +1,6 @@
 //! Model catalogue per provider, live API refresh, and custom model ID support (LLM-16).
 
+use super::repo::ProviderAccount;
 use super::{ProviderCapabilities, ProviderType};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -124,6 +125,28 @@ pub fn merge_catalog(
     }
 
     out
+}
+
+pub fn models_of(account: &ProviderAccount, live_ids: &[String]) -> Vec<ModelInfo> {
+    let config = &account.config;
+    let known_ids = if live_ids.is_empty() { &config.server_models } else { live_ids };
+    let mut models = merge_catalog(account.provider_type, known_ids, &config.custom_models);
+    for model in &mut models {
+        model.capabilities = capabilities_of(account, &model.id, model.capabilities);
+    }
+    if account.provider_type == ProviderType::OpenAiCompatible {
+        models.sort_by_key(|m| !config.custom_models.contains(&m.id));
+    }
+    models
+}
+
+pub fn sees_pictures(account: &ProviderAccount, model_id: &str) -> bool {
+    capabilities_of(account, model_id, infer_capabilities(account.provider_type, model_id)).vision
+}
+
+fn capabilities_of(account: &ProviderAccount, model_id: &str, known: ProviderCapabilities) -> ProviderCapabilities {
+    let is_text_only = account.config.text_only_models.iter().any(|id| id == model_id);
+    ProviderCapabilities { vision: known.vision && !is_text_only, ..known }
 }
 
 pub fn infer_capabilities(provider_type: ProviderType, model_id: &str) -> ProviderCapabilities {

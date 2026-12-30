@@ -4,7 +4,7 @@ import type { ProviderAccountView, TaskModelRoute, TaskType } from "../lib/types
 import { TASK_METAS } from "../lib/types";
 import { ModelPicker, type ModelSelection } from "./ModelPicker";
 import { saveRouteSelection } from "./modelRoute";
-import { btn, btnPrimary, muted } from "./ui";
+import { btn, btnGhost, btnPrimary, muted } from "./ui";
 
 interface Props {
   taskType: TaskType;
@@ -16,7 +16,7 @@ interface Props {
 }
 
 const COMPACT_NEED: Partial<Record<TaskType, string>> = {
-  ogc_generation: "generate examples",
+  ogc_generation: "draft posts",
   reply_drafting: "draft replies",
   format_extraction: "pick posts",
 };
@@ -44,8 +44,8 @@ export function UnsetRouteGuard({ taskType, providers, route, onAssigned, onGoTo
     }
   };
 
-  const primary = compact ? "font-medium text-zinc-950 underline-offset-2 hover:underline dark:text-zinc-50" : btnPrimary;
-  const secondary = compact ? `${muted} underline-offset-2 hover:underline` : btn;
+  const primary = compact ? btn : btnPrimary;
+  const secondary = compact ? btnGhost : btn;
   const actions = (
     <div className={`flex flex-wrap items-center gap-2 ${compact ? "" : "mt-3"}`}>
       {connected.length === 0 ? (
@@ -90,7 +90,7 @@ export function UnsetRouteGuard({ taskType, providers, route, onAssigned, onGoTo
 
   return (
     <div role="region" aria-label={`Model required for ${meta.label}`} className="border-l-2 border-zinc-950 py-1 pl-4 text-sm dark:border-zinc-100">
-      <div className="font-medium">{meta.label} needs an AI model</div>
+      <div className="font-medium">{meta.label}: no AI model yet</div>
       <p className={`mt-0.5 text-xs ${muted}`}>{meta.description}</p>
       {actions}
       {picker}

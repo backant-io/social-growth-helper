@@ -1,6 +1,7 @@
 use super::super::BrowserError;
 use super::ChromeCdpDriver;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,11 +14,16 @@ pub(super) fn is_stale_page_session(err: &BrowserError) -> bool {
     }
 }
 
+fn can_run_again(method: &str, err: &BrowserError) -> bool {
+    let maybe_done_already = matches!(err, BrowserError::PageSessionLost(_));
+    is_stale_page_session(err) || (maybe_done_already && !method.starts_with("Input."))
+}
+
 impl ChromeCdpDriver {
     pub(super) async fn page_call(&self, method: &str, params: Value) -> Result<Value, BrowserError> {
         match self.page_call_once(method, params.clone()).await {
             Ok(v) => Ok(v),
-            Err(e) if is_stale_page_session(&e) => {
+            Err(e) if can_run_again(method, &e) => {
                 log::warn!("CDP page session stale on {method} ({e}); reattaching");
                 self.reattach_page_session().await?;
                 self.page_call_once(method, params).await
@@ -34,7 +40,7 @@ impl ChromeCdpDriver {
     ) -> Result<Value, BrowserError> {
         match self.page_call_once_with_timeout(method, params.clone(), timeout).await {
             Ok(v) => Ok(v),
-            Err(e) if is_stale_page_session(&e) => {
+            Err(e) if can_run_again(method, &e) => {
                 log::warn!("CDP page session stale on {method} ({e}); reattaching");
                 self.reattach_page_session().await?;
                 self.page_call_once_with_timeout(method, params, timeout).await
@@ -82,11 +88,7 @@ impl ChromeCdpDriver {
             .as_str()
             .ok_or_else(|| BrowserError::Other("reattach attachToTarget returned no sessionId".into()))?
             .to_string();
-        if let Some(over) = &l.ua_override {
-            session
-                .send("Emulation.setUserAgentOverride", over.clone(), Some(&page_session))
-                .await?;
-        }
+        Self::prepare_page(&session, &page_session, l.ua_override.as_ref(), l.skip_workers.load(Ordering::SeqCst)).await?;
         *l.page_session.lock().unwrap() = page_session;
         *self.world.lock().unwrap() = None;
         Ok(())
@@ -119,6 +121,13 @@ mod tests {
         assert!(!is_stale_page_session(&BrowserError::Disconnected));
     }
 
+    #[test]
+    fn a_click_that_chrome_maybe_did_is_never_done_again() {
+        let lost = |method: &str| super::can_run_again(method, &BrowserError::PageSessionLost(method.into()));
+        assert!(lost("Page.navigate") && lost("Runtime.evaluate") && lost("Emulation.setUserAgentOverride"));
+        assert!(!lost("Input.dispatchMouseEvent") && !lost("Input.insertText"));
+    }
+
     async fn attached_driver(
         respond: impl Fn(&serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
     ) -> (ChromeCdpDriver, Arc<StdMutex<Vec<serde_json::Value>>>) {
@@ -131,6 +140,7 @@ mod tests {
             page_session: StdMutex::new("S1".into()),
             profile_dir: std::env::temp_dir().join("sgh-test-profile"),
             ua_override: None,
+            skip_workers: std::sync::atomic::AtomicBool::new(false),
         });
         (driver, fake.received)
     }

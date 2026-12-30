@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { WidgetChartRenderer } from "./charts/ChartPrimitives";
+import { chartNote, WidgetChartRenderer } from "./charts/ChartPrimitives";
 import type { EvaluatedWidget } from "./types";
 
 interface WidgetCardProps {
@@ -154,8 +154,8 @@ export function WidgetCard({
             : `col-span-12 min-w-0 ${colSpanClass(effectiveW)} border-t border-zinc-200 pt-5 dark:border-zinc-800`
       } ${isDragging ? "opacity-45" : ""}`}
     >
-      <header className={`flex items-start justify-between gap-2 ${tile && !customizeMode ? "mb-1" : "mb-4"}`}>
-        <div className="flex items-start gap-1.5 min-w-0">
+      <header className={`flex items-start justify-between gap-2 ${customizeMode ? "flex-col" : ""} ${tile && !customizeMode ? "mb-1" : "mb-4"}`}>
+        <div className="flex min-w-0 items-start gap-1.5">
           {customizeMode && (
             <span
               title="Drag widget to reorder"
@@ -166,16 +166,14 @@ export function WidgetCard({
             </span>
           )}
           <div className="min-w-0">
-            <h3
-              title={widget.spec.options.subtitle ?? undefined}
-              className={`leading-snug ${tile && !customizeMode ? "text-sm text-zinc-600 dark:text-zinc-400" : "text-sm font-medium"}`}
-            >
+            <h3 className={`leading-snug ${tile && !customizeMode ? "text-sm text-zinc-600 dark:text-zinc-400" : "text-sm font-medium"}`}>
               {widget.title}
             </h3>
+            {data && widget.spec.chart_type !== "kpi" && <p className="mt-0.5 text-xs text-zinc-500">{chartNote(widget.spec, data)}</p>}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className={`flex items-center gap-1 ${customizeMode ? "flex-wrap" : "shrink-0"}`}>
           {customizeMode ? (
             <>
               <button
@@ -228,14 +226,14 @@ export function WidgetCard({
               </button>
             </>
           ) : (
-            <div className="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <div className={`absolute right-0 flex items-center gap-1 bg-[var(--bg)] opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 ${tile ? "top-0" : "top-4"}`}>
               <button
                 type="button"
                 onClick={onReprompt}
-                title="Reprompt or edit widget spec"
+                title="Change this chart"
                 className="rounded px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
-                Reprompt
+                Change
               </button>
               <button
                 type="button"

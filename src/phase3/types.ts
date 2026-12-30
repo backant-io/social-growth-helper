@@ -1,5 +1,3 @@
-import type { UnknownResult } from "../lib/types";
-
 export type ActionName = "like" | "reply" | "repost" | "quote" | "bookmark" | "follow";
 
 export interface Metrics {
@@ -50,6 +48,7 @@ export interface QueueItem {
   draft_status: string | null;
   draft_error: string | null;
   draft_published_url: string | null;
+  reposted: boolean;
   created_at: string;
 }
 
@@ -87,6 +86,14 @@ export interface SessionView {
   posts_scanned: number;
   posts_queued: number;
   summary: SessionSummary | null;
+  why: EmptyReason | null;
+}
+
+export type NextStep = { kind: "open_x" } | { kind: "start_again" } | { kind: "open_models" } | { kind: "open_preferences" } | { kind: "lower_limit"; limit: number };
+
+export interface EmptyReason {
+  message: string;
+  next: NextStep;
 }
 
 export interface ScoutStatus {
@@ -127,7 +134,7 @@ export interface VariantView {
 
 export interface StepView {
   action: string;
-  status: "pending" | "done" | "skipped" | "failed" | "uncertain";
+  status: "pending" | "done" | "skipped" | "failed";
   detail: string | null;
 }
 
@@ -150,13 +157,12 @@ export interface DraftView {
   tone_tag: string | null;
   model_used: string;
   actions: ActionName[];
-  status: "draft" | "queued_for_publish" | "publishing" | "published" | "failed" | "unconfirmed" | "discarded";
+  status: "draft" | "queued_for_publish" | "publishing" | "published" | "failed" | "discarded";
   error_message: string | null;
   published_url: string | null;
   variants: VariantView[];
   steps: StepView[];
   created_at: string;
-  unknown_result?: UnknownResult | null;
 }
 
 export interface ActionState {
@@ -209,12 +215,21 @@ export interface NotificationSettings {
   publish_done: boolean;
   publish_failed: boolean;
   attention: boolean;
+  queue_due: boolean;
 }
 
 export interface CompletionStatus {
   scoring: boolean;
   drafting: boolean;
   browser_navigation: boolean;
+  drafting_problem: ModelProblem | null;
+  scoring_problem: ModelProblem | null;
+}
+
+export interface ModelProblem {
+  message: string;
+  fix: "open_models" | "try_again";
+  account_id: string;
 }
 
 export interface ActivityEntry {

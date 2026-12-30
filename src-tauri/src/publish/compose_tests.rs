@@ -1,11 +1,13 @@
 use super::*;
 use crate::browser::service::BrowserService;
 use crate::browser::{ChromeLaunchConfig, WindowBounds};
-use crate::control::NullSink;
+use crate::control::{KillSwitch, NullSink};
 use crate::creator::drafts::{insert, NewDraft};
 use crate::drafts::repo::testutil::{acknowledge, db};
 use crate::publish::actions::Timing;
 use crate::drafts::attempts::{self, TextKind};
+use crate::completion::{CompletionProvider, ScriptedProvider};
+use crate::publish::fake::{screenshot, SeesTheComposer};
 use crate::publish::gate::approve_top_level;
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -51,7 +53,7 @@ impl BrowserDriver for PageDriver {
         Ok((self.script)(expression, &calls))
     }
     async fn screenshot_png(&self) -> Result<Vec<u8>, BrowserError> {
-        Ok(vec![])
+        Ok(screenshot())
     }
     async fn ax_tree(&self, _: Option<u32>) -> Result<Value, BrowserError> {
         Ok(Value::Null)
@@ -105,10 +107,15 @@ fn harness(text: &str, media: &[PathBuf]) -> Harness {
 
 fn approval(h: &Harness, text: &str) -> Approval {
     let conn = h.db.lock().unwrap();
-    approve_top_level(&conn, &h.pid, &h.draft, text, 280, false).unwrap()
+    let media = drafts::get(&conn, &h.pid, &h.draft).unwrap().unwrap().media_paths;
+    approve_top_level(&conn, &h.pid, &h.draft, text, &media, 280, false).unwrap()
 }
 
 async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> JobResult {
+    run_with(h, d, a, kill, &SeesTheComposer).await
+}
+
+async fn run_with(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch, model: &dyn CompletionProvider) -> JobResult {
     let browser = BrowserService::new(Box::new(d.clone()));
     let sink = NullSink;
     let env = PublishEnv {
@@ -120,10 +127,14 @@ async fn run(h: &Harness, d: &PageDriver, a: &Approval, kill: &KillSwitch) -> Jo
         timing: Timing::INSTANT,
         step_gap_ms: (0, 0),
         shots_dir: None,
-        vision: None,
+        vision: Some(model),
         relaunch: None,
     };
     execute_top_level(&env, a, fast()).await
+}
+
+fn link(h: &Harness) -> Option<String> {
+    drafts::get(&h.db.lock().unwrap(), &h.pid, &h.draft).unwrap().unwrap().published_url
 }
 
 fn status(h: &Harness) -> String {
@@ -134,42 +145,29 @@ fn clicks(calls: &[String]) -> usize {
     calls.iter().filter(|c| c.starts_with("click")).count()
 }
 
-fn typed(calls: &[String]) -> String {
-    calls.iter().rev().find_map(|c| c.strip_prefix("insert ").map(str::to_string)).unwrap_or_default()
-}
-
 fn healthy() -> PageDriver {
     PageDriver::new(|expr, calls| {
         if expr.contains("toast_link") {
-            let link = (clicks(calls) >= 2).then_some("/me/status/99");
+            let link = (clicks(calls) >= 1).then_some("/me/status/99");
             return serde_json::json!({ "path": "/home", "me": "me", "toast_link": link });
-        }
-        if expr.contains("getBoundingClientRect") {
-            return serde_json::json!({ "x": 10.0, "y": 20.0 });
-        }
-        if expr.contains("innerText") {
-            return Value::String(typed(calls));
-        }
-        if expr.contains("aria-disabled") || expr.contains("attachments") {
-            return Value::Bool(true);
         }
         Value::Bool(true)
     })
 }
 
 #[tokio::test]
-async fn happy_path_types_verifies_then_posts_and_marks_published() {
+async fn a_post_goes_out_when_the_browser_model_sees_the_window() {
     let h = harness("Hello\nworld", &[]);
     let a = approval(&h, "Hello\nworld");
     let d = healthy();
     let kill = KillSwitch::new(false);
     let out = run(&h, &d, &a, &kill).await;
     assert!(out.ok, "{out:?}");
-    assert_eq!(status(&h), "published");
+    assert_eq!((status(&h).as_str(), link(&h).as_deref()), ("published", Some("https://x.com/me/status/99")));
     let calls = d.calls();
     assert_eq!(calls[0], "navigate https://x.com/compose/post");
     assert!(calls.iter().any(|c| c == "insert Hello\nworld"));
-    assert_eq!(clicks(&calls), 2, "one click into the composer, one on Post");
+    assert_eq!(clicks(&calls), 1, "one click on Post");
 }
 
 #[tokio::test]
@@ -180,7 +178,7 @@ async fn a_published_post_lands_in_the_ledger_and_tells_analytics_without_any_fe
     let browser = BrowserService::new(Box::new(d.clone()));
     let sink = crate::control::CollectSink::default();
     let kill = KillSwitch::new(false);
-    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: None, relaunch: None };
+    let env = PublishEnv { db: &h.db, browser: &browser, kill: &kill, sink: &sink, profile_id: &h.pid, timing: Timing::INSTANT, step_gap_ms: (0, 0), shots_dir: None, vision: Some(&SeesTheComposer), relaunch: None };
     let out = execute_top_level(&env, &a, fast()).await;
     assert!(out.ok, "{out:?}");
 
@@ -232,34 +230,18 @@ async fn media_is_attached_before_posting() {
     let files = calls.iter().position(|c| c == "files 1").unwrap();
     let last_click = calls.iter().rposition(|c| c.starts_with("click")).unwrap();
     assert!(files < last_click);
+    assert_eq!((status(&h).as_str(), link(&h).as_deref()), ("published", Some("https://x.com/me/status/99")));
+    assert_eq!(clicks(&calls), 1);
 }
 
 #[tokio::test]
-async fn text_mismatch_aborts_before_the_post_button_is_touched() {
-    let h = harness("Approved text", &[]);
-    let a = approval(&h, "Approved text");
-    let d = PageDriver::new(|expr, _| {
-        if expr.contains("getBoundingClientRect") {
-            serde_json::json!({ "x": 1.0, "y": 1.0 })
-        } else if expr.contains("innerText") {
-            Value::String("something else entirely".into())
-        } else {
-            Value::Bool(true)
-        }
-    });
-    let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
-    assert!(!out.ok && out.message.unwrap().contains("did not match"));
-    assert_eq!(status(&h), "failed");
-    assert_eq!(clicks(&d.calls()), 1, "only the click into the composer");
-}
-
-#[tokio::test]
-async fn missing_composer_fails_safely() {
+async fn a_window_that_does_not_open_shows_the_reason_of_the_model() {
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");
-    let d = PageDriver::new(|_, _| Value::Bool(false));
-    let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
-    assert!(!out.ok && out.message.unwrap().contains("compose box"));
+    let d = healthy();
+    let model = ScriptedProvider::new(vec![r#"{"action":"wait"}"#, r#"{"action":"give_up","reason":"X asks for a login"}"#]);
+    let out = run_with(&h, &d, &a, &KillSwitch::new(false), &model).await;
+    assert!(!out.ok && out.message.unwrap().contains("X asks for a login"));
     assert_eq!(clicks(&d.calls()), 0);
     assert_eq!(status(&h), "failed");
 }
@@ -277,25 +259,7 @@ async fn kill_switch_stops_before_posting() {
 }
 
 #[tokio::test]
-async fn unseen_confirmation_after_the_click_is_unconfirmed_not_failed() {
-    let h = harness("Hi", &[]);
-    let a = approval(&h, "Hi");
-    let d = PageDriver::new(|expr, calls| {
-        if expr.contains("getBoundingClientRect") {
-            serde_json::json!({ "x": 1.0, "y": 1.0 })
-        } else if expr.contains("innerText") {
-            Value::String(typed(calls))
-        } else {
-            Value::Bool(true)
-        }
-    });
-    let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
-    assert!(!out.ok);
-    assert_eq!(status(&h), "unconfirmed");
-}
-
-#[tokio::test]
-async fn a_post_without_a_link_message_is_posted_once_it_is_seen_on_the_profile() {
+async fn a_post_without_a_link_message_gets_its_link_from_the_profile() {
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");
     let d = PageDriver::new(|expr, calls| {
@@ -303,17 +267,13 @@ async fn a_post_without_a_link_message_is_posted_once_it_is_seen_on_the_profile(
             let on_profile = calls.iter().rev().find(|c| c.starts_with("navigate")).is_some_and(|c| c.ends_with("x.com/me"));
             let cards = if on_profile { vec![crate::publish::fake::own_card("99", "Hi", crate::util::now_epoch_secs())] } else { vec![] };
             serde_json::json!({ "path": if on_profile { "/me" } else { "/home" }, "me": "me", "cards": cards })
-        } else if expr.contains("getBoundingClientRect") {
-            serde_json::json!({ "x": 1.0, "y": 1.0 })
-        } else if expr.contains("innerText") {
-            Value::String(typed(calls))
         } else {
             Value::Bool(true)
         }
     });
     let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
     assert!(out.ok);
-    assert_eq!(status(&h), "published");
+    assert_eq!(link(&h).as_deref(), Some("https://x.com/me/status/99"));
 }
 
 #[test]
@@ -321,7 +281,7 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
     let (conn, pid) = db();
     acknowledge(&conn);
     let mk = |text: &str| insert(&conn, &pid, &NewDraft { format_id: None, batch_id: None, topic_seed: "t", text, model_used: "m", status: "variant", similarity: None }).unwrap().id;
-    let ids = [mk("post 0"), mk("post 1"), mk("post 2")];
+    let ids = [mk("post 0"), mk("post 1")];
     let h = Harness { db: Mutex::new(conn), pid, draft: ids[0].clone() };
     let browser = BrowserService::new(Box::new(healthy()));
     let kill = KillSwitch::new(false);
@@ -338,21 +298,15 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
         vision: None,
         relaunch: None,
     };
-    let click = |id: &str| {
-        let submission = Submission { draft_id: id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: format!("post {id}") };
-        attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission, Some("me")).unwrap()
-    };
-    let seen = click(&ids[0]);
-    attempts::mark_on_x(&h.db.lock().unwrap(), &seen.id, Some("https://x.com/a/status/1")).unwrap();
-    click(&ids[2]);
-    assert!(record(&env, "ref-a", &ids[0], &Ok(PostResult::Posted)).ok);
+    let submission = Submission { draft_id: ids[0].clone(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "post 0".into() };
+    attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission, Some("me")).unwrap();
+    assert!(record(&env, "ref-a", &ids[0], &Ok(())).ok);
     assert!(!record(&env, "ref-b", &ids[1], &Err(NotPosted::because("x"))).ok);
-    assert!(!record(&env, "ref-c", &ids[2], &Ok(PostResult::Unconfirmed)).ok);
     let conn = h.db.lock().unwrap();
     let statuses: Vec<String> = ids.iter().map(|id| drafts::get(&conn, &h.pid, id).unwrap().unwrap().status).collect();
-    assert_eq!(statuses, vec!["published", "failed", "unconfirmed"]);
+    assert_eq!(statuses, vec!["published", "failed"]);
     let refs: Vec<String> = conn
         .prepare("SELECT approval_ref FROM publish_audit_log WHERE target_kind='ogc' ORDER BY approval_ref").unwrap()
         .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-    assert_eq!(refs, vec!["ref-a", "ref-b", "ref-c"]);
+    assert_eq!(refs, vec!["ref-a", "ref-b"]);
 }

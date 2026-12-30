@@ -116,21 +116,44 @@ pub fn learning_set_min_sample(state: State<'_, AppState>, value: usize) -> AppR
     store::set_min_sample(&db, value)
 }
 
-#[tauri::command]
-pub fn data_default_export_path() -> String {
-    transfer::default_export_path().display().to_string()
+fn zip_window(title: &str) -> rfd::FileDialog {
+    rfd::FileDialog::new().set_title(title).add_filter("Export", &["zip"])
 }
 
 #[tauri::command]
-pub fn data_export(state: State<'_, AppState>, path: Option<String>) -> AppResult<ExportSummary> {
-    let dest = path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(transfer::default_export_path);
+pub fn data_pick_export_file() -> Option<String> {
+    let start = transfer::default_export_path();
+    let mut window = zip_window("Export your data");
+    if let (Some(dir), Some(name)) = (start.parent(), start.file_name()) {
+        window = window.set_directory(dir).set_file_name(name.to_string_lossy());
+    }
+    window.save_file().map(|file| file.display().to_string())
+}
+
+#[tauri::command]
+pub fn data_pick_import_file() -> Option<String> {
+    zip_window("Choose an export").pick_file().map(|file| file.display().to_string())
+}
+
+fn full_path(path: &str) -> AppResult<PathBuf> {
+    let file = PathBuf::from(path);
+    if file.is_absolute() {
+        Ok(file)
+    } else {
+        Err(AppError::Validation(format!("\"{path}\" is not a full path. Choose the file in the file window.")))
+    }
+}
+
+#[tauri::command]
+pub fn data_export(state: State<'_, AppState>, path: String) -> AppResult<ExportSummary> {
+    let dest = full_path(&path)?;
     let db = state.db.lock().unwrap();
     transfer::export_to(&db, &state.profile_id, &work_dir(&state), &dest)
 }
 
 #[tauri::command]
 pub fn data_inspect_export(path: String) -> AppResult<Manifest> {
-    transfer::read_manifest(&PathBuf::from(path.trim()))
+    transfer::read_manifest(&full_path(&path)?)
 }
 
 fn refuse_while_busy(state: &AppState, what: &str) -> AppResult<()> {
@@ -145,8 +168,13 @@ fn refuse_while_busy(state: &AppState, what: &str) -> AppResult<()> {
 #[tauri::command]
 pub fn data_import(state: State<'_, AppState>, path: String) -> AppResult<ImportSummary> {
     refuse_while_busy(&state, "importing")?;
+    let file = full_path(&path)?;
     let db = state.db.lock().unwrap();
-    transfer::import_from(&db, &state.profile_id, &work_dir(&state), &state.paths.backup_dir, &PathBuf::from(path.trim()), &state.secrets)
+    let mut summary = transfer::import_from(&db, &state.profile_id, &work_dir(&state), &state.paths.backup_dir, &file, &state.secrets)?;
+    if let Err(e) = state.llm_router.sync_from_db(&db, state.secrets.clone(), state.browser.clone()) {
+        summary.warnings.push(format!("Start the app again to use the AI accounts of the export ({}).", e.message));
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -155,7 +183,8 @@ pub async fn data_wipe(state: State<'_, AppState>, confirmation: String, ignore_
     if confirmation.trim() != wipe::CONFIRMATION {
         return Err(AppError::Validation(format!("type {} to confirm", wipe::CONFIRMATION)));
     }
-    let _ = state.browser.close().await;
+    let _closed = (state.publish_browser.close_and_keep_closed().await, state.scout_browser.close_and_keep_closed().await, state.browser.close_and_keep_closed().await);
+    crate::browser::quit::close_app_owned_profiles(&state.paths.managed_browser_profile_dirs()).await;
     let db = state.db.lock().unwrap();
     wipe::wipe(&db, &state.paths, &state.secrets, &confirmation, ignore_keychain_errors.unwrap_or(false))
 }

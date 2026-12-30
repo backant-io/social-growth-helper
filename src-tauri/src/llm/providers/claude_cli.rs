@@ -6,8 +6,9 @@
 //! - Never reads `~/.claude` credentials directly; authentication stays inside `claude login`.
 //! - Marked personal single-user only (`SEC-12`).
 
+use super::claude_sandbox::claude;
 use crate::llm::{
-    LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest, LlmRole, LlmUsage,
+    kind_of_cli_failure, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest, LlmRole, LlmUsage,
     ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
 };
 use crate::util::now_rfc3339;
@@ -18,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(90);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,7 +86,7 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
 
     let version_out = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(&bin).arg("--version").output(),
+        claude(&bin).arg("--version").output(),
     )
     .await;
 
@@ -97,7 +97,7 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
 
     let help_out = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(&bin).arg("--help").output(),
+        claude(&bin).arg("--help").output(),
     )
     .await;
     let supports_safe_mode = match help_out {
@@ -108,7 +108,7 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
     // Query `claude auth status` without ever reading ~/.claude files directly.
     let auth_out = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(&bin).args(["auth", "status"]).output(),
+        claude(&bin).args(["auth", "status"]).output(),
     )
     .await;
 
@@ -164,7 +164,7 @@ pub fn build_cli_args(req: &LlmRequest, vision_stream_mode: bool) -> Vec<String>
     let mut args = vec!["-p".to_string()];
 
     if !vision_stream_mode {
-        args.push(render_prompt_text(req));
+        args.push(super::cli_prompt::never_an_option(render_prompt_text(req)));
     }
 
     // Critical Spike S3 rule: --safe-mode preserves OAuth subscription login; NEVER pass --bare.
@@ -251,7 +251,7 @@ pub fn build_vision_stream_payload(req: &LlmRequest) -> String {
         };
         for part in &msg.parts {
             match part {
-                LlmContentPart::Text { text } => {
+                LlmContentPart::Text { text } | LlmContentPart::AboutTheImages { text } => {
                     let full = match role_prefix {
                         Some(p) => format!("{p}{text}"),
                         None => text.clone(),
@@ -354,7 +354,7 @@ pub fn classify_cli_failure(stderr: &str, stdout: &str) -> LlmError {
         );
     }
     LlmError::new(
-        LlmErrorKind::ProviderDown,
+        kind_of_cli_failure(&combined),
         format!("Claude CLI failed: {}", combined.trim().chars().take(280).collect::<String>()),
     )
 }
@@ -420,7 +420,7 @@ impl LlmProvider for ClaudeCliProvider {
             ClaudeCliInstallState::InstalledReady | ClaudeCliInstallState::InstalledUnknownAuth => {
                 // Verify with a fast 1-token safe-mode ping within 10s so failing providers surface cleanly (LLM-10).
                 let bin = self.resolve_bin()?;
-                let fut = Command::new(&bin)
+                let fut = claude(&bin)
                     .args([
                         "-p",
                         "Reply with OK",
@@ -491,7 +491,7 @@ impl LlmProvider for ClaudeCliProvider {
         let args = build_cli_args(req, vision);
         let t0 = Instant::now();
 
-        let mut cmd = Command::new(&bin);
+        let mut cmd = claude(&bin);
         cmd.args(&args)
             .stdin(if vision { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
@@ -529,7 +529,7 @@ impl LlmProvider for ClaudeCliProvider {
             parse_json_output(&stdout)
         };
 
-        let (text, structured_json, usage) = parsed.map_err(|e| LlmError::new(LlmErrorKind::ProviderDown, e))?;
+        let (text, structured_json, usage) = parsed.map_err(|e| classify_cli_failure(&e, ""))?;
         Ok(LlmRawResponse {
             text,
             structured_json,

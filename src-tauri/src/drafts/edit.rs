@@ -1,6 +1,7 @@
 //! Edit distance (DRF-07) and pre-publish checks (DRF-10).
 
 use super::bundle::{text_action, ActionKind};
+use crate::post_length::post_length;
 use crate::util::{contains_phrase, fold_text};
 
 /// Character-level Levenshtein distance.
@@ -29,7 +30,7 @@ pub fn text_problems(text: &str, max_chars: usize, banned: &[String], recent_pub
         problems.push("The text is empty.".into());
         return problems;
     }
-    let len = t.chars().count();
+    let len = post_length(t);
     if len > max_chars {
         problems.push(format!("The text is {len} characters; the limit is {max_chars}."));
     }
@@ -82,6 +83,9 @@ mod tests {
         assert!(pre_publish_problems("fine", &b, 280, &[], &[]).is_empty());
         assert_eq!(pre_publish_problems("   ", &b, 280, &[], &[]).len(), 1);
         assert!(pre_publish_problems(&"x".repeat(281), &b, 280, &[], &[])[0].contains("281"));
+        let long_link = format!("Read https://example.com/{}", "p".repeat(400));
+        assert_eq!(pre_publish_problems(&long_link, &b, 280, &[], &[]), Vec::<String>::new(), "X counts a link as 23");
+        assert!(pre_publish_problems(&"\u{1f600}".repeat(141), &b, 280, &[], &[])[0].contains("282"), "X counts an emoji as 2");
         assert!(pre_publish_problems("This is Game Changing", &b, 280, &["game changing".into()], &[])[0].contains("banned"));
         assert!(pre_publish_problems("Same  text", &b, 280, &[], &["same text".into()])[0].contains("already posted"));
     }

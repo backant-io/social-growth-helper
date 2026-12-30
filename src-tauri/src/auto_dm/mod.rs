@@ -1,11 +1,11 @@
-//! Auto DM: drafted review queue only (roadmap P3 PR1).
-//!
 //! Suggests short DM drafts into a review list. Edit and discard stay local.
 //! Nothing talks to X until the user confirms Send, which must pass
 //! [`crate::publish::gate::approve_dm`]. Off by default; daily cap; consent copy.
 
+pub mod answer;
 pub mod commands;
 pub mod drafts;
+pub mod send;
 
 use crate::error::{AppError, AppResult};
 use crate::storage::repo::{get_setting, set_setting};
@@ -35,7 +35,7 @@ impl AutoDmSettings {
     pub fn validate(&self) -> AppResult<()> {
         if !(MIN_DAILY_CAP..=MAX_DAILY_CAP).contains(&self.daily_cap) {
             return Err(AppError::Validation(format!(
-                "daily DM cap must be between {MIN_DAILY_CAP} and {MAX_DAILY_CAP}"
+                "the messages per day must be between {MIN_DAILY_CAP} and {MAX_DAILY_CAP}"
             )));
         }
         Ok(())
@@ -59,7 +59,7 @@ pub fn save_settings(conn: &Connection, s: &AutoDmSettings) -> AppResult<AutoDmS
 
 /// Quiet one-liner for the queue and settings. Recipient must have asked first.
 pub const CONSENT_LINE: &str =
-    "Only draft people who messaged you first or replied with a keyword you stated. Liking or following is not consent.";
+    "Write only to people who wrote to you first, or who answered with a keyword that you gave. A like or a follow is not permission.";
 
 #[cfg(test)]
 mod tests {
