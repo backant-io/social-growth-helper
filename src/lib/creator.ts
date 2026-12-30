@@ -126,7 +126,6 @@ const STATUS_TEXT: Record<DraftStatus, string> = {
   publishing: "Checking…",
   published: "Posted",
   failed: "Didn't post",
-  unconfirmed: "Not confirmed yet",
   discarded: "Discarded",
 };
 

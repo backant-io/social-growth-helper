@@ -1,7 +1,7 @@
 use super::actions::Timing;
 use super::compose::{execute_top_level, ComposeTiming};
 use super::executor::PublishEnv;
-use super::reconfirm::{is_needed, missing_links, open_drafts};
+use super::reconfirm::{is_needed, missing_links};
 use super::fake::own_card;
 use super::replay_tests::{compose, own_post, publish_own, Compose, Fault, Rig};
 use crate::browser::mock::MockDriver;
@@ -19,8 +19,6 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const SENT: &str = "Your post was sent.";
-
 impl Rig {
     fn link(&self) -> Option<String> {
         repo::get_view(&self.db.lock().unwrap(), &self.draft).unwrap().published_url
@@ -32,10 +30,9 @@ impl Rig {
 }
 
 #[tokio::test]
-async fn a_message_without_a_link_is_not_the_end_of_the_search() {
+async fn the_link_is_found_after_the_page_loads_again() {
     for action in ["reply", "quote"] {
         let r = Rig::new(action, Fault::None);
-        r.page.x.0.lock().unwrap().toast = Some(SENT.into());
         assert!(r.click_publish().await.ok);
         assert_eq!(r.link().as_deref(), Some("https://x.com/me/status/9001"), "{action}: X shows it after the page loads again");
     }
@@ -44,9 +41,8 @@ async fn a_message_without_a_link_is_not_the_end_of_the_search() {
 #[tokio::test]
 async fn a_reply_that_x_shows_late_gets_its_link_later_and_analytics_can_follow_it() {
     let r = Rig::new("reply", Fault::None);
-    r.page.x.0.lock().unwrap().toast = Some(SENT.into());
     r.page.x.0.lock().unwrap().reply_hidden = true;
-    assert!(r.click_publish().await.ok, "the message of X is proof");
+    assert!(r.click_publish().await.ok);
     assert_eq!((r.shown().0.as_str(), r.link()), ("published", None));
     assert!(is_needed(&r.db.lock().unwrap(), &r.pid).unwrap());
 
@@ -65,7 +61,6 @@ async fn a_reply_that_x_shows_late_gets_its_link_later_and_analytics_can_follow_
 #[tokio::test]
 async fn an_older_reply_with_the_same_words_does_not_give_its_link() {
     let r = Rig::new("reply", Fault::None);
-    r.page.x.0.lock().unwrap().toast = Some(SENT.into());
     r.page.x.0.lock().unwrap().reply_hidden = true;
     assert!(r.click_publish().await.ok);
     {
@@ -79,7 +74,6 @@ async fn an_older_reply_with_the_same_words_does_not_give_its_link() {
 fn posted_without_a_link(db: &Mutex<Connection>, pid: &str, submission: &Submission, secs_ago: i64) -> attempts::Attempt {
     let conn = db.lock().unwrap();
     let attempt = attempts::record_click(&conn, pid, submission, Some("me")).unwrap();
-    attempts::mark_on_x(&conn, &attempt.id, None).unwrap();
     conn.execute("UPDATE publish_attempts SET clicked_at = ?2 WHERE id = ?1", [&attempt.id, &format_unix(attempt.clicked_at - secs_ago)]).unwrap();
     if submission.kind == TextKind::Post {
         ogc::mark_published(&conn, pid, &submission.draft_id, None).unwrap();
@@ -114,22 +108,6 @@ async fn a_click_on_publish_does_not_wait_for_the_search_of_links() {
     assert_eq!(found, Vec::<String>::new());
     assert!(waited < Duration::from_millis(500), "the click waited for {waited:?}");
     assert!(p3.try_search_turn().is_some(), "the search can start again after the click");
-}
-
-#[tokio::test]
-async fn a_click_on_publish_does_not_wait_for_the_search_of_unconfirmed_posts() {
-    let r = Rig::new("reply", Fault::None);
-    r.page.x.0.lock().unwrap().reply_hidden = true;
-    assert!(!r.click_publish().await.ok);
-    assert_eq!(r.shown().0, "unconfirmed");
-    let (browser, p3) = (r.page.x.service(), Phase3::new(false));
-    let search = async {
-        let turn = p3.try_search_turn().unwrap();
-        super::reconfirm::open_drafts(&r.db, &browser, &p3.kill, &r.pid, Timing::LIVE, None, &turn).await.unwrap()
-    };
-    let (confirmed, waited) = time_of_a_click_during(&p3, search).await;
-    assert_eq!(confirmed, Vec::<String>::new());
-    assert!(waited < Duration::from_millis(500), "the click waited for {waited:?}");
 }
 
 fn good_morning(draft_id: &str) -> Submission {
@@ -178,7 +156,6 @@ async fn a_link_that_a_different_attempt_has_is_not_used_again() {
 #[tokio::test]
 async fn the_same_reply_by_hand_two_days_later_does_not_give_its_link() {
     let r = Rig::new("reply", Fault::None);
-    r.page.x.0.lock().unwrap().toast = Some(SENT.into());
     r.page.x.0.lock().unwrap().reply_hidden = true;
     assert!(r.click_publish().await.ok);
     r.db.lock().unwrap().execute("UPDATE publish_attempts SET clicked_at = ?1", [&format_unix(now_epoch_secs() - 2 * DAY)]).unwrap();
@@ -202,7 +179,6 @@ async fn an_own_post_gets_its_link_later_and_its_first_hour_starts() {
     let (db, pid) = start();
     let id = own_post(&db.lock().unwrap(), &pid, "my own post");
     let page = compose(Fault::None);
-    *page.toast.lock().unwrap() = Some(SENT.into());
     page.profile_hidden.store(true, SeqCst);
     assert!(publish_own(&db, &pid, &id, &page).await.unwrap().ok);
     let link = || ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap().published_url;
@@ -268,24 +244,5 @@ async fn the_later_search_takes_only_a_post_of_the_known_own_account() {
         missing_links(&db, &post_page(logged_in, author).await, &p3.kill, &pid, Timing::INSTANT, &p3.try_search_turn().unwrap()).await.unwrap();
         let attempts::Standing::OnX(stored) = attempts::standing(&db.lock().unwrap(), &attempt.submission.draft_id).unwrap() else { panic!("the reply is on X") };
         assert_eq!(stored.url.as_deref(), expected, "sent by {sent_by:?}, logged in {logged_in:?}, author {author}");
-    }
-}
-
-#[tokio::test]
-async fn the_later_look_at_an_unconfirmed_reply_does_not_take_the_reply_of_a_stranger() {
-    for (sent_by, logged_in, author, expected) in [(Some("me"), Some("me"), "me", "published"), (None, Some("me"), "stranger", "unconfirmed"), (None, None, "stranger", "unconfirmed"), (Some("me"), None, "me", "unconfirmed")] {
-        let (db, pid) = start();
-        let draft = {
-            let conn = db.lock().unwrap();
-            let observed = post(&conn, &pid, "111", "naval", "a post");
-            let draft = repo::create(&conn, &pid, &observed, None).unwrap();
-            repo::save_edit(&conn, &draft, "Thanks!").unwrap();
-            attempts::record_click(&conn, &pid, &my_thanks(&draft), sent_by).unwrap();
-            repo::set_status(&conn, &draft, "unconfirmed", None).unwrap();
-            draft
-        };
-        let p3 = Phase3::new(false);
-        open_drafts(&db, &post_page(logged_in, author).await, &p3.kill, &pid, Timing::INSTANT, None, &p3.try_search_turn().unwrap()).await.unwrap();
-        assert_eq!(repo::get_view(&db.lock().unwrap(), &draft).unwrap().status, expected, "sent by {sent_by:?}, logged in {logged_in:?}, author {author}");
     }
 }

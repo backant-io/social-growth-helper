@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { UnknownResultPanel } from "../components/UnknownResultPanel";
 import { btn, btnDanger, Modal } from "../components/ui";
 import { errorText } from "../lib/errors";
 import { setAlsoLike, useAlsoLike } from "./alsoLike";
@@ -73,18 +72,10 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
 
   const send = () => sendReply(evalId, { text: text.trim(), mode: quoting ? "quote" : "reply", alsoLike: canLike && alsoLike }, open, onChanged);
 
-  const decided = async (draftId: string, answer: "on_x" | "not_on_x") => {
-    changeReply(evalId, { draft: await p3.draftGet(draftId) });
-    onChanged();
-    if (answer === "not_on_x" && undecided) await send();
-  };
-
   const status = draft?.status ?? item.draft_status;
   const sent = status === "published";
   const busy = reply.isSending || status === "queued_for_publish" || status === "publishing";
   const info = charInfo(text);
-  const undecided = status === "unconfirmed";
-  const unknown = draft?.unknown_result ?? null;
   const line = publishLine(status, draft ? draft.error_message : item.draft_error);
   const url = draft?.published_url ?? item.draft_published_url;
 
@@ -94,8 +85,8 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
   const noun = quoting ? "quote" : "reply";
 
   const near280 = info.count > 240;
-  const canUndo = reply.earlier.length > 0 && !(busy || sent || undecided);
-  const canSend = !(busy || sent || undecided || waitsForDraft(reply) || !text.trim() || info.over);
+  const canUndo = reply.earlier.length > 0 && !(busy || sent);
+  const canSend = !(busy || sent || waitsForDraft(reply) || !text.trim() || info.over);
 
   return (
     <div ref={root} className="space-y-2">
@@ -107,7 +98,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
           id={`reply-${evalId}`}
           rows={2}
           value={text}
-          disabled={busy || sent || undecided}
+          disabled={busy || sent}
           placeholder={generating ? `Writing a ${noun} in your voice...` : canDraft ? (quoting ? "Add a comment" : "Post your reply") : `Write your ${noun}`}
           onChange={(e) => typeReply(evalId, e.target.value, open)}
           onKeyDown={(e) => {
@@ -130,7 +121,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
               <button
                 type="button"
                 onClick={() => void regenerate()}
-                disabled={generating || busy || undecided || !canDraft}
+                disabled={generating || busy || !canDraft}
                 aria-label={`Write a new ${noun}`}
                 title={canDraft ? `Write a new ${noun}` : "Connect an AI in Settings first"}
                 className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
@@ -147,7 +138,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
               </button>
             )}
             {!sent && quoting && (
-              <button type="button" data-testid="quote-cancel" onClick={() => void replyInstead()} disabled={busy || undecided} className={quiet}>
+              <button type="button" data-testid="quote-cancel" onClick={() => void replyInstead()} disabled={busy} className={quiet}>
                 Reply instead
               </button>
             )}
@@ -200,8 +191,7 @@ export function ReplyBox({ item, canDraft, onDismiss, onChanged, openDraft, auto
           </button>
         </div>
       )}
-      {unknown && draft && <UnknownResultPanel result={unknown} draftId={draft.id} onDecided={(answer) => decided(draft.id, answer)} onDiscard={() => p3.draftDiscard(draft.id, null).then(onChanged).catch((e) => changeReply(evalId, { error: errorText(e) }))} />}
-      {line && !line.action && !sent && !unknown && (
+      {line && !line.action && !sent && (
         <p aria-live="polite" className={`text-sm ${muted}`}>
           {line.text}
         </p>

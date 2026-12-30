@@ -120,7 +120,7 @@ async fn likes_and_replies_are_in_the_ledger_and_announced_the_moment_they_happe
 }
 
 #[tokio::test]
-async fn a_reply_whose_exact_text_is_under_the_post_is_confirmed_even_if_the_clock_or_account_read_fails() {
+async fn a_reply_has_no_link_when_the_app_cannot_read_the_account() {
     let r = rig(&["like", "reply"], |s| {
         s.submit_hangs = true;
         s.reply_clock_behind = true;
@@ -133,7 +133,7 @@ async fn a_reply_whose_exact_text_is_under_the_post_is_confirmed_even_if_the_clo
 }
 
 #[tokio::test]
-async fn a_visible_reply_is_confirmed_when_reloading_the_post_fails() {
+async fn a_visible_reply_gets_its_link_when_reloading_the_post_fails() {
     let r = rig(&["like", "reply"], |s| {
         s.submit_hangs = true;
         s.snapshot_errors = 3;
@@ -141,22 +141,21 @@ async fn a_visible_reply_is_confirmed_when_reloading_the_post_fails() {
     });
     let res = r.publish().await;
     assert!(res.ok, "{:?}", res.message);
-    assert_eq!(r.status(), "published");
-    assert!(r.fake.0.lock().unwrap().calls.iter().any(|c| c.starts_with("navigate")), "confirmation still tries to reload the post");
+    assert_eq!(res.published_post_id.as_deref(), Some("9001"));
 }
 
 #[tokio::test]
-async fn a_reply_stays_unconfirmed_when_the_page_never_shows_the_reply_text() {
+async fn a_click_counts_as_sent_when_the_page_never_shows_the_reply_text() {
     let r = rig(&["like", "reply"], |s| s.snapshot_blind = true);
     let res = r.publish().await;
-    assert!(!res.ok);
-    assert_eq!(r.status(), "unconfirmed");
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!((r.status().as_str(), res.published_post_id), ("published", None));
     assert_eq!(r.fake.0.lock().unwrap().published, vec![("9001".to_string(), "my considered reply".to_string())]);
-    assert!(r.fake.0.lock().unwrap().calls.iter().any(|c| c.starts_with("navigate")), "the post is reloaded before giving up");
+    assert!(r.fake.0.lock().unwrap().calls.iter().any(|c| c.starts_with("navigate")), "the post is reloaded to look for the link");
 }
 
 #[tokio::test]
-async fn a_reply_that_only_appears_after_reloading_the_post_is_still_confirmed() {
+async fn a_reply_that_only_appears_after_reloading_the_post_gets_its_link() {
     let r = rig(&["like", "reply"], |s| {
         s.submit_hangs = true;
         s.reply_lag = true;
@@ -169,22 +168,16 @@ async fn a_reply_that_only_appears_after_reloading_the_post_is_still_confirmed()
 }
 
 #[tokio::test]
-async fn text_still_in_the_composer_with_no_confirmation_is_uncertain_and_retry_does_not_repeat_finished_steps() {
-    let r = rig(&["like", "reply"], |s| s.submit_ignored = true);
-    let first = r.publish().await;
-    assert!(!first.ok);
-    assert_eq!(r.steps(), vec![("like".into(), "done".into()), ("reply".into(), "uncertain".into())]);
-    assert_eq!(r.status(), "unconfirmed");
-    let msg = first.message.unwrap();
-    assert_eq!(msg, "Not confirmed yet");
-    let likes_before = r.fake.clicks().iter().filter(|c| *c == "like").count();
+async fn a_retry_does_not_repeat_finished_steps() {
+    let r = rig(&["like", "quote"], |s| s.quote_window_stays_closed = true);
+    assert!(!r.publish().await.ok);
+    assert_eq!(r.steps(), vec![("like".into(), "done".into()), ("quote".into(), "failed".into())]);
 
-    r.fake.0.lock().unwrap().submit_ignored = false;
-    crate::publish::outcome::owner_says_not_on_x(&r.db.lock().unwrap(), &r.draft).unwrap();
+    r.fake.0.lock().unwrap().quote_window_stays_closed = false;
     let second = r.publish().await;
     assert!(second.ok, "{:?}", second.message);
     assert_eq!(r.fake.0.lock().unwrap().published.len(), 1);
-    assert_eq!(r.fake.clicks().iter().filter(|c| *c == "like").count(), likes_before, "finished steps are skipped on retry");
+    assert_eq!(r.fake.clicks().iter().filter(|c| *c == "like").count(), 1, "finished steps are skipped on retry");
     assert_eq!(r.status(), "published");
 }
 

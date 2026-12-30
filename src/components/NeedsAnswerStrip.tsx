@@ -5,7 +5,6 @@ import { answerTitle, notOnXLine, refreshNeedsAnswer, useNeedsAnswer, type Needs
 import { p3 } from "../phase3/api";
 import { ReadFailure } from "./ReadFailure";
 import { ActionNotice, btn, btnPrimary, Modal, muted, Notice } from "./ui";
-import { UnknownResultPanel } from "./UnknownResultPanel";
 
 function publish(item: NeedsAnswer): Promise<unknown> {
   return item.kind === "post" ? creatorApi().publish(item.draft_id, item.text, item.media_paths) : p3.publishDraft(item.draft_id, item.text, item.kind);
@@ -55,7 +54,7 @@ export function NeedsAnswerStrip() {
             </button>
           }
         >
-          {notOnXLine(items)}
+          {notOnXLine(items.length)}
         </ActionNotice>
       )}
       {open && confirming && (
@@ -79,7 +78,7 @@ export function NeedsAnswerStrip() {
       )}
       {open && !confirming && (
         <Modal
-          title="Not on X, or not confirmed"
+          title="Not on X"
           wide
           onClose={() => setOpen(false)}
           actions={
@@ -103,27 +102,15 @@ export function NeedsAnswerStrip() {
                   )}
                 </p>
                 <p className="mt-1 line-clamp-4 whitespace-pre-wrap">{item.text}</p>
-                {item.unknown_result && (
-                  <UnknownResultPanel
-                    result={item.unknown_result}
-                    draftId={item.draft_id}
-                    onDecided={async (answer) => {
-                      if (answer === "not_on_x" && item.status === "unconfirmed") setConfirming(item);
-                    }}
-                    onDiscard={() => run(() => discard(item))}
-                  />
-                )}
-                {item.status === "failed" && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <span className={muted}>{`Didn't post: ${item.reason ?? ""}`}</span>
-                    <button type="button" className={btn} disabled={busy} onClick={() => setConfirming(item)}>
-                      Try again
-                    </button>
-                    <button type="button" className={btn} disabled={busy} onClick={() => void run(() => discard(item))}>
-                      Discard
-                    </button>
-                  </div>
-                )}
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className={muted}>{`Didn't post: ${item.reason ?? ""}`}</span>
+                  <button type="button" className={btn} disabled={busy} onClick={() => setConfirming(item)}>
+                    Try again
+                  </button>
+                  <button type="button" className={btn} disabled={busy} onClick={() => void run(() => discard(item))}>
+                    Discard
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

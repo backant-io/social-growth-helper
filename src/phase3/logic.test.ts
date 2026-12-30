@@ -87,7 +87,7 @@ describe("palette and steps", () => {
   it("summarises publish progress", () => {
     const s = stepSummary([
       { action: "like", status: "done", detail: null },
-      { action: "reply", status: "uncertain", detail: "Not confirmed yet" },
+      { action: "reply", status: "failed", detail: "the composer did not open" },
     ]);
     expect(s).toMatchObject({ done: 1, total: 2 });
     expect(s.blocked?.action).toBe("reply");
@@ -121,7 +121,6 @@ describe("publishLine", () => {
     expect(publishLine("published")).toEqual({ text: "Posted", action: null });
     expect(publishLine("publishing")).toEqual({ text: "Checking…", action: null });
     expect(publishLine("queued_for_publish")).toEqual({ text: "Checking…", action: null });
-    expect(publishLine("unconfirmed")).toEqual({ text: "Not confirmed yet", action: null });
     expect(publishLine("published", "Not done: like.")).toEqual({ text: "Posted", action: null, reason: "Not done: like." });
     expect(publishLine("failed", "the composer did not open")).toEqual({ text: "Didn't post", action: "Try again", reason: "the composer did not open" });
     expect(publishLine("draft")).toBeNull();
@@ -130,13 +129,12 @@ describe("publishLine", () => {
   it("hides a reply while it is sending or being checked", () => {
     expect(replyInFlight("queued_for_publish")).toBe(true);
     expect(replyInFlight("publishing")).toBe(true);
-    expect(replyInFlight("unconfirmed")).toBe(false);
     expect(replyInFlight("failed")).toBe(false);
     expect(replyInFlight("published")).toBe(false);
   });
 
   it("never tells the user to go check X", () => {
-    const all = [publishLine("published"), publishLine("publishing"), publishLine("unconfirmed"), publishLine("failed", "x")];
+    const all = [publishLine("published"), publishLine("publishing"), publishLine("failed", "x")];
     for (const l of all) expect(`${l?.text} ${l?.action}`).not.toMatch(/check (x|your)|profile|look at/i);
   });
 });

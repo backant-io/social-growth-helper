@@ -119,13 +119,10 @@ pub async fn thread_continues_after_a_failed_part(d: Desk) {
     let shown = d.call_if_built("creator_publish_thread", drafts.clone()).await;
     let first = d.x.posts_and_clicks(PARTS[0]).await.0;
     shows_posted(&shown[0], first.first().expect("part 1 stays on X"));
-    assert!(shown[1]["status"] != "published" && shown[2]["status"] != "published", "{shown}");
+    assert_eq!((&shown[1]["status"], &shown[2]["status"]), (&json!("failed"), &json!("draft")), "{shown}");
     assert!(d.x.posts_and_clicks(PARTS[2]).await.0.is_empty(), "part 3 waits for part 2");
 
     d.x.fault("refuse", json!("")).await;
-    if shown[1]["status"] == "unconfirmed" {
-        d.call("publish_is_not_on_x", json!({ "draftId": drafts["ids"][1] })).await;
-    }
     d.call("creator_publish_thread", drafts).await;
     is_one_thread(&d).await;
 }

@@ -36,65 +36,10 @@ fn st(c: &Connection, pid: &str, id: &str) -> String { ogc::get(c, pid, id).unwr
 fn start() -> (Mutex<Connection>, String) { let (c, p) = db(); acknowledge(&c); (Mutex::new(c), p) }
 fn age(db: &Mutex<Connection>, secs: i64) { db.lock().unwrap().execute("UPDATE publish_attempts SET clicked_at = ?1", [format_unix(now_epoch_secs() - secs)]).unwrap(); }
 
-async fn refused_then_five_tries(text: &str, feed: Vec<Value>, secs: i64) -> (usize, String) {
-    let (db, pid) = start();
-    let id = own_post(&db.lock().unwrap(), &pid, text);
-    let page = compose(Fault::Refused);
-    *page.feed.lock().unwrap() = Some(feed);
-    click(&db, &pid, &id, text, &page).await.unwrap();
-    age(&db, secs);
-    *page.fault.lock().unwrap() = Fault::None;
-    for _ in 0..5 { assert!(click(&db, &pid, &id, text, &page).await.is_err(), "only the owner decides"); }
-    super::outcome::owner_says_not_on_x(&db.lock().unwrap(), &id).unwrap();
-    click(&db, &pid, &id, text, &page).await.unwrap();
-    let first = st(&db.lock().unwrap(), &pid, &id);
-    (page.posts.load(SeqCst), first)
-}
 fn old(n: i64) -> Value { own_card(&format!("{n}"), "an older one of mine", now_epoch_secs() - 40 * 86_400 - n) }
 
 #[tokio::test]
-async fn a1_new_account_with_three_posts_can_post_again() {
-    let r = refused_then_five_tries("my own post", (0..3).map(old).collect(), 3600).await;
-    assert_eq!(r.0, 1, "{r:?}");
-}
-#[tokio::test]
-async fn a2_active_account_can_post_again_after_two_weeks() {
-    let mut f: Vec<Value> = (0..150).map(|n| own_card(&format!("5{n}"), "something new", now_epoch_secs() - n * 7_000)).collect();
-    f.extend((0..20).map(old));
-    let r = refused_then_five_tries("my own post", f, 14 * 86_400).await;
-    assert_eq!(r.0, 1, "{r:?}");
-}
-#[tokio::test]
-async fn a3_short_text_with_a_later_similar_post_can_post_again() {
-    let mut f = vec![own_card("50", "That is a great point, thank you", now_epoch_secs() - 100)];
-    f.extend((0..20).map(old));
-    let r = refused_then_five_tries("Great point", f, 3600).await;
-    assert_eq!(r.0, 1, "{r:?}");
-}
-#[tokio::test]
-async fn a4_emoji_only_can_post_again() {
-    let r = refused_then_five_tries("\u{1F525}\u{1F525}", (0..20).map(old).collect(), 3600).await;
-    assert_eq!(r.0, 1, "{r:?}");
-}
-#[tokio::test]
-async fn a5_control_normal_account_can_post_again() {
-    let r = refused_then_five_tries("my own post", (0..20).map(old).collect(), 3600).await;
-    assert_eq!(r.0, 1, "{r:?}");
-}
-
-#[tokio::test]
-async fn b1_an_answer_by_hand_to_another_post_later_is_not_proof() {
-    let r = Rig::new("reply", Fault::Refused);
-    r.click_publish().await;
-    r.all_good_again();
-    { let mut x = r.page.x.0.lock().unwrap(); x.toast = None; x.reply_hidden = true; x.published.push(("555".into(), "my words".into())); }
-    assert!(!r.click_publish().await.ok);
-    let url = repo::get_view(&r.db.lock().unwrap(), &r.draft).unwrap().published_url;
-    let sent = r.on_x() - 1;
-    assert!(!(sent == 0 && r.shown().0 == "published"), "sent {sent}, shown {:?}, url {url:?}", r.shown());
-}
-#[tokio::test]
-async fn b2_an_answer_by_hand_five_minutes_before_is_not_proof() {
+async fn b2_an_answer_by_hand_five_minutes_before_does_not_give_its_link() {
     let (db, pid) = start();
     let id = own_post(&db.lock().unwrap(), &pid, "Thank you!");
     let page = compose(Fault::Refused);
@@ -103,10 +48,10 @@ async fn b2_an_answer_by_hand_five_minutes_before_is_not_proof() {
     *page.feed.lock().unwrap() = Some(f);
     click(&db, &pid, &id, "Thank you!", &page).await.unwrap();
     assert_eq!(page.posts.load(SeqCst), 0);
-    assert_ne!(st(&db.lock().unwrap(), &pid, &id), "published");
+    assert_eq!(ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap().published_url, None);
 }
 #[tokio::test]
-async fn b3_a_post_by_hand_about_another_version_is_not_proof() {
+async fn b3_a_post_by_hand_about_another_version_does_not_give_its_link() {
     let (db, pid) = start();
     let id = own_post(&db.lock().unwrap(), &pid, "We just shipped v3.0");
     let page = compose(Fault::Refused);
@@ -114,7 +59,7 @@ async fn b3_a_post_by_hand_about_another_version_is_not_proof() {
     f.extend((0..20).map(old));
     *page.feed.lock().unwrap() = Some(f);
     click(&db, &pid, &id, "We just shipped v3.0", &page).await.unwrap();
-    assert_ne!(st(&db.lock().unwrap(), &pid, &id), "published");
+    assert_eq!(ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap().published_url, None);
 }
 
 async fn lost_then_again(text: &str, shown: &str) -> usize {
@@ -229,26 +174,6 @@ fn old_db(path: &std::path::Path) -> Connection {
     crate::storage::migrate(&mut c, &crate::storage::MIGRATIONS[..23], None).unwrap();
     c
 }
-#[tokio::test]
-async fn g1_an_unconfirmed_post_discarded_in_the_old_version_does_not_go_out_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("a.db");
-    let pid = {
-        let c = old_db(&p);
-        let pid = crate::storage::repo::ensure_default_profile(&c, "/tmp/p").unwrap();
-        acknowledge(&c);
-        row_of_version_23(&c, &pid, "my own post", "discarded", Some("Not confirmed yet"));
-        pid
-    };
-    let (c, _) = crate::storage::open(&p, &dir.path().join("b")).unwrap();
-    let id = own_post(&c, &pid, "my own post");
-    let db = Mutex::new(c);
-    let page = compose(Fault::None);
-    page.posts.store(1, SeqCst);
-    *page.text.lock().unwrap() = "my own post".into();
-    let _ = click(&db, &pid, &id, "my own post", &page).await;
-    assert_eq!(page.posts.load(SeqCst), 1);
-}
 #[test]
 fn g2_hold_backup_one_time_and_old_app_refuses() {
     let dir = tempfile::tempdir().unwrap();
@@ -289,7 +214,7 @@ async fn h1_a_like_that_was_not_done_is_shown_next_to_posted() {
     r.click_publish().await;
     let db = r.db.lock().unwrap();
     repo::upsert_step(&db, &r.draft, crate::drafts::bundle::ActionKind::Like, "failed", Some("no button")).unwrap();
-    super::outcome::owner_says_on_x(&db, &r.pid, &r.draft, None).unwrap();
+    super::outcome::close_engagement(&db, &r.draft, None).unwrap();
     let v = repo::get_view(&db, &r.draft).unwrap();
     assert_eq!((v.status.as_str(), v.error_message.as_deref()), ("published", Some("Not done: like.")));
 }
@@ -299,10 +224,10 @@ async fn a_failed_own_post_stays_in_the_list_when_its_text_changes() {
     let (db, pid) = start();
     let c = db.lock().unwrap();
     let id = own_post(&c, &pid, "my own post");
-    ogc::mark_failed(&c, &pid, &id, "The X window is not open.", false).unwrap();
+    ogc::mark_failed(&c, &pid, &id, "The X window is not open.").unwrap();
     ogc::update_text(&c, &pid, &id, "my better post", None).unwrap();
     let list = super::needs_answer::list(&c, &pid).unwrap();
-    assert_eq!(list.iter().map(|i| (i.text.as_str(), i.status.as_str())).collect::<Vec<_>>(), [("my better post", "failed")]);
+    assert_eq!(list.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["my better post"]);
     assert!(approve_top_level(&c, &pid, &id, "my better post", &[], 280, false).is_ok());
 }
 
@@ -315,6 +240,6 @@ async fn the_list_has_the_media_that_goes_out() {
     let c = db.lock().unwrap();
     let id = own_post(&c, &pid, "my own post");
     ogc::set_media(&c, &pid, &id, std::slice::from_ref(&image)).unwrap();
-    ogc::mark_failed(&c, &pid, &id, "The X window is not open.", false).unwrap();
+    ogc::mark_failed(&c, &pid, &id, "The X window is not open.").unwrap();
     assert_eq!(super::needs_answer::list(&c, &pid).unwrap()[0].media_paths, [image.display().to_string()]);
 }

@@ -5,7 +5,6 @@ use crate::control::KillSwitch;
 use crate::guard::{extract_json, neutralize};
 
 const MAX_TURNS: usize = 10;
-const CONFIRM_TURNS: usize = 3;
 const MAX_SCROLL: f64 = 1200.0;
 const CAPTURE_TRIES: usize = 3;
 pub const MODEL_NEEDED: &str = "a browser model is needed to post the reply";
@@ -15,7 +14,6 @@ enum Phase {
     Open,
     Confirm,
     Aim,
-    Posted,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +24,6 @@ pub enum ReplyMove {
     Type,
     TextOk,
     Submit { x: f64, y: f64 },
-    Posted,
     GiveUp(String),
 }
 
@@ -51,7 +48,6 @@ pub fn parse_move(text: &str, width: f64, height: f64) -> ReplyMove {
             (Some(x), Some(y)) if in_view(x, y, width, height) => ReplyMove::Submit { x, y },
             _ => ReplyMove::GiveUp("the model returned post-button coordinates outside the page".into()),
         },
-        Some("posted") => ReplyMove::Posted,
         Some("give_up") => ReplyMove::GiveUp(v.get("reason").and_then(|r| r.as_str()).unwrap_or("could not reply").chars().take(120).collect()),
         _ => ReplyMove::GiveUp("the model returned an unknown action".into()),
     }
@@ -66,7 +62,6 @@ fn system_prompt(handle: &str, post_id: &str, approved: &str, phase: Phase) -> S
         Phase::Open => "See the post page or the open reply modal. Click Reply if needed, then click the \"Post your reply\" box until it is focused.",
         Phase::Confirm => "The approved reply should now be visible in the composer. Confirm that exact text is on screen. An open composer is expected.",
         Phase::Aim => "The approved reply is in the composer. Point at the Reply / Post submit button.",
-        Phase::Posted => "The Reply button was clicked. Confirm the approved reply is now visible as a posted reply under the target post. An open composer is not a failure. Scroll if the reply is below the fold. Do not click.",
     };
     format!(
         "You operate x.com in a browser to post one user-approved reply.\n\
@@ -80,7 +75,6 @@ fn system_prompt(handle: &str, post_id: &str, approved: &str, phase: Phase) -> S
          {{\"action\":\"type\"}} when the approved text should be entered, \
          {{\"action\":\"text_ok\"}} when the approved text is visible in the composer, \
          {{\"action\":\"submit\",\"x\":<px>,\"y\":<px>}} for the Reply or Post button, \
-         {{\"action\":\"posted\"}} when the approved reply is visible under the post, \
          or {{\"action\":\"give_up\",\"reason\":\"...\"}}."
     )
 }
@@ -107,26 +101,6 @@ pub async fn prepare_reply(
     find_submit(provider, d, kill, handle, post_id, text).await
 }
 
-pub async fn confirm_posted(
-    vision: Option<&dyn CompletionProvider>,
-    d: &dyn BrowserDriver,
-    kill: &KillSwitch,
-    handle: &str,
-    post_id: &str,
-    text: &str,
-) -> Result<bool, NotPosted> {
-    let provider = model_ready(vision)?;
-    for _ in 0..CONFIRM_TURNS {
-        match ask(provider, d, kill, handle, post_id, text, Phase::Posted).await? {
-            ReplyMove::Scroll { dy } => scroll(d, dy).await?,
-            ReplyMove::Posted => return Ok(true),
-            ReplyMove::GiveUp(_) => return Ok(false),
-            ReplyMove::Click { .. } | ReplyMove::ComposerReady | ReplyMove::Type | ReplyMove::TextOk | ReplyMove::Submit { .. } => {}
-        }
-    }
-    Ok(false)
-}
-
 async fn open_composer(
     provider: &dyn CompletionProvider,
     d: &dyn BrowserDriver,
@@ -142,7 +116,6 @@ async fn open_composer(
             ReplyMove::ComposerReady | ReplyMove::TextOk => return Ok(()),
             ReplyMove::Type => return Ok(()),
             ReplyMove::Submit { .. } => return Err(NotPosted::because("the reply composer was not ready")),
-            ReplyMove::Posted => return Err(NotPosted::because("the reply composer was not ready")),
             ReplyMove::GiveUp(reason) => return Err(NotPosted::because(reason)),
         }
     }
@@ -166,7 +139,7 @@ async fn confirm_text(
             ReplyMove::Scroll { dy } => scroll(d, dy).await?,
             ReplyMove::Type => d.insert_text(text).await?,
             ReplyMove::TextOk => return Ok(()),
-            ReplyMove::ComposerReady | ReplyMove::Submit { .. } | ReplyMove::Posted => {}
+            ReplyMove::ComposerReady | ReplyMove::Submit { .. } => {}
             ReplyMove::GiveUp(reason) => return Err(NotPosted::because(reason)),
         }
     }
@@ -191,7 +164,7 @@ async fn find_submit(
                 }
                 return Ok(PostButton { x, y });
             }
-            ReplyMove::ComposerReady | ReplyMove::Type | ReplyMove::TextOk | ReplyMove::Posted => {}
+            ReplyMove::ComposerReady | ReplyMove::Type | ReplyMove::TextOk => {}
             ReplyMove::GiveUp(reason) => return Err(NotPosted::because(reason)),
         }
     }
@@ -290,7 +263,6 @@ mod tests {
         assert_eq!(parse_move(r#"{"action":"click","x":10,"y":20}"#, 100.0, 100.0), ReplyMove::Click { x: 10.0, y: 20.0 });
         assert_eq!(parse_move(r#"{"action":"type"}"#, 100.0, 100.0), ReplyMove::Type);
         assert_eq!(parse_move(r#"{"action":"text_ok"}"#, 100.0, 100.0), ReplyMove::TextOk);
-        assert_eq!(parse_move(r#"{"action":"posted"}"#, 100.0, 100.0), ReplyMove::Posted);
         assert_eq!(parse_move(r#"{"action":"submit","x":17,"y":5}"#, 100.0, 100.0), ReplyMove::Submit { x: 17.0, y: 5.0 });
         assert!(matches!(parse_move(r#"{"action":"click","x":500,"y":1}"#, 100.0, 100.0), ReplyMove::GiveUp(_)));
         assert!(matches!(parse_move(r#"{"action":"type","text":"nope"}"#, 100.0, 100.0), ReplyMove::GiveUp(_)));
@@ -338,20 +310,6 @@ mod tests {
         }
         assert!(driver.calls().iter().filter(|c| *c == "screenshot").count() >= 2);
         assert!(provider.requests.lock().unwrap().iter().all(|r| r.images.iter().all(|img| !img.is_empty())));
-    }
-
-    #[tokio::test]
-    async fn confirm_posted_does_not_click_away_from_the_post() {
-        let driver = MockDriver::new().with_screenshot(png(100, 100)).with_eval_fn(|js| {
-            if js.contains("innerWidth") {
-                json!([100, 100])
-            } else {
-                json!(null)
-            }
-        });
-        let provider = ScriptedProvider::new(vec![r#"{"action":"click","x":10,"y":20}"#, r#"{"action":"posted"}"#]);
-        assert!(confirm_posted(Some(&provider), &driver, &KillSwitch::default(), "naval", "111", "hello").await.unwrap());
-        assert!(!driver.calls().iter().any(|c| c.starts_with("click")), "verification must not click");
     }
 
     #[tokio::test]

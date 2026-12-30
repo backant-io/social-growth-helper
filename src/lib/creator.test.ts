@@ -86,7 +86,7 @@ describe("labels", () => {
   });
   it("only lets unposted drafts be edited", () => {
     expect(["variant", "draft", "failed"].every((s) => canEdit(s as never))).toBe(true);
-    expect(["publishing", "published", "unconfirmed", "discarded"].some((s) => canEdit(s as never))).toBe(false);
+    expect(["publishing", "published", "discarded"].some((s) => canEdit(s as never))).toBe(false);
   });
 });
 
@@ -115,7 +115,6 @@ describe("statusLabel", () => {
   it("uses short calm outcome lines with no advice", () => {
     expect(statusLabel("published")).toBe("Posted");
     expect(statusLabel("publishing")).toBe("Checking…");
-    expect(statusLabel("unconfirmed")).toBe("Not confirmed yet");
     expect(statusLabel("failed")).toBe("Didn't post");
   });
 });

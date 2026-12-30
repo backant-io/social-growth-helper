@@ -37,7 +37,7 @@ const world = {
   faults: { invalid_response: 0, slow_ms: 0, hold: false, selectors: false, confirm: "normal", refuse: "", bad_worker: false },
 };
 
-const visible = () => world.posts.filter((p) => !(p.unconfirmed && world.faults.confirm !== "normal"));
+const visible = () => world.posts.filter((p) => !(p.hidden && world.faults.confirm !== "normal"));
 const byId = (id) => visible().find((p) => p.id === id);
 const newest = (a, b) => b.at - a.at;
 
@@ -114,9 +114,8 @@ async function look({ url: address }) {
 async function create({ text, reply_to, quote, media }) {
   await pause(SENDING_MS);
   while (world.faults.hold) await pause(20);
-  if (world.faults.refuse && text.includes(world.faults.refuse)) return { refused: true };
-  const unconfirmed = world.faults.confirm !== "normal";
-  const post = { id: world.nextId(), handle: ME.handle, text, at: Date.now(), lang: world.lang, media, reply_to, quote, promoted: false, metrics: { replies: 0, reposts: 0, likes: 0, bookmarks: 0, views: 1 }, mine: {}, by_test: true, unconfirmed };
+  const hidden = world.faults.confirm !== "normal";
+  const post = { id: world.nextId(), handle: ME.handle, text, at: Date.now(), lang: world.lang, media, reply_to, quote, promoted: false, metrics: { replies: 0, reposts: 0, likes: 0, bookmarks: 0, views: 1 }, mine: {}, by_test: true, hidden };
   world.posts.push(post);
   return { id: post.id, handle: ME.handle, confirm: world.faults.confirm };
 }

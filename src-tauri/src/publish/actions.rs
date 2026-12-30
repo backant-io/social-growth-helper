@@ -3,7 +3,7 @@
 //! Clicks go through real CDP mouse events at the element's centre; text goes through `insert_text`.
 
 use super::evidence::Lookout;
-use super::posting::{Ledger, NotPosted, PostButton, PostResult};
+use super::posting::{Ledger, NotPosted, PostButton};
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::completion::{CompletionProvider, TaskSlot};
 use crate::control::KillSwitch;
@@ -247,19 +247,10 @@ impl Page<'_> {
         Ok(Outcome::Done { detail: Some("via the author menu".into()) })
     }
 
-    pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<PostResult, NotPosted> {
+    pub async fn perform_text(&self, kind: ActionKind, text: &str, ledger: &Ledger<'_>) -> Result<(), NotPosted> {
         let eyes = Lookout { d: self.d, kill: self.kill, t: self.t };
         let button = self.write_text(kind, text).await?;
-        let pressed = ledger.press(self.d, button, &eyes).await?;
-        let mut proof = eyes.proof_of(pressed.attempt()).await;
-        if proof.is_none() && kind == ActionKind::Reply {
-            match super::reply_agent::confirm_posted(self.vision, self.d, self.kill, self.handle, self.post_id, text).await {
-                Ok(true) => proof = eyes.proof_of(pressed.attempt()).await,
-                Ok(false) => log::warn!("reply agent did not see the posted reply under the target post"),
-                Err(e) => log::warn!("reply agent could not confirm the posted reply ({})", e.reason()),
-            }
-        }
-        Ok(ledger.finish(&pressed, proof))
+        ledger.press(self.d, button, &eyes).await
     }
 
     async fn write_text(&self, kind: ActionKind, text: &str) -> Result<PostButton, NotPosted> {

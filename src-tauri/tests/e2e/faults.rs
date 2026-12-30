@@ -55,14 +55,15 @@ pub async fn no_confirmation(d: Desk) {
     d.x.fault("confirm", json!("none")).await;
     let publish = json!({ "draftId": id, "confirmedText": text, "confirmedMode": "reply" });
     d.call("publish_draft", publish.clone()).await;
-    assert_eq!(finished(&d, &id).await["status"], "unconfirmed");
-    assert!(d.try_call("publish_draft", publish).await.is_err(), "an unknown result must not go out again");
+    let shown = finished(&d, &id).await;
+    assert_eq!((&shown["status"], &shown["published_url"]), (&json!("published"), &Value::Null), "{shown}");
+    assert!(d.try_call("publish_draft", publish).await.is_err(), "the same reply must not go out again");
     d.x.sent_one_time(text).await;
 
     d.x.fault("confirm", json!("normal")).await;
-    let view = until("the reply on X", || async {
+    let view = until("the link of the reply", || async {
         reconfirm_now(d.handle()).await;
-        Some(d.call("draft_get", json!({ "draftId": id })).await).filter(|v| v["status"] == "published")
+        Some(d.call("draft_get", json!({ "draftId": id })).await).filter(|v| v["published_url"].is_string())
     })
     .await;
     let post = d.x.sent_one_time(text).await;

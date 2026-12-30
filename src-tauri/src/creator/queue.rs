@@ -60,7 +60,7 @@ fn earlier_parts(conn: &Connection, profile_id: &str, thread_id: Option<&str>, t
     let mut stmt = conn.prepare("SELECT draft_id FROM ogc_post_queue WHERE profile_id = ?1 AND thread_id = ?2 AND thread_index < ?3 ORDER BY thread_index")?;
     let ids = stmt.query_map(params![profile_id, thread_id, thread_index], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     let parts = ids.iter().map(|id| drafts::get(conn, profile_id, id)).collect::<AppResult<Vec<_>>>()?;
-    Ok(parts.into_iter().flatten().filter(|d| matches!(d.status.as_str(), "published" | "publishing" | "unconfirmed")).collect())
+    Ok(parts.into_iter().flatten().filter(|d| matches!(d.status.as_str(), "published" | "publishing")).collect())
 }
 
 fn load_item(conn: &Connection, profile_id: &str, queue_id: &str) -> AppResult<QueueItem> {
@@ -220,7 +220,7 @@ fn thread_has_open_parts(conn: &Connection, profile_id: &str, thread_id: &str) -
     for id in ids {
         let id = id?;
         if let Some(d) = drafts::get(conn, profile_id, &id)? {
-            if matches!(d.status.as_str(), "variant" | "draft" | "failed" | "unconfirmed" | "publishing") {
+            if matches!(d.status.as_str(), "variant" | "draft" | "failed" | "publishing") {
                 return Ok(true);
             }
         }
@@ -539,11 +539,11 @@ mod tests {
         let (conn, pid, _d) = db();
         let parts = ["one", "two"].map(|t| draft(&conn, &pid, t).id);
         enqueue_thread(&conn, &pid, &parts, 0).unwrap();
-        conn.execute("UPDATE ogc_drafts SET status = 'unconfirmed' WHERE id = ?1", [&parts[0]]).unwrap();
+        conn.execute("UPDATE ogc_drafts SET status = 'publishing' WHERE id = ?1", [&parts[0]]).unwrap();
         assert!(enqueue_thread(&conn, &pid, &parts, 0).is_err());
         let items = list(&conn, &pid).unwrap();
         assert_eq!(items.iter().map(|i| i.draft_id.as_str()).collect::<Vec<_>>(), [parts[1].as_str()]);
-        assert_eq!(items[0].earlier_parts[0].status, "unconfirmed");
+        assert_eq!(items[0].earlier_parts[0].status, "publishing");
     }
 
     #[test]

@@ -47,10 +47,6 @@ pub struct SearchTurn<'a> {
 }
 
 impl SearchTurn<'_> {
-    pub fn is_wanted_by_a_click(&self) -> bool {
-        *self.clicks_waiting.borrow() > 0
-    }
-
     pub async fn until_a_click_waits<T>(&self, look: impl std::future::Future<Output = T>) -> Option<T> {
         let mut clicks_waiting = self.clicks_waiting.clone();
         tokio::select! {
@@ -231,7 +227,8 @@ impl EventSink for TauriSink {
         }
         let _ = self.0.emit(event, payload);
         if event.starts_with("scout:") || event == "publish:update" {
-            crate::tray::refresh_all(&self.0);
+            let app = self.0.clone();
+            tauri::async_runtime::spawn(async move { crate::tray::refresh_all(&app) });
         }
     }
 }

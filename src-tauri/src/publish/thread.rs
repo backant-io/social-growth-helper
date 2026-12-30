@@ -14,7 +14,6 @@ pub enum PartState {
     Waits,
     GoesOut,
     OnX { url: Option<String> },
-    NotConfirmed,
     Failed { reason: Option<String> },
     NotSent,
 }
@@ -24,7 +23,6 @@ impl PartState {
         match draft.status.as_str() {
             "published" => Self::OnX { url: draft.published_url },
             "publishing" => Self::GoesOut,
-            "unconfirmed" => Self::NotConfirmed,
             "discarded" => Self::NotSent,
             _ if waits => Self::Waits,
             "failed" => Self::Failed { reason: draft.error_message },

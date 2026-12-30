@@ -48,9 +48,7 @@ struct Site {
     window: Option<Option<String>>,
     typed: String,
     files: usize,
-    refuses: Option<&'static str>,
     hides_links: bool,
-    says: Option<Value>,
     after_the_first_part: Option<InBetween>,
     while_it_types: Option<(&'static str, Click)>,
 }
@@ -72,18 +70,14 @@ impl Site {
             _ => false,
         };
         let cards: Vec<Value> = self.posts.iter().filter(shown).filter(|p| !self.hides_links || on.as_ref() == Some(&p.id)).map(|p| own_card(&p.id, &p.text, now)).collect();
-        json!({ "path": self.path, "me": "me", "cards": cards, "toast_text": self.says, "toast_link": null })
+        json!({ "path": self.path, "me": "me", "cards": cards })
     }
 
     fn press_post(&mut self) {
         let Some(answers) = self.window.take() else { return };
         let text = std::mem::take(&mut self.typed);
-        if self.refuses.is_some_and(|r| text.contains(r)) {
-            return;
-        }
         let id = (700 + self.posts.len()).to_string();
         self.posts.push(OnX { id, text, answers, files: std::mem::take(&mut self.files) });
-        self.says = Some(json!("Your post was sent."));
     }
 }
 
@@ -99,7 +93,6 @@ impl BrowserDriver for Page {
         let mut site = self.0.lock().unwrap();
         site.path = url.replace("https://x.com", "");
         site.window = (site.path == "/compose/post").then_some(None);
-        site.says = None;
         Ok(())
     }
     async fn current_url(&self) -> Result<String, BrowserError> {
@@ -291,18 +284,14 @@ async fn one_confirmation_makes_a_thread_in_which_each_part_answers_the_part_bef
 #[tokio::test]
 async fn a_failed_part_keeps_the_parts_before_it_and_the_thread_goes_on_from_there() {
     let a = app(&PARTS);
-    a.page.0.lock().unwrap().refuses = Some("First");
+    let handle = a.app.handle().clone();
+    a.page.0.lock().unwrap().while_it_types = Some((PARTS[1], Box::new(move || handle.state::<Phase3>().kill.engage())));
     a.working(async {
         let shown = a.publish(&PARTS).await.unwrap();
-        assert_eq!(statuses(&shown), ["published", "unconfirmed", "draft"], "X said nothing about part 2, so only the owner knows");
+        assert_eq!(statuses(&shown), ["published", "failed", "draft"]);
         assert_eq!(a.on_x(), chain(&PARTS[..1]));
 
-        let why = a.publish(&PARTS).await.unwrap_err().to_string();
-        assert!(why.contains("Part 2: Not confirmed yet"), "{why}");
-        let st = a.app.state::<AppState>();
-        super::outcome::owner_says_not_on_x(&st.db.lock().unwrap(), &a.ids[1]).unwrap();
-
-        a.page.0.lock().unwrap().refuses = None;
+        a.app.state::<Phase3>().kill.release();
         let shown = a.publish(&PARTS).await.unwrap();
         assert_eq!(statuses(&shown), ["published"; 3]);
         assert_eq!(a.on_x(), chain(&PARTS), "part 1 did not go out again");

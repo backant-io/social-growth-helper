@@ -200,6 +200,6 @@ function hasOwnText(reply: Reply, first: string | null): boolean {
 export function skipReply(id: string, first: string | null, skip: () => void): void {
   const reply = replyOf(id);
   if (isGoingOut(reply)) return;
-  if (hasOwnText(reply, first) && reply.draft?.status !== "unconfirmed") changeReply(id, { isAskingToSkip: true });
+  if (hasOwnText(reply, first)) changeReply(id, { isAskingToSkip: true });
   else skip();
 }

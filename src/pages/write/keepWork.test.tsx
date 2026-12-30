@@ -411,30 +411,15 @@ describe("while a post goes out", () => {
     await settle();
     expect(text()).toContain(words);
   });
-});
 
-describe("a queued post with a result that is not known", () => {
-  const unknown = (draft: OgcDraft) => ({ draft_id: draft.id, what: "your own post", look_url: "https://x.com/me", text_known: false, can_deny: false });
-
-  it("asks the user after the post left the queue", async () => {
-    send = (draft) => ({ status: "unconfirmed", unknown_result: unknown(draft) });
-    const draft = await api.createBlank(null, "my own post");
-    await api.queueAdd(draft.id, null);
-    await go("queue");
-    await confirmPost();
-    expect(await queued()).toEqual([]);
-    for (const part of ["The text can be different from the text on X.", "Is it on X?", "Look on X", "It is on X"]) expect(text()).toContain(part);
-    expect(text()).not.toContain("post again");
-  });
-
-  it("asks in the row of a thread and does not send the rest before the answer", async () => {
-    send = (draft) => (draft.edited_text === "one" ? { status: "unconfirmed", unknown_result: unknown(draft) } : posted(draft));
+  it("does not send the rest of a thread while a part goes out", async () => {
+    send = (draft) => (draft.edited_text === "one" ? { status: "publishing" } : posted(draft));
     const parts = [await api.createBlank(null, "one"), await api.createBlank(null, "two")];
     await api.queueAddThread(parts.map(({ id }) => id));
     await go("queue");
     await confirmPost();
     expect(await queued()).toEqual(["two"]);
-    expect(text()).toContain("Is it on X?");
+    expect(text()).toContain("Checking…");
     expect(find("button", "Post").matches(":disabled")).toBe(true);
   });
 });

@@ -102,27 +102,22 @@ pub async fn reconfirm_now(app: &AppHandle) {
     match needed {
         Ok(true) => {}
         Ok(false) => return,
-        Err(e) => return log::error!("posts without a result or a link could not be listed ({e})"),
+        Err(e) => return log::error!("posts without a link could not be listed ({e})"),
     }
     let surface = match super::ready::choose_surface(app, &state).await {
         Ok(surface) => surface,
         Err(e) => return log::warn!("could not open X to look for posts ({e})"),
     };
-    let relauncher = PublishRelauncher { handle: app.clone() };
-    let relaunch = (surface == super::ready::PublishSurface::Publish).then_some(&relauncher as &dyn crate::scout::session::BrowserRelauncher);
     *last = Some(Instant::now());
     let browser = super::ready::browser_for(&state, surface);
-    let confirmed = reconfirm::open_drafts(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, relaunch, &turn).await;
     let linked = reconfirm::missing_links(&state.db, browser, &p3.kill, &state.profile_id, Timing::LIVE, &turn).await;
     let sink = TauriSink(app.clone());
-    for (what, result) in [("unconfirmed drafts", confirmed), ("posts without a link", linked)] {
-        match result {
-            Ok(ids) => ids.iter().for_each(|draft_id| {
-                sink.emit("publish:update", serde_json::json!({ "draft_id": draft_id, "status": "published" }));
-                sink.emit("analytics:updated", serde_json::json!({ "source": "publish" }));
-            }),
-            Err(e) => log::warn!("{what} were not checked ({e})"),
-        }
+    match linked {
+        Ok(ids) => ids.iter().for_each(|draft_id| {
+            sink.emit("publish:update", serde_json::json!({ "draft_id": draft_id, "status": "published" }));
+            sink.emit("analytics:updated", serde_json::json!({ "source": "publish" }));
+        }),
+        Err(e) => log::warn!("posts without a link were not checked ({e})"),
     }
 }
 
@@ -177,36 +172,8 @@ pub fn needs_answer(state: State<'_, AppState>, p3: State<'_, Phase3>) -> AppRes
     needs_answer::list(&db, &state.profile_id)
 }
 
-#[tauri::command]
-pub fn publish_is_on_x(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String, link: Option<String>) -> AppResult<()> {
-    let link = link.filter(|l| !l.trim().is_empty()).map(|l| crate::commands::x_post_permalink(&l)).transpose()?;
-    let db = state.db.lock().unwrap();
-    require_finished(&p3, &draft_id)?;
-    outcome::owner_says_on_x(&db, &state.profile_id, &draft_id, link.as_deref())?;
-    crate::creator::commands::after_own_post(&db, &state.profile_id, &draft_id)?;
-    tell_open_pages(&app, &draft_id);
-    look_again(&app, &LOOKS_AFTER_PUBLISH);
-    Ok(())
-}
-
 pub fn tell_open_pages(app: &AppHandle, draft_id: &str) {
     TauriSink(app.clone()).emit("publish:update", serde_json::json!({ "draft_id": draft_id }));
-}
-
-#[tauri::command]
-pub fn publish_is_not_on_x(app: AppHandle, state: State<'_, AppState>, p3: State<'_, Phase3>, draft_id: String) -> AppResult<()> {
-    let db = state.db.lock().unwrap();
-    require_finished(&p3, &draft_id)?;
-    outcome::owner_says_not_on_x(&db, &draft_id)?;
-    tell_open_pages(&app, &draft_id);
-    Ok(())
-}
-
-fn require_finished(p3: &Phase3, draft_id: &str) -> AppResult<()> {
-    if p3.publish.is_alive(draft_id) {
-        return Err(AppError::Validation("The app still works on this post. Wait a moment.".into()));
-    }
-    Ok(())
 }
 
 /// One of the no-text action buttons (or its reversal). Waits for the result so the button can update.

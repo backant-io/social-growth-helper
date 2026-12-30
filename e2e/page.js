@@ -9,7 +9,7 @@ const W = {
     hint: "What is happening?", replyHint: "Post your reply", post: "Post", reply: "Reply", all: "Post all", add: "Add post", close: "Close", more: "More", replyingTo: "Replying to", ad: "Ad",
     like: "Like", unlike: "Liked", repost: "Repost", unrepost: "Undo repost", quote: "Quote", bookmark: "Bookmark", unbookmark: "Remove from Bookmarks",
     replies: "replies", reposts: "reposts", likes: "likes", bookmarks: "bookmarks", views: "views", analytics: "View post analytics",
-    sent: "Your post was sent.", refused: "Something went wrong. Please try again.", view: "View", follow: "Follow", unfollow: "Following", stopFollowing: "Unfollow", login: "Log in", message: "Message", start: "Start a new message", send: "Send",
+    sent: "Your post was sent.", view: "View", follow: "Follow", unfollow: "Following", stopFollowing: "Unfollow", login: "Log in", message: "Message", start: "Start a new message", send: "Send",
     gone: "Hmm...this page doesn’t exist. Try searching for something else.", none: "No results", impressions: "Impressions", rate: "Engagement rate", engagements: "Engagements", visits: "Profile visits", clicks: "Link clicks",
   },
   de: {
@@ -17,7 +17,7 @@ const W = {
     hint: "Was gibt’s Neues?", replyHint: "Poste deine Antwort", post: "Posten", reply: "Antworten", all: "Alle posten", add: "Post hinzufügen", close: "Schließen", more: "Mehr", replyingTo: "Antwort an", ad: "Anzeige",
     like: "Gefällt mir", unlike: "Gefällt mir nicht mehr", repost: "Reposten", unrepost: "Repost rückgängig machen", quote: "Zitieren", bookmark: "Lesezeichen setzen", unbookmark: "Aus Lesezeichen entfernen",
     replies: "Antworten", reposts: "Reposts", likes: "Gefällt mir", bookmarks: "Lesezeichen", views: "Aufrufe", analytics: "Post-Analytics anzeigen",
-    sent: "Dein Post wurde gesendet.", refused: "Etwas ist schiefgelaufen. Bitte versuche es noch einmal.", view: "Ansehen", follow: "Folgen", unfollow: "Folge ich", stopFollowing: "Entfolgen", login: "Anmelden", message: "Nachricht", start: "Neue Nachricht verfassen", send: "Senden",
+    sent: "Dein Post wurde gesendet.", view: "Ansehen", follow: "Folgen", unfollow: "Folge ich", stopFollowing: "Entfolgen", login: "Anmelden", message: "Nachricht", start: "Neue Nachricht verfassen", send: "Senden",
     gone: "Hmm ... diese Seite existiert nicht. Versuche, nach etwas anderem zu suchen.", none: "Keine Ergebnisse", impressions: "Impressions", rate: "Engagement-Rate", engagements: "Engagements", visits: "Profilbesuche", clicks: "Link-Klicks",
   },
 }[lang];
@@ -56,7 +56,7 @@ const age = (at) => {
 function toast(created) {
   if (created.confirm === "none") return;
   const link = created.confirm === "normal" && h("a", { href: statusUrl(created) }, W.view);
-  const el = h("div", { testid: "toast", role: "alert", class: "toast" }, h("span", {}, created.refused ? W.refused : W.sent), link ? " " : null, link);
+  const el = h("div", { testid: "toast", role: "alert", class: "toast" }, h("span", {}, W.sent), link ? " " : null, link);
   layers.append(el);
   setTimeout(() => el.remove(), 4000);
 }
@@ -164,7 +164,7 @@ function composer({ reply_to = null, quote = null, inline = false, text = "", do
   let busy = 0;
   const attachments = h("div", {});
   const boxes = h("div", {});
-  const ready = () => busy === 0 && parts.every((p) => p.innerText.trim() !== "" && postLength(p.innerText) <= 280);
+  const ready = () => busy === 0 && parts.every((p) => p.innerText.trim() !== "" && postLength(p.innerText) <= 280 && !(faults.refuse && p.innerText.includes(faults.refuse)));
   const update = () => {
     send.setAttribute("aria-disabled", String(!ready()));
     look();
@@ -194,7 +194,6 @@ function composer({ reply_to = null, quote = null, inline = false, text = "", do
     let first = null;
     for (const [i, part] of texts.entries()) {
       const created = await call("/i/api/create", { text: part, reply_to: parent, quote: i === 0 ? quote?.id ?? null : null, media: i === 0 ? media : [] });
-      if (created.refused) return toast(created);
       first ??= created;
       parent = created.id;
     }
@@ -330,7 +329,7 @@ function look() {
   const forms = [...document.querySelectorAll("[data-composer]")];
   const form = forms.find((f) => f.closest('[role="dialog"]')) ?? forms[0];
   const seen = form && { box: middle(form.querySelector("[contenteditable]")), text: [...form.querySelectorAll("[contenteditable]")].map((b) => b.innerText.trim()).join("\n"), focused: form.contains(document.activeElement), send: middle(form.querySelector(".send")) };
-  tell("/__test/eyes", { path: root.dataset.path, seen: seen ?? null, texts: [...document.querySelectorAll("article [dir=auto]")].map((e) => e.innerText) });
+  tell("/__test/eyes", { path: root.dataset.path, seen: seen ?? null });
 }
 
 async function render() {

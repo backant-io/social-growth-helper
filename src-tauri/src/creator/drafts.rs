@@ -1,7 +1,6 @@
 //! OGC drafts: storage, editing, media validation, and the claim step the publish gate uses after a user click.
 //! Publishing itself only happens through `publish::gate::approve_top_level` and the Phase 3 executor (DRF-04, OGC-09).
 
-use crate::drafts::attempts::{unknown_result, UnknownResult};
 use crate::error::{AppError, AppResult};
 use crate::post_length::post_length;
 use crate::util::{new_id, now_rfc3339};
@@ -28,7 +27,6 @@ pub struct OgcDraft {
     pub edit_distance: i64,
     pub media_paths: Vec<String>,
     pub model_used: String,
-    /// variant | draft | publishing | published | failed | unconfirmed | discarded
     pub status: String,
     pub similarity: Option<f64>,
     pub published_url: Option<String>,
@@ -36,7 +34,6 @@ pub struct OgcDraft {
     pub user_approved_at: Option<String>,
     pub published_at: Option<String>,
     pub created_at: String,
-    pub unknown_result: Option<UnknownResult>,
 }
 
 const COLS: &str = "id, viral_format_id, batch_id, topic_seed, initial_text, edited_text, edit_distance, media_paths_json, \
@@ -61,7 +58,6 @@ fn row(r: &Row) -> rusqlite::Result<OgcDraft> {
         user_approved_at: r.get(13)?,
         published_at: r.get(14)?,
         created_at: r.get(15)?,
-        unknown_result: None,
     })
 }
 
@@ -101,20 +97,12 @@ pub fn insert(conn: &Connection, profile_id: &str, d: &NewDraft) -> AppResult<Og
 }
 
 pub fn get(conn: &Connection, profile_id: &str, id: &str) -> AppResult<Option<OgcDraft>> {
-    conn.query_row(&format!("SELECT {COLS} FROM ogc_drafts WHERE id=?1 AND profile_id=?2"), params![id, profile_id], row)
-        .optional()?
-        .map(|d| with_unknown_result(conn, profile_id, d))
-        .transpose()
+    Ok(conn.query_row(&format!("SELECT {COLS} FROM ogc_drafts WHERE id=?1 AND profile_id=?2"), params![id, profile_id], row).optional()?)
 }
 
 pub fn get_all(conn: &Connection, profile_id: &str, ids: &[String]) -> AppResult<Vec<OgcDraft>> {
     let found = ids.iter().map(|id| get(conn, profile_id, id)).collect::<AppResult<Vec<_>>>()?;
     Ok(found.into_iter().flatten().filter(|d| d.status != "discarded").collect())
-}
-
-fn with_unknown_result(conn: &Connection, profile_id: &str, mut d: OgcDraft) -> AppResult<OgcDraft> {
-    d.unknown_result = unknown_result(conn, profile_id, &d.id, &d.status, &d.edited_text)?;
-    Ok(d)
 }
 
 pub(crate) fn editable(status: &str) -> bool {
@@ -290,11 +278,10 @@ pub fn mark_published(conn: &Connection, profile_id: &str, id: &str, url: Option
     Ok(())
 }
 
-/// `unconfirmed` means the post button was clicked but success was not seen: it may be live, so it is never retried automatically.
-pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str, unconfirmed: bool) -> AppResult<()> {
+pub fn mark_failed(conn: &Connection, profile_id: &str, id: &str, message: &str) -> AppResult<()> {
     conn.execute(
-        "UPDATE ogc_drafts SET status=?1, error_message=?2 WHERE id=?3 AND profile_id=?4 AND status NOT IN ('discarded', 'published', 'unconfirmed')",
-        params![if unconfirmed { "unconfirmed" } else { "failed" }, message, id, profile_id],
+        "UPDATE ogc_drafts SET status='failed', error_message=?1 WHERE id=?2 AND profile_id=?3 AND status NOT IN ('discarded', 'published')",
+        params![message, id, profile_id],
     )?;
     Ok(())
 }
@@ -382,22 +369,11 @@ mod tests {
     }
 
     #[test]
-    fn unconfirmed_is_never_retried_until_the_owner_decides() {
-        let (conn, pid, _d) = db();
-        let d = draft(&conn, &pid, "hello");
-        let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
-        mark_failed(&conn, &pid, a.draft_id(), "unsure", true).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", &[], 280).is_err());
-        conn.execute("UPDATE ogc_drafts SET status = 'draft' WHERE id = ?1", [&d.id]).unwrap();
-        assert!(claim(&conn, &pid, &d.id, "hello", &[], 280).is_ok());
-    }
-
-    #[test]
     fn failed_drafts_can_be_retried_and_published_ones_cannot() {
         let (conn, pid, _d) = db();
         let d = draft(&conn, &pid, "hello");
         let a = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
-        mark_failed(&conn, &pid, a.draft_id(), "composer never appeared", false).unwrap();
+        mark_failed(&conn, &pid, a.draft_id(), "composer never appeared").unwrap();
         let a2 = claim(&conn, &pid, &d.id, "hello", &[], 280).unwrap();
         mark_published(&conn, &pid, a2.draft_id(), Some("https://x.com/a/status/12345?s=20")).unwrap();
         let post_id: Option<String> = conn

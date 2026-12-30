@@ -39,7 +39,7 @@ type SendResult = Pick<OgcDraft, "status"> & Partial<OgcDraft>;
 type Send = (draft: OgcDraft) => SendResult | Promise<SendResult>;
 
 const sendWithoutBrowser: Send = () => ({ status: "failed", error_message: "Browser control is only available in the desktop app, so nothing was posted." });
-const isOnTheWay = ({ status }: OgcDraft) => status === "published" || status === "publishing" || status === "unconfirmed";
+const isOnTheWay = ({ status }: OgcDraft) => status === "published" || status === "publishing";
 
 const seedBlueprint: FormatBlueprint = {
   name: "Contrarian take with a reason",
@@ -62,7 +62,6 @@ export interface MockCreator extends CreatorApi {
 function stateOf({ status, published_url, error_message }: OgcDraft, isWaiting: boolean): PartState {
   if (status === "published") return { kind: "on_x", url: published_url };
   if (status === "publishing") return { kind: "goes_out" };
-  if (status === "unconfirmed") return { kind: "not_confirmed" };
   if (isWaiting) return { kind: "waits" };
   return status === "failed" ? { kind: "failed", reason: error_message } : { kind: "not_sent" };
 }
@@ -183,7 +182,7 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
   });
   const leaveQueue = (draftId: string) => {
     const thread = threadOf(draftId);
-    if (thread.some((q) => canEdit(find(q.draft_id).status) || ["publishing", "unconfirmed"].includes(find(q.draft_id).status))) return;
+    if (thread.some((q) => canEdit(find(q.draft_id).status) || find(q.draft_id).status === "publishing")) return;
     const gone = new Set([draftId, ...thread.map((q) => q.draft_id)]);
     queue = queue.filter((q) => !gone.has(q.draft_id));
   };

@@ -288,8 +288,6 @@ pub fn with_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
             creator::commands::creator_pick_media_files,
             creator::commands::creator_discard,
             publish::commands::needs_answer,
-            publish::commands::publish_is_on_x,
-            publish::commands::publish_is_not_on_x,
             creator::commands::creator_publish,
             creator::commands::creator_publish_thread,
             creator::commands::creator_thread_progress,

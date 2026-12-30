@@ -352,7 +352,7 @@ impl<R: Runtime> ThreadSender<'_, R> {
                     approval
                 }
                 Err(why) => {
-                    drafts::mark_failed(&db, &state.profile_id, id, &why.to_string(), false)?;
+                    drafts::mark_failed(&db, &state.profile_id, id, &why.to_string())?;
                     return Ok(false);
                 }
             }

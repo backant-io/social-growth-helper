@@ -1,5 +1,4 @@
 import type { CSSProperties, KeyboardEvent, Ref } from "react";
-import { UnknownResultPanel } from "../../components/UnknownResultPanel";
 import { btn, btnGhost, danger, link, muted } from "../../components/ui";
 import { composeQualityFlags } from "../../lib/composeQuality";
 import { canEdit, mediaChipLabel, similarityNote } from "../../lib/creator";
@@ -22,8 +21,6 @@ interface Props {
   onRemove: () => void;
   onSplit: () => void;
   onSetLimit: () => void;
-  onDiscard: () => Promise<void>;
-  onDecided: () => Promise<void>;
 }
 
 function MediaChips({ paths, isBusy, onDetach }: { paths: string[]; isBusy: boolean; onDetach: (path: string) => void }) {
@@ -42,10 +39,9 @@ function MediaChips({ paths, isBusy, onDetach }: { paths: string[]; isBusy: bool
   );
 }
 
-function PartResult({ draft, onDecided, onDiscard }: { draft: OgcDraft; onDecided: () => Promise<void>; onDiscard: () => Promise<void> }) {
-  if (draft.unknown_result) return <UnknownResultPanel result={draft.unknown_result} draftId={draft.id} onDecided={onDecided} onDiscard={onDiscard} />;
+function PartResult({ draft }: { draft: OgcDraft }) {
   if (draft.status === "failed") return <p className={`mt-2 text-sm ${danger}`}>{`Didn't post${draft.error_message ? `: ${draft.error_message}` : "."}`}</p>;
-  if (draft.status === "unconfirmed" || draft.status === "publishing") return <p className={`mt-2 text-sm ${muted}`}>{draft.status === "publishing" ? "Checking…" : "Not confirmed yet"}</p>;
+  if (draft.status === "publishing") return <p className={`mt-2 text-sm ${muted}`}>Checking…</p>;
   return null;
 }
 
@@ -84,7 +80,7 @@ function TooLong({ maxChars, isBusy, onSplit, onSetLimit }: Pick<Props, "maxChar
   );
 }
 
-export function ComposerPart({ part, index, count, maxChars, similarityLimit, isBusy, ref, onFocus, onText, onKeyDown, onDetach, onRemove, onSplit, onSetLimit, onDiscard, onDecided }: Props) {
+export function ComposerPart({ part, index, count, maxChars, similarityLimit, isBusy, ref, onFocus, onText, onKeyDown, onDetach, onRemove, onSplit, onSetLimit }: Props) {
   if (isPosted(part) && part.draft) return <PostedPart draft={part.draft} />;
   const length = postLength(part.text);
   const note = similarityNote(part.draft?.similarity ?? null, similarityLimit);
@@ -113,7 +109,7 @@ export function ComposerPart({ part, index, count, maxChars, similarityLimit, is
           {warning}
         </p>
       ))}
-      {part.draft && <PartResult draft={part.draft} onDecided={onDecided} onDiscard={onDiscard} />}
+      {part.draft && <PartResult draft={part.draft} />}
       <div className={`mt-1 flex items-center justify-end gap-3 text-xs tabular-nums ${length > maxChars ? danger : muted}`}>
         <span aria-label="Characters">{`${length}/${maxChars}`}</span>
         {count > 1 && (

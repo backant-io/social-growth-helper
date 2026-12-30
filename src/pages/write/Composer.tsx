@@ -98,7 +98,7 @@ export function Composer({ settings, go, onLeft, onWait }: Props) {
   const written = open.filter(hasContent);
   const isTooLong = written.some((part) => postLength(part.text) > settings.max_chars);
   const missing = whyNoText(parts);
-  const isWaiting = parts.some(({ draft }) => draft?.status === "publishing" || draft?.status === "unconfirmed" || draft?.unknown_result);
+  const isWaiting = parts.some(({ draft }) => draft?.status === "publishing");
   const cannotSave = job !== null || written.length === 0 || isWaiting;
   const cannotLeave = cannotSave || isTooLong || missing !== null;
   const isWriting = versions.kind === "writing";
@@ -162,8 +162,6 @@ export function Composer({ settings, go, onLeft, onWait }: Props) {
               onRemove={() => store.removePart(part.key)}
               onSplit={() => store.split(part.key, settings.max_chars)}
               onSetLimit={() => go({ section: "settings", tab: "advanced" })}
-              onDiscard={() => store.discardResult(part.key)}
-              onDecided={store.refresh}
             />
           ))}
         </div>

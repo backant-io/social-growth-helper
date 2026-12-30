@@ -60,7 +60,7 @@ async fn the_open_pages_learn_the_state_of_each_part_while_the_thread_goes_out()
 }
 
 #[tokio::test]
-async fn the_progress_shows_a_part_that_failed_and_a_part_that_is_not_confirmed() {
+async fn the_progress_shows_a_part_that_failed() {
     let a = app(&PARTS);
     let told = a.listen();
     a.page.0.lock().unwrap().hides_links = true;
@@ -71,13 +71,6 @@ async fn the_progress_shows_a_part_that_failed_and_a_part_that_is_not_confirmed(
         assert!(last[1]["reason"].as_str().unwrap().contains("X does not show its link yet"), "{last}");
     })
     .await;
-
-    let a = app(&PARTS);
-    let told = a.listen();
-    a.page.0.lock().unwrap().refuses = Some("First");
-    a.working(a.publish(&PARTS)).await.unwrap();
-    let last = told.lock().unwrap().last().cloned().unwrap();
-    assert_eq!((&last[1], &last[2]), (&json!({ "kind": "not_confirmed" }), &json!({ "kind": "not_sent" })));
 }
 
 #[tokio::test]
@@ -152,7 +145,7 @@ async fn a_stop_ends_the_thread_at_once_while_a_different_post_goes_out() {
             assert_eq!(a.progress(), []);
             assert_eq!(a.queued(), PARTS[sent..], "the parts stay in the queue");
             drop(different_post);
-            assert!(!p3.try_search_turn().unwrap().is_wanted_by_a_click(), "no click waits now");
+            assert!(p3.try_search_turn().unwrap().until_a_click_waits(async {}).await.is_some(), "no click waits now");
 
             set_thread_gap(&st.db.lock().unwrap(), 0);
             assert_eq!(statuses(&a.publish(&PARTS).await.unwrap()), ["published"; 3], "the thread can go on");

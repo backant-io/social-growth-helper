@@ -550,17 +550,6 @@ mod tests {
     }
 
     #[test]
-    fn a_post_that_can_be_on_x_keeps_the_fact_that_it_had_a_picture() {
-        let old = Computer::with_settings(&[]);
-        let id = old.draft(&["week-one.png"]);
-        crate::creator::drafts::mark_failed(&old.conn, &old.profile, &id, "Not confirmed yet", true).unwrap();
-        let new = Computer::with_settings(&[]);
-        let warnings = new.import(&old.export()).warnings;
-        assert!(warnings.len() == 1 && warnings[0].contains("week-one.png"), "{warnings:?}");
-        assert_eq!(new.media()[0].len(), 1);
-    }
-
-    #[test]
     fn a_link_of_the_export_opens_only_a_post_on_x() {
         let old = Computer::with_settings(&[]);
         old.posted(1, &[], 1);

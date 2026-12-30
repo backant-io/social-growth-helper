@@ -104,7 +104,7 @@ pub fn list(conn: &Connection, profile_id: &str) -> AppResult<Vec<SavedDraft>> {
     for row in rows {
         let (id, draft_id, format_id, topic, updated_at, created_at) = row?;
         let Some(draft) = drafts::get(conn, profile_id, &draft_id)? else { continue };
-        if matches!(draft.status.as_str(), "published" | "discarded" | "publishing" | "unconfirmed") {
+        if matches!(draft.status.as_str(), "published" | "discarded" | "publishing") {
             continue;
         }
         out.push(SavedDraft { id, draft_id, format_id, topic, updated_at, created_at, draft });

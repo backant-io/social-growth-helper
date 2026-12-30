@@ -1,9 +1,9 @@
 use super::evidence::Lookout;
 use super::executor::{emit_ledger, now_unix, JobResult, PublishEnv};
 use super::gate::Approval;
-use super::outcome::{self, Shown, NOT_CONFIRMED};
+use super::outcome::{self, Shown};
 use super::pacing;
-use super::posting::{Ledger, NotPosted, PostButton, PostResult};
+use super::posting::{Ledger, NotPosted, PostButton};
 use super::repo as prepo;
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
@@ -53,7 +53,7 @@ pub async fn execute_top_level(env: &PublishEnv<'_>, a: &Approval, t: ComposeTim
     record(env, a.ref_id(), draft_id, &result)
 }
 
-async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<PostResult, NotPosted> {
+async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, media: &[PathBuf], t: ComposeTiming) -> Result<(), NotPosted> {
     if env.kill.is_engaged() {
         return Err(NotPosted::because("Stopped by the kill switch before anything ran."));
     }
@@ -75,21 +75,15 @@ async fn publish_once(env: &PublishEnv<'_>, ledger: &Ledger<'_>, text: &str, med
         open_reply_window(&*d, post_id, t).await?;
     }
     let button = write_post(&*d, env.kill, text, media, t).await?;
-    let pressed = ledger.press(&*d, button, &eyes).await?;
-    Ok(ledger.result(pressed, &eyes).await)
+    ledger.press(&*d, button, &eyes).await
 }
 
-pub(super) fn record(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, result: &Result<PostResult, NotPosted>) -> JobResult {
-    let problem = match result {
-        Ok(PostResult::Posted) => None,
-        Ok(PostResult::Unconfirmed) => Some(NOT_CONFIRMED),
-        Err(e) => Some(e.reason()),
-    };
+pub(super) fn record(env: &PublishEnv<'_>, approval_ref: &str, draft_id: &str, result: &Result<(), NotPosted>) -> JobResult {
+    let problem = result.as_ref().err().map(NotPosted::reason);
     let db = env.db.lock().unwrap();
     let shown = outcome::close_own_post(&db, env.profile_id, draft_id, problem);
     let job = match shown {
         Ok(Shown::Posted { post_id }) => JobResult { ok: true, message: None, published_post_id: post_id },
-        Ok(Shown::NotConfirmed) => JobResult { ok: false, message: Some(NOT_CONFIRMED.into()), published_post_id: None },
         Ok(Shown::DidntPost(why)) => JobResult { ok: false, message: Some(why), published_post_id: None },
         Err(e) => JobResult { ok: false, message: Some(format!("The result could not be stored: {e}")), published_post_id: None },
     };

@@ -38,15 +38,8 @@ impl Model {
             let eyes = self.seen(&post_id, |e| e["seen"]["text"] == approved.as_str()).await;
             return if eyes["seen"]["text"] == approved.as_str() { json!({ "action": "text_ok" }) } else { json!({ "action": "give_up", "reason": "the text is different" }) };
         }
-        if prompt.contains("Point at the Reply") {
-            let eyes = self.seen(&post_id, |e| e["seen"]["send"].is_object()).await;
-            return json!({ "action": "submit", "x": eyes["seen"]["send"]["x"], "y": eyes["seen"]["send"]["y"] });
-        }
-        if self.x.state().await["faults"]["confirm"] != "normal" {
-            return json!({ "action": "give_up", "reason": "X does not show it" });
-        }
-        let shown = |e: &Value| e["texts"].as_array().is_some_and(|all| all.iter().any(|t| t == approved.as_str()));
-        if shown(&self.seen(&post_id, shown).await) { json!({ "action": "posted" }) } else { json!({ "action": "give_up", "reason": "not visible" }) }
+        let eyes = self.seen(&post_id, |e| e["seen"]["send"].is_object()).await;
+        json!({ "action": "submit", "x": eyes["seen"]["send"]["x"], "y": eyes["seen"]["send"]["y"] })
     }
 }
 

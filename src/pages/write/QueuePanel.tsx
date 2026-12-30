@@ -1,6 +1,5 @@
 import { useCallback, useState } from "react";
 import { ReadFailure } from "../../components/ReadFailure";
-import { UnknownResultPanel } from "../../components/UnknownResultPanel";
 import { btn, btnGhost, btnPrimary, danger, EmptyBlock, link, list, LoadingBlock, muted, subTitle } from "../../components/ui";
 import { bestTimeHourLabel, canEdit, entryDrafts, nextBestTime, postConfirmMediaLine, queueDays, statusLabel, threadTopic, type QueueEntry } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
@@ -24,7 +23,6 @@ interface Props {
 const PUBLISH_EVENTS = ["publish:update"];
 
 const loadBestTime = () => creatorApi().bestTime();
-const discard = (draft: OgcDraft) => creatorApi().discard(draft.id);
 
 export function bestTimesLine({ status, hours, message }: BestTimeSuggestion): string {
   if (status !== "ready" || !hours.length) return message;
@@ -37,8 +35,7 @@ async function moveToDrafts({ id, items }: QueueEntry): Promise<void> {
   }
 }
 
-function SentLine({ draft, onDecided }: { draft: OgcDraft; onDecided: () => Promise<void> }) {
-  if (draft.unknown_result) return <UnknownResultPanel result={draft.unknown_result} draftId={draft.id} onDecided={onDecided} onDiscard={() => discard(draft).then(onDecided)} />;
+function SentLine({ draft }: { draft: OgcDraft }) {
   if (canEdit(draft.status)) return null;
   return (
     <p role="status" className="text-sm">
@@ -62,16 +59,15 @@ interface EntryProps {
   onEdit: () => void;
   onUnqueue: () => void;
   onTime: (iso: string | null) => void;
-  onDecided: () => Promise<void>;
 }
 
-function EntryRow({ entry, bestTime, isBusy, isNewerInWrite, maxChars, onPost, onEdit, onUnqueue, onTime, onDecided }: EntryProps) {
+function EntryRow({ entry, bestTime, isBusy, isNewerInWrite, maxChars, onPost, onEdit, onUnqueue, onTime }: EntryProps) {
   const online = useOnlineStatus();
   const [first] = entry.items;
   const drafts = entryDrafts(entry);
   const media = entry.items.flatMap(({ draft }) => draft.media_paths);
   const failed = drafts.find(({ status }) => status === "failed");
-  const waiting = drafts.find(({ status, unknown_result }) => unknown_result || status === "unconfirmed" || status === "publishing");
+  const waiting = drafts.find(({ status }) => status === "publishing");
   const problem = whyNotPost(drafts, maxChars);
   const onX = drafts.filter(({ status }) => status === "published").length;
   return (
@@ -88,7 +84,7 @@ function EntryRow({ entry, bestTime, isBusy, isNewerInWrite, maxChars, onPost, o
       {isNewerInWrite && <p className="text-sm">You changed this text in Write. Select Queue there to use the new text.</p>}
       {problem && <p className="text-sm">{`${problem} Select Edit to change it.`}</p>}
       {failed && <p className={`text-sm ${danger}`}>{`Didn't post: ${failed.error_message ?? "X did not accept it."}`}</p>}
-      {waiting && <SentLine draft={waiting} onDecided={onDecided} />}
+      {waiting && <SentLine draft={waiting} />}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <QueueTime key={first.scheduled_for} time={first.scheduled_for} bestTime={bestTime} isBusy={isBusy} onTime={onTime} />
         <span className="ml-auto flex">
@@ -158,7 +154,7 @@ export function QueuePanel({ items, settings, onChanged, onEdit, onWrite }: Prop
           {error}
         </p>
       )}
-      {sent.value && <SentLine draft={sent.value} onDecided={() => Promise.all([sent.reload(), onChanged()]).then(() => undefined)} />}
+      {sent.value && <SentLine draft={sent.value} />}
       {items.length === 0 ? (
         <EmptyBlock
           title="The queue is empty"
@@ -187,7 +183,6 @@ export function QueuePanel({ items, settings, onChanged, onEdit, onWrite }: Prop
                   onEdit={() => void run(() => onEdit(entryDrafts(entry)))}
                   onUnqueue={() => void run(() => moveToDrafts(entry))}
                   onTime={(iso) => void eachItem(entry, (item) => creatorApi().queueReschedule(item.id, iso))}
-                  onDecided={onChanged}
                 />
               ))}
             </ul>

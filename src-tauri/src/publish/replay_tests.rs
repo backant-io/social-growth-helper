@@ -64,9 +64,7 @@ impl BrowserDriver for Faulty {
             return self.x.click_point(x, y).await;
         }
         if fault == Fault::Refused {
-            let mut s = self.x.0.lock().unwrap();
-            s.composer_text.clear();
-            s.toast = Some("Something went wrong, but don’t fret — let’s give it another shot.".into());
+            self.x.0.lock().unwrap().composer_text.clear();
             return Ok(());
         }
         self.x.click_point(x, y).await?;
@@ -186,14 +184,6 @@ async fn a_quote_goes_out_once_after_chrome_closes_and_post_again() {
     assert_eq!(r.on_x(), 1, "the quote is on X {} times; the first result was shown as {shown:?}", r.on_x());
 }
 
-#[tokio::test]
-async fn posted_is_true_when_x_refuses_a_quote() {
-    let r = Rig::new("quote", Fault::Refused);
-    r.click_publish().await;
-    assert_eq!(r.on_x(), 0);
-    assert_ne!(r.shown().0, "published", "X showed an error and the quote is not on X, but the app shows Posted");
-}
-
 #[derive(Clone)]
 pub(super) struct Compose {
     pub fault: Arc<Mutex<Fault>>,
@@ -206,7 +196,6 @@ pub(super) struct Compose {
     pub shown_as: Arc<Mutex<Option<String>>>,
     pub feed: Arc<Mutex<Option<Vec<Value>>>>,
     pub scrolls: Arc<AtomicUsize>,
-    pub toast: Arc<Mutex<Option<String>>>,
 }
 
 impl Compose {
@@ -231,8 +220,7 @@ impl Compose {
             cards.extend((0..self.posts.load(SeqCst)).map(|n| own_card(&format!("70{n}"), &self.shown_as.lock().unwrap().clone().unwrap_or_else(|| self.text.lock().unwrap().clone()), now)));
             cards.extend((0..6).map(|n| own_card(&format!("{n}"), "an older post of mine", now - 90_000 - n)));
         }
-        let sent = self.posts.load(SeqCst) > 0;
-        json!({ "path": path, "me": "me", "cards": cards, "toast_text": self.toast.lock().unwrap().clone().filter(|_| sent) })
+        json!({ "path": path, "me": "me", "cards": cards })
     }
 }
 
@@ -328,7 +316,7 @@ pub(super) async fn publish_own(db: &Mutex<Connection>, pid: &str, id: &str, pag
 }
 
 pub(super) fn compose(fault: Fault) -> Compose {
-    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default(), me: Arc::new(Mutex::new("me".into())), shown_as: Arc::default(), feed: Arc::default(), scrolls: Arc::default(), toast: Arc::default() }
+    Compose { fault: Arc::new(Mutex::new(fault)), open: Arc::default(), posts: Arc::default(), text: Arc::default(), url: Arc::default(), profile_hidden: Arc::default(), me: Arc::new(Mutex::new("me".into())), shown_as: Arc::default(), feed: Arc::default(), scrolls: Arc::default() }
 }
 
 #[tokio::test]
@@ -343,18 +331,6 @@ async fn an_own_post_goes_out_once_when_chrome_fails_during_the_click() {
     *page.fault.lock().unwrap() = Fault::None;
     let again = publish_own(&db, &pid, &id, &page).await;
     assert_eq!(page.posts.load(SeqCst), 1, "the own post is on X two times; the first result was shown as {shown:?}, second={again:?}");
-}
-
-#[tokio::test]
-async fn posted_is_true_when_x_refuses_an_own_post() {
-    let (conn, pid) = db();
-    acknowledge(&conn);
-    let id = own_post(&conn, &pid, "my own post");
-    let db = Mutex::new(conn);
-    let page = compose(Fault::Refused);
-    publish_own(&db, &pid, &id, &page).await.unwrap();
-    assert_eq!(page.posts.load(SeqCst), 0);
-    assert_ne!(ogc::get(&db.lock().unwrap(), &pid, &id).unwrap().unwrap().status, "published", "the own post is not on X, but the app shows Posted");
 }
 
 #[test]

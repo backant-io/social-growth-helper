@@ -1,4 +1,3 @@
-use super::attempts::{unknown_result, UnknownResult};
 use super::bundle::{self, ActionKind};
 use super::edit::edit_distance;
 use super::generate::{StyleContext, StyleShot, Variant};
@@ -71,7 +70,6 @@ pub struct DraftView {
     pub variants: Vec<VariantView>,
     pub steps: Vec<StepView>,
     pub created_at: String,
-    pub unknown_result: Option<UnknownResult>,
 }
 
 pub fn load_style(conn: &Connection, profile_id: &str) -> AppResult<StyleContext> {
@@ -293,11 +291,11 @@ pub fn bundle_of(conn: &Connection, draft_id: &str) -> AppResult<Vec<ActionKind>
 }
 
 pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {
-    let (mut view, profile_id) = conn
+    let mut view = conn
         .query_row(
             "SELECT d.id, d.evaluation_id, d.observed_post_id, d.draft_kind, d.initial_text, d.edited_text, d.edit_distance, d.tone_tag,
                     d.model_used, d.actions_json, d.status, d.error_message, d.published_url, d.created_at,
-                    e.angle_summary, e.reasoning, e.potential_score, e.outlier_score, e.breakout_flags_json, o.author_followers, d.profile_id
+                    e.angle_summary, e.reasoning, e.potential_score, e.outlier_score, e.breakout_flags_json, o.author_followers
              FROM reply_drafts d
              LEFT JOIN scout_evaluations e ON e.id = d.evaluation_id
              LEFT JOIN observed_posts o ON o.id = d.observed_post_id
@@ -306,39 +304,34 @@ pub fn get_view(conn: &Connection, draft_id: &str) -> AppResult<DraftView> {
             |r| {
                 let actions: String = r.get(9)?;
                 let flags_raw: String = r.get::<_, Option<String>>(18)?.unwrap_or_else(|| "[]".into());
-                Ok((
-                    DraftView {
-                        id: r.get(0)?,
-                        evaluation_id: r.get(1)?,
-                        post: PostView { observed_id: r.get(2)?, platform_post_id: String::new(), handle: String::new(), author_name: String::new(), avatar_url: None, text: String::new(), has_media: false, url: String::new(), media: vec![] },
-                        kind: r.get(3)?,
-                        initial_text: r.get(4)?,
-                        edited_text: r.get(5)?,
-                        edit_distance: r.get(6)?,
-                        tone_tag: r.get(7)?,
-                        model_used: r.get(8)?,
-                        actions: serde_json::from_str(&actions).unwrap_or_default(),
-                        status: r.get(10)?,
-                        error_message: r.get(11)?,
-                        published_url: r.get(12)?,
-                        created_at: r.get(13)?,
-                        angle: r.get(14)?,
-                        reasoning: r.get(15)?,
-                        score: r.get(16)?,
-                        outlier_score: r.get(17)?,
-                        breakout_flags: serde_json::from_str(&flags_raw).unwrap_or_default(),
-                        author_followers: r.get(19)?,
-                        variants: vec![],
-                        steps: vec![],
-                        unknown_result: None,
-                    },
-                    r.get::<_, String>(20)?,
-                ))
+                Ok(DraftView {
+                    id: r.get(0)?,
+                    evaluation_id: r.get(1)?,
+                    post: PostView { observed_id: r.get(2)?, platform_post_id: String::new(), handle: String::new(), author_name: String::new(), avatar_url: None, text: String::new(), has_media: false, url: String::new(), media: vec![] },
+                    kind: r.get(3)?,
+                    initial_text: r.get(4)?,
+                    edited_text: r.get(5)?,
+                    edit_distance: r.get(6)?,
+                    tone_tag: r.get(7)?,
+                    model_used: r.get(8)?,
+                    actions: serde_json::from_str(&actions).unwrap_or_default(),
+                    status: r.get(10)?,
+                    error_message: r.get(11)?,
+                    published_url: r.get(12)?,
+                    created_at: r.get(13)?,
+                    angle: r.get(14)?,
+                    reasoning: r.get(15)?,
+                    score: r.get(16)?,
+                    outlier_score: r.get(17)?,
+                    breakout_flags: serde_json::from_str(&flags_raw).unwrap_or_default(),
+                    author_followers: r.get(19)?,
+                    variants: vec![],
+                    steps: vec![],
+                })
             },
         )
         .optional()?
         .ok_or_else(|| AppError::Validation("draft not found".into()))?;
-    view.unknown_result = unknown_result(conn, &profile_id, draft_id, &view.status, &view.edited_text)?;
     view.post = post_by_observed(conn, &view.post.observed_id)?;
     let mut st = conn.prepare("SELECT id, text, tone, model_used FROM draft_variants WHERE draft_id = ?1 ORDER BY created_at, rowid")?;
     view.variants = st

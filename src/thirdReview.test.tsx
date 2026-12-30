@@ -37,24 +37,22 @@ const press = async (el: ParentNode, label: string, nth = 0) => {
 const emit = async (name: string, payload: unknown) => { await act(async () => events.get(name)?.forEach((handler) => handler({ payload }))); await settle(); };
 beforeEach(() => { events.clear(); invoke.mockReset(); document.body.innerHTML = ""; localStorage.clear(); resetCompose(); });
 
-for (const start of ["unconfirmed", "failed"]) it(`a ${start} quote goes out as a quote after a restart`, async () => {
-  const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: start, actions: ["quote"], kind: "quote", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null,
-    unknown_result: start === "failed" ? null : { draft_id: "d1", what: "your quote", look_url: "https://example.invalid", text_known: true, can_deny: true } };
+it("a failed quote goes out as a quote after a restart", async () => {
+  const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: "failed", actions: ["quote"], kind: "quote", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null };
   let sentAs: unknown = null;
   invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
-    if (cmd === "publish_is_not_on_x") { d.status = "failed"; d.unknown_result = null; return; }
     if (cmd === "publish_draft") { sentAs = a.confirmedMode; d.status = "published"; return; }
     return { ...d };
   });
-  const item = { evaluation_id: "e1", draft_text: "my words", draft_status: start, post: {} } as never;
+  const item = { evaluation_id: "e1", draft_text: "my words", draft_status: "failed", post: {} } as never;
   const el = await show(<ReplyBox item={item} canDraft={false} onDismiss={() => undefined} onChanged={() => undefined} />);
-  await press(el, start === "failed" ? "Try again" : "It is not on X, post again");
+  await press(el, "Try again");
   expect(sentAs).toBe("quote");
   expect(invoke.mock.calls.map((c) => c[0])).not.toContain("draft_set_mode");
 });
 
 it("an own post from the queue that did not post stays visible", async () => {
-  const d = { id: "d1", viral_format_id: null, batch_id: null, topic_seed: "", initial_text: "my own post", edited_text: "my own post", edit_distance: 0, media_paths: [], model_used: "m", status: "draft", similarity: null, published_url: null, error_message: null as string | null, user_approved_at: null, published_at: null, created_at: "", unknown_result: null };
+  const d = { id: "d1", viral_format_id: null, batch_id: null, topic_seed: "", initial_text: "my own post", edited_text: "my own post", edit_distance: 0, media_paths: [], model_used: "m", status: "draft", similarity: null, published_url: null, error_message: null as string | null, user_approved_at: null, published_at: null, created_at: "" };
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "formats_list") return [{ id: "f1", name: "F", hook_formula: "h", skeleton: "s", status: "active", observation_count: 1, recent_sightings: 0, personal_win_rate: null, observed_win_rate: null }];
     if (cmd === "creator_drafts") return [{ ...d }];
@@ -73,7 +71,7 @@ it("an own post from the queue that did not post stays visible", async () => {
   expect(document.body.textContent).toMatch(/Didn't post/);
 });
 
-const waiting = (over: Record<string, unknown>) => ({ draft_id: "d1", kind: "quote", handle: "naval", post_url: "https://example.invalid", text: "my words", media_paths: [], status: "failed", reason: "The X window is not open.", unknown_result: null, ...over });
+const waiting = (over: Record<string, unknown>) => ({ draft_id: "d1", kind: "quote", handle: "naval", post_url: "https://example.invalid", text: "my words", media_paths: [], reason: "The X window is not open.", ...over });
 
 async function openList(items: unknown[], published: unknown[]) {
   invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
@@ -87,12 +85,10 @@ async function openList(items: unknown[], published: unknown[]) {
   return el;
 }
 
-it("the list shows each unknown and failed post, and sends a quote as a quote only after a confirmation", async () => {
+it("the list shows each failed post, and sends a quote as a quote only after a confirmation", async () => {
   const published: unknown[] = [];
-  const unknown = { draft_id: "d2", what: "your own post", look_url: "https://example.invalid", text_known: false, can_deny: false };
-  const el = await openList([waiting({}), waiting({ draft_id: "d2", kind: "post", handle: null, post_url: null, status: "unconfirmed", reason: null, unknown_result: unknown })], published);
-  for (const part of ["2 posts did not go out or are not confirmed", "Quote of @naval", "Didn't post: The X window is not open.", "Own post", "The text can be different from the text on X."]) expect(el.textContent).toContain(part);
-  expect(el.textContent).not.toContain("post again");
+  const el = await openList([waiting({}), waiting({ draft_id: "d2", kind: "post", handle: null, post_url: null })], published);
+  for (const part of ["2 posts did not go out", "Quote of @naval", "Didn't post: The X window is not open.", "Own post"]) expect(el.textContent).toContain(part);
   await press(el, "Try again");
   expect(published).toEqual([]);
   await press(el, "Post");
@@ -130,9 +126,9 @@ it("the confirmation in the list shows the attached media", async () => {
   expect(el.textContent).toContain("With 2 images");
 });
 
-const ownDraft = (over: Record<string, unknown>) => ({ id: "d1", viral_format_id: null, batch_id: null, topic_seed: "", initial_text: "my own post", edited_text: "my own post", edit_distance: 1, media_paths: [], model_used: "m", status: "unconfirmed", similarity: null, published_url: null, error_message: null, user_approved_at: null, published_at: null, created_at: "", unknown_result: null, ...over });
+const ownDraft = (over: Record<string, unknown>) => ({ id: "d1", viral_format_id: null, batch_id: null, topic_seed: "", initial_text: "my own post", edited_text: "my own post", edit_distance: 1, media_paths: [], model_used: "m", status: "publishing", similarity: null, published_url: null, error_message: null, user_approved_at: null, published_at: null, created_at: "", ...over });
 
-it("Write shows the new status after an answer in the list", async () => {
+it("Write shows the new status when the post is on X", async () => {
   let stored = ownDraft({});
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "creator_drafts") return [stored];
@@ -145,19 +141,19 @@ it("Write shows the new status after an answer in the list", async () => {
   const el = await show(<WritePage tab="write" go={() => undefined} />);
   const field = () => el.querySelector<HTMLTextAreaElement>('[aria-label="Post text"]')!;
   expect(field().value).toBe("my own post");
-  expect(el.textContent).toContain("Not confirmed yet");
+  expect(el.textContent).toContain("Checking…");
   stored = ownDraft({ status: "published", published_url: "https://x.com/me/status/9" });
   await emit("publish:update", { draft_id: "d1" });
-  expect(el.textContent).not.toContain("Not confirmed yet");
+  expect(el.textContent).not.toContain("Checking…");
   expect(field().value).toBe("");
 });
 
-it("an open reply box shows the new status after an answer in the list", async () => {
-  const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: "unconfirmed", actions: ["reply"], kind: "reply", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null, unknown_result: null };
+it("an open reply box shows the new status when the reply is on X", async () => {
+  const d: Record<string, unknown> = { id: "d1", evaluation_id: "e1", status: "publishing", actions: ["reply"], kind: "reply", edited_text: "my words", variants: [], steps: [], error_message: null, published_url: null };
   invoke.mockImplementation(async () => ({ ...d }));
-  const item = { evaluation_id: "e1", draft_text: "my words", draft_status: "unconfirmed", post: {} } as never;
+  const item = { evaluation_id: "e1", draft_text: "my words", draft_status: "publishing", post: {} } as never;
   const el = await show(<ReplyBox item={item} canDraft={false} onDismiss={() => undefined} onChanged={() => undefined} />);
-  expect(el.textContent).toContain("Not confirmed yet");
+  expect(el.textContent).toContain("Checking…");
   Object.assign(d, { status: "published", published_url: "https://x.com/me/status/9" });
   await emit("publish:update", { draft_id: "d1" });
   expect(el.textContent).toContain("Posted");
@@ -188,7 +184,7 @@ for (const [answer, calls] of [["Post again", [false, true]], ["Do not post", [f
 }
 
 function inboxWithAFailedReply() {
-  const drafts = [{ id: "d1", evaluation_id: null, status: "failed", actions: ["reply"], kind: "reply", initial_text: "", edited_text: "The first answer.", variants: [], steps: [], error_message: "The X window is not open.", published_url: null, unknown_result: null }];
+  const drafts = [{ id: "d1", evaluation_id: null, status: "failed", actions: ["reply"], kind: "reply", initial_text: "", edited_text: "The first answer.", variants: [], steps: [], error_message: "The X window is not open.", published_url: null }];
   const live = () => drafts.find((d) => d.status !== "discarded");
   let status = "waiting";
   invoke.mockImplementation(async (cmd: string, a: Record<string, string>) => {

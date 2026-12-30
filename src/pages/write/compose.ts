@@ -177,7 +177,7 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
 
   function showResultsOrReason({ drafts, error }: PublishOutcome): boolean {
     const isOut = showResults(drafts);
-    const isShown = state.parts.some(({ draft }) => draft?.status === "failed" || draft?.unknown_result);
+    const isShown = state.parts.some(({ draft }) => draft?.status === "failed");
     if (error && !isOut && !isShown) fail(error);
     return isOut;
   }
@@ -275,17 +275,6 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
       return part.key;
     },
     removePart,
-    async discardResult(key: number) {
-      const draft = state.parts.find((part) => part.key === key)?.draft;
-      if (!draft) return;
-      try {
-        await api().discard(draft.id);
-        changePart(key, { draft: null });
-        removePart(key);
-      } catch (e) {
-        fail(e);
-      }
-    },
     split(key: number, maxChars: number) {
       const known = [...state.parts, ...state.removed.flatMap((entry) => (entry.kind === "list" ? [] : entry.parts))];
       const cut = (part: Part) => {

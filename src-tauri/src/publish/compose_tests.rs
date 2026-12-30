@@ -265,25 +265,7 @@ async fn kill_switch_stops_before_posting() {
 }
 
 #[tokio::test]
-async fn unseen_confirmation_after_the_click_is_unconfirmed_not_failed() {
-    let h = harness("Hi", &[]);
-    let a = approval(&h, "Hi");
-    let d = PageDriver::new(|expr, calls| {
-        if expr.contains("getBoundingClientRect") {
-            serde_json::json!({ "x": 1.0, "y": 1.0 })
-        } else if expr.contains("innerText") {
-            Value::String(typed(calls))
-        } else {
-            Value::Bool(true)
-        }
-    });
-    let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
-    assert!(!out.ok);
-    assert_eq!(status(&h), "unconfirmed");
-}
-
-#[tokio::test]
-async fn a_post_without_a_link_message_is_posted_once_it_is_seen_on_the_profile() {
+async fn a_post_without_a_link_message_gets_its_link_from_the_profile() {
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");
     let d = PageDriver::new(|expr, calls| {
@@ -301,7 +283,7 @@ async fn a_post_without_a_link_message_is_posted_once_it_is_seen_on_the_profile(
     });
     let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
     assert!(out.ok);
-    assert_eq!(status(&h), "published");
+    assert_eq!(link(&h).as_deref(), Some("https://x.com/me/status/99"));
 }
 
 #[test]
@@ -309,7 +291,7 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
     let (conn, pid) = db();
     acknowledge(&conn);
     let mk = |text: &str| insert(&conn, &pid, &NewDraft { format_id: None, batch_id: None, topic_seed: "t", text, model_used: "m", status: "variant", similarity: None }).unwrap().id;
-    let ids = [mk("post 0"), mk("post 1"), mk("post 2")];
+    let ids = [mk("post 0"), mk("post 1")];
     let h = Harness { db: Mutex::new(conn), pid, draft: ids[0].clone() };
     let browser = BrowserService::new(Box::new(healthy()));
     let kill = KillSwitch::new(false);
@@ -326,21 +308,15 @@ fn each_outcome_updates_its_draft_and_writes_one_audit_row() {
         vision: None,
         relaunch: None,
     };
-    let click = |id: &str| {
-        let submission = Submission { draft_id: id.into(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: format!("post {id}") };
-        attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission, Some("me")).unwrap()
-    };
-    let seen = click(&ids[0]);
-    attempts::mark_on_x(&h.db.lock().unwrap(), &seen.id, Some("https://x.com/a/status/1")).unwrap();
-    click(&ids[2]);
-    assert!(record(&env, "ref-a", &ids[0], &Ok(PostResult::Posted)).ok);
+    let submission = Submission { draft_id: ids[0].clone(), kind: TextKind::Post, target_handle: String::new(), target_post_id: String::new(), text: "post 0".into() };
+    attempts::record_click(&h.db.lock().unwrap(), &h.pid, &submission, Some("me")).unwrap();
+    assert!(record(&env, "ref-a", &ids[0], &Ok(())).ok);
     assert!(!record(&env, "ref-b", &ids[1], &Err(NotPosted::because("x"))).ok);
-    assert!(!record(&env, "ref-c", &ids[2], &Ok(PostResult::Unconfirmed)).ok);
     let conn = h.db.lock().unwrap();
     let statuses: Vec<String> = ids.iter().map(|id| drafts::get(&conn, &h.pid, id).unwrap().unwrap().status).collect();
-    assert_eq!(statuses, vec!["published", "failed", "unconfirmed"]);
+    assert_eq!(statuses, vec!["published", "failed"]);
     let refs: Vec<String> = conn
         .prepare("SELECT approval_ref FROM publish_audit_log WHERE target_kind='ogc' ORDER BY approval_ref").unwrap()
         .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-    assert_eq!(refs, vec!["ref-a", "ref-b", "ref-c"]);
+    assert_eq!(refs, vec!["ref-a", "ref-b"]);
 }

@@ -6,6 +6,7 @@
 //! - Never reads `~/.claude` credentials directly; authentication stays inside `claude login`.
 //! - Marked personal single-user only (`SEC-12`).
 
+use super::claude_sandbox::claude;
 use crate::llm::{
     kind_of_cli_failure, LlmContentPart, LlmError, LlmErrorKind, LlmProvider, LlmRawResponse, LlmRequest, LlmRole, LlmUsage,
     ProviderCapabilities, ProviderHealth, ProviderStatus, ProviderType,
@@ -18,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(90);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,7 +86,7 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
 
     let version_out = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(&bin).arg("--version").output(),
+        claude(&bin).arg("--version").output(),
     )
     .await;
 
@@ -97,7 +97,7 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
 
     let help_out = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(&bin).arg("--help").output(),
+        claude(&bin).arg("--help").output(),
     )
     .await;
     let supports_safe_mode = match help_out {
@@ -108,7 +108,7 @@ pub async fn detect_claude_cli(override_path: Option<&Path>) -> ClaudeCliDetecti
     // Query `claude auth status` without ever reading ~/.claude files directly.
     let auth_out = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(&bin).args(["auth", "status"]).output(),
+        claude(&bin).args(["auth", "status"]).output(),
     )
     .await;
 
@@ -420,7 +420,7 @@ impl LlmProvider for ClaudeCliProvider {
             ClaudeCliInstallState::InstalledReady | ClaudeCliInstallState::InstalledUnknownAuth => {
                 // Verify with a fast 1-token safe-mode ping within 10s so failing providers surface cleanly (LLM-10).
                 let bin = self.resolve_bin()?;
-                let fut = Command::new(&bin)
+                let fut = claude(&bin)
                     .args([
                         "-p",
                         "Reply with OK",
@@ -491,7 +491,7 @@ impl LlmProvider for ClaudeCliProvider {
         let args = build_cli_args(req, vision);
         let t0 = Instant::now();
 
-        let mut cmd = Command::new(&bin);
+        let mut cmd = claude(&bin);
         cmd.args(&args)
             .stdin(if vision { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())

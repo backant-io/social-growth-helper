@@ -25,7 +25,7 @@ const refuse = () => Promise.reject(new Error("the wrong command"));
 
 describe("publishing an own post", () => {
   it("shows the stored result when the publish command fails", async () => {
-    const stored: OgcDraft = { ...draft, status: "unconfirmed" };
+    const stored: OgcDraft = { ...draft, status: "failed" };
     const result = await publishOwnPost({ publish: () => Promise.reject(new Error("Chrome did not start")), publishThread: refuse, drafts: async () => [stored] }, [draft]);
     expect(result).toEqual({ drafts: [stored], error: "Chrome did not start" });
   });

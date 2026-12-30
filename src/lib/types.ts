@@ -1,5 +1,5 @@
 import type { OgcDraft } from "./ogcDraft";
-export type { DraftStatus, OgcDraft, UnknownResult } from "./ogcDraft";
+export type { DraftStatus, OgcDraft } from "./ogcDraft";
 
 export interface Preferences {
   niche_topics: string[];

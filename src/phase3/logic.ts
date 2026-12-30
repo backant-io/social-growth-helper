@@ -65,7 +65,6 @@ export function waitsForReply({ draft_status }: Pick<QueueItem, "draft_status">)
 export function publishLine(status: string | null | undefined, errorMessage?: string | null): PublishLine | null {
   if (status === "published") return { text: "Posted", action: null, ...(errorMessage ? { reason: errorMessage } : {}) };
   if (status === "queued_for_publish" || status === "publishing") return { text: "Checking…", action: null };
-  if (status === "unconfirmed") return { text: "Not confirmed yet", action: null };
   if (status === "failed") return { text: "Didn't post", action: "Try again", ...(errorMessage ? { reason: errorMessage } : {}) };
   return null;
 }
@@ -143,7 +142,7 @@ export function stepSummary(steps: StepView[]): { done: number; total: number; b
   return {
     done: steps.filter((s) => s.status === "done" || s.status === "skipped").length,
     total: steps.length,
-    blocked: steps.find((s) => s.status === "failed" || s.status === "uncertain") ?? null,
+    blocked: steps.find((s) => s.status === "failed") ?? null,
   };
 }
 

@@ -168,6 +168,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "skipped_replies",
         sql: include_str!("migrations/0031_skipped_replies.sql"),
     },
+    Migration {
+        version: 32,
+        name: "a_click_is_sent",
+        sql: include_str!("migrations/0032_a_click_is_sent.sql"),
+    },
 ];
 
 const BACKUPS_TO_KEEP: usize = 5;

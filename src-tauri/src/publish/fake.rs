@@ -32,8 +32,6 @@ pub struct FakeState {
     pub mangle_insert: bool,
     /// The reply posts but X leaves the composer open (the inline composer on a post page).
     pub submit_hangs: bool,
-    /// Pressing Post does nothing: the text stays in the composer and nothing is published.
-    pub submit_ignored: bool,
     /// The posted reply only shows up under the post after the page is reloaded.
     pub reply_lag: bool,
     pub reloaded: bool,
@@ -41,7 +39,6 @@ pub struct FakeState {
     pub quoting: bool,
     pub quote_window_stays_closed: bool,
     pub quotes: Vec<String>,
-    pub toast: Option<String>,
     pub hide_profile: bool,
     pub hide_me: bool,
     pub reply_hidden: bool,
@@ -110,7 +107,7 @@ impl FakeState {
         if self.snapshot_blind {
             cards.clear();
         }
-        json!({ "path": path, "me": if self.hide_me { Value::Null } else { json!("me") }, "cards": cards, "toast_text": self.toast })
+        json!({ "path": path, "me": if self.hide_me { Value::Null } else { json!("me") }, "cards": cards })
     }
 }
 
@@ -242,7 +239,6 @@ impl FakeX {
                 s.quoting = !s.quote_window_stays_closed;
                 s.repost_menu = false;
             }
-            "submit" if s.composer_open && s.submit_ignored => {}
             "submit" if s.composer_open => {
                 let text = std::mem::take(&mut s.composer_text);
                 s.next_id += 1;
@@ -391,13 +387,7 @@ impl crate::completion::CompletionProvider for FakeReplyAgent {
     async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
         let s = self.0.0.lock().unwrap();
         let approved = req.system.split("never invent text): ").nth(1).and_then(|rest| rest.split('\n').next()).unwrap_or("");
-        let text = if req.system.contains("Confirm the approved reply is now visible") {
-            if s.published.iter().any(|(_, t)| t == approved) {
-                r#"{"action":"posted"}"#
-            } else {
-                r#"{"action":"give_up","reason":"the reply is not visible yet"}"#
-            }
-        } else if req.system.contains("Confirm that exact text") {
+        let text = if req.system.contains("Confirm that exact text") {
             if s.composer_text == approved {
                 r#"{"action":"text_ok"}"#
             } else {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::drafts::attempts::Submission;
+use crate::drafts::attempts::{Submission, TextKind};
 
 const CLICK: i64 = 1_700_000_000;
 
@@ -14,7 +14,7 @@ fn card(id: &str, handle: &str, text: &str, at: i64) -> Card {
 }
 
 fn seen(path: &str, cards: Vec<Card>, attempt: &Attempt) -> bool {
-    Snapshot { path: path.into(), cards, ..Default::default() }.proof_of(attempt).is_some()
+    Snapshot { path: path.into(), cards, ..Default::default() }.link_of(attempt).is_some()
 }
 
 #[test]
@@ -55,12 +55,11 @@ fn a_reply_counts_only_below_the_right_post_and_a_quote_only_on_the_profile() {
 }
 
 #[test]
-fn a_reply_with_the_exact_text_under_the_post_is_proof_even_when_the_clock_or_account_is_missing() {
+fn a_reply_with_the_exact_text_under_the_post_is_proof_even_when_the_clock_is_missing() {
     let target = || card("111", "naval", "a post", CLICK - 100);
     let reply = attempt(TextKind::Reply, "hello");
     assert!(seen("/naval/status/111", vec![target(), card("7", "me", "hello", CLICK - 5)], &reply));
     assert!(seen("/naval/status/111", vec![target(), Card { at: None, ..card("7", "me", "hello", CLICK) }], &reply));
-    assert!(seen("/naval/status/111", vec![target(), card("7", "me", "hello", CLICK + 1)], &Attempt { account: None, ..reply.clone() }));
     assert!(!seen("/naval/status/111", vec![target(), card("7", "other", "hello", CLICK + 1)], &reply));
     assert!(!seen("/naval/status/111", vec![target(), card("7", "me", "hello there", CLICK + 1)], &reply));
 }
@@ -70,13 +69,13 @@ fn a_reply_gets_a_link_only_when_the_page_or_the_attempt_names_the_account() {
     let url = |account: Option<&str>, me: Option<&str>, author: &str| {
         let cards = vec![card("111", "naval", "a post", CLICK - 100), card("7", author, "hello", CLICK + 1)];
         let page = Snapshot { path: "/naval/status/111".into(), me: me.map(str::to_string), cards, ..Default::default() };
-        page.proof_of(&Attempt { account: account.map(str::to_string), ..attempt(TextKind::Reply, "hello") }).map(|p| p.url)
+        page.link_of(&Attempt { account: account.map(str::to_string), ..attempt(TextKind::Reply, "hello") })
     };
-    let mine = Some(Some("https://x.com/me/status/7".to_string()));
+    let mine = Some("https://x.com/me/status/7".to_string());
     assert_eq!(url(Some("me"), None, "me"), mine);
     assert_eq!(url(None, Some("me"), "me"), mine);
     assert_eq!(url(None, Some("me"), "stranger"), None);
-    assert_eq!(url(None, None, "stranger"), Some(None), "it can be the reply of a stranger, so there is no link");
+    assert_eq!(url(None, None, "stranger"), None, "it can be the reply of a stranger, so there is no link");
 }
 
 #[test]
@@ -87,15 +86,10 @@ fn a_truncated_reply_card_under_the_target_is_proof() {
 }
 
 #[test]
-fn the_message_of_x_is_proof_only_when_it_says_sent_or_links_the_own_post() {
+fn the_message_of_x_gives_a_link_only_when_it_links_the_own_post() {
     let quote = attempt(TextKind::Quote, "hello");
-    let says = |text: &str| Snapshot { toast_text: Some(text.into()), ..Default::default() }.proof_of(&quote);
-    assert_eq!(says("Your post was sent.\nView"), Some(Proof { url: None }));
-    for text in ["Added to your Bookmarks", "Whoops! You already said that.", "Something went wrong", "Your post could not be sent", "Your reply wasn\u{2019}t sent", "Your message was sent"] {
-        assert_eq!(says(text), None, "{text}");
-    }
-    let link = |href: &str| Snapshot { toast_link: Some(href.into()), ..Default::default() }.proof_of(&quote);
-    assert_eq!(link("/me/status/222"), Some(Proof { url: Some("https://x.com/me/status/222".into()) }));
+    let link = |href: &str| Snapshot { toast_link: Some(href.into()), ..Default::default() }.link_of(&quote);
+    assert_eq!(link("/me/status/222"), Some("https://x.com/me/status/222".into()));
     assert_eq!(link("/naval/status/222"), None);
     assert_eq!(link("/me/status/111"), None, "this is the original post");
 }
@@ -151,7 +145,7 @@ fn an_emoji_is_the_same_with_and_without_its_style_mark() {
 
 #[test]
 fn the_same_words_that_go_out_again_later_are_no_proof_for_the_first_post() {
-    let url = |path: &str, cards: Vec<Card>, a: &Attempt| Snapshot { path: path.into(), cards, ..Default::default() }.proof_of(a).and_then(|p| p.url);
+    let url = |path: &str, cards: Vec<Card>, a: &Attempt| Snapshot { path: path.into(), cards, ..Default::default() }.link_of(a);
     let days = 86_400;
     let post = attempt(TextKind::Post, "Good morning");
     let feed = vec![card("900", "me", "Good morning", CLICK + 3 * days), card("501", "me", "Good morning", CLICK + 600), card("500", "me", "Good morning", CLICK + 2)];

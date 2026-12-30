@@ -5,9 +5,9 @@
 use super::actions::{Outcome, Page, Timing};
 use super::compose;
 use super::gate::Approval;
-use super::outcome::{self, Shown, NOT_CONFIRMED};
+use super::outcome::{self, Shown};
 use super::pacing;
-use super::posting::{Ledger, NotPosted, PostResult};
+use super::posting::{Ledger, NotPosted};
 use super::repo as prepo;
 use crate::browser::health::{report_halt, BrowserState};
 use crate::browser::service::BrowserService;
@@ -86,17 +86,16 @@ fn close(env: &PublishEnv, a: &Approval, problem: Option<&str>) -> JobResult {
             env.sink.emit("notify", json!({ "kind": "publish_done", "title": "Published", "body": "Your actions on the post finished." }));
             JobResult { ok: true, message: None, published_post_id: post_id }
         }
-        Ok(Shown::NotConfirmed) => stopped(env, did, "unconfirmed", NOT_CONFIRMED),
-        Ok(Shown::DidntPost(why)) => stopped(env, did, "failed", &why),
+        Ok(Shown::DidntPost(why)) => stopped(env, did, &why),
         Err(e) => {
             log::error!("the result of draft {did} was not stored: {e}");
-            stopped(env, did, "failed", &format!("The result could not be stored: {e}"))
+            stopped(env, did, &format!("The result could not be stored: {e}"))
         }
     }
 }
 
-fn stopped(env: &PublishEnv, draft_id: &str, status: &str, message: &str) -> JobResult {
-    emit_update(env, draft_id, status);
+fn stopped(env: &PublishEnv, draft_id: &str, message: &str) -> JobResult {
+    emit_update(env, draft_id, "failed");
     env.sink.emit("notify", json!({ "kind": "publish_failed", "title": "Publish stopped", "body": message }));
     JobResult { ok: false, message: Some(message.to_string()), published_post_id: None }
 }
@@ -211,8 +210,7 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
 
         let (status, detail, ok): (&str, Option<String>, bool) = match (&ledger, kind.is_text()) {
             (Some(ledger), true) => match page.perform_text(kind, a.text(), ledger).await {
-                Ok(PostResult::Posted) => ("done", None, true),
-                Ok(PostResult::Unconfirmed) => ("uncertain", Some(NOT_CONFIRMED.to_string()), false),
+                Ok(()) => ("done", None, true),
                 Err(e) => ("failed", Some(e.reason().to_string()), false),
             },
             _ => match page.perform_toggle(kind, a.undo()).await {
@@ -239,8 +237,7 @@ pub async fn execute(env: &PublishEnv<'_>, a: &Approval) -> JobResult {
         if ok {
             executed.push(prepo::event_name(kind, a.undo()));
         } else {
-            let detail = detail.unwrap_or_default();
-            problem = Some(if status == "uncertain" { detail } else { format!("{} failed: {}", kind.as_str(), detail) });
+            problem = Some(format!("{} failed: {}", kind.as_str(), detail.unwrap_or_default()));
             break;
         }
         if i + 1 < bundle.len() {

@@ -2,7 +2,7 @@ use super::actions::Timing;
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::creator::drafts::extract_status_id_from_url;
-use crate::drafts::attempts::{nfc, Attempt, TextKind, REPLIES_TAB};
+use crate::drafts::attempts::{nfc, Attempt, REPLIES_TAB};
 use crate::drafts::links::post_url;
 use crate::selectors::{list, prelude, sel};
 use serde::Deserialize;
@@ -23,8 +23,6 @@ const shownText = (node) => {
 const FAILED_READS_ALLOWED: u32 = 3;
 const CLOCK_DIFFERENCE_SECS: i64 = 3600;
 const EMOJI_STYLE_MARK: char = '\u{FE0F}';
-const SENT_MESSAGES: [&str; 6] =
-    ["your post was sent", "your reply was sent", "your quote was sent", "your tweet was sent", "dein post wurde gesendet", "deine antwort wurde gesendet"];
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,18 +58,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub cards: Vec<Card>,
     #[serde(default)]
-    pub toast_text: Option<String>,
-    #[serde(default)]
     pub toast_link: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proof {
-    pub url: Option<String>,
-}
-
-fn has_link(proof: &Option<Proof>) -> bool {
-    proof.as_ref().is_some_and(|p| p.url.is_some())
 }
 
 pub fn snapshot_js() -> String {
@@ -110,7 +97,7 @@ const tweetCards = () => {{
 }});
 const toast = $all({toast});
 const toastLink = toast ? toast.querySelector('a[href*="/status/"]') : null;
-return {{ path: location.pathname, me, cards, toast_text: toast ? toast.innerText : null, toast_link: toastLink ? toastLink.getAttribute('href') : null }};
+return {{ path: location.pathname, me, cards, toast_link: toastLink ? toastLink.getAttribute('href') : null }};
 }})()"#,
         prelude = prelude(),
         profile = list(&sel::PROFILE_LINK),
@@ -161,29 +148,29 @@ fn becomes_a_quote_card(word: &str) -> bool {
 }
 
 impl Snapshot {
-    fn proof_of(&self, attempt: &Attempt) -> Option<Proof> {
+    fn link_of(&self, attempt: &Attempt) -> Option<String> {
         let own = attempt.account.as_deref().or(self.me.as_deref());
-        self.linked(attempt).or_else(|| self.seen(attempt, own, &[])).or_else(|| self.says_sent())
+        self.linked(attempt).or_else(|| self.seen(attempt, own?, &[]))
     }
 
-    fn later_proof_of(&self, attempt: &Attempt, used_ids: &[String]) -> Option<Proof> {
+    fn later_link_of(&self, attempt: &Attempt, used_ids: &[String]) -> Option<String> {
         let sent_by = attempt.account.as_deref()?;
         let is_logged_in = self.me.as_deref()?.eq_ignore_ascii_case(sent_by);
-        self.seen(attempt, Some(sent_by), used_ids).filter(|_| is_logged_in)
+        self.seen(attempt, sent_by, used_ids).filter(|_| is_logged_in)
     }
 
-    fn linked(&self, attempt: &Attempt) -> Option<Proof> {
+    fn linked(&self, attempt: &Attempt) -> Option<String> {
         let (handle, id) = self.toast_link.as_deref()?.trim_start_matches("https://x.com").trim_start_matches('/').split_once("/status/")?;
         let id: String = id.chars().take_while(char::is_ascii_digit).collect();
         let by_the_account = handle == "i" || attempt.account.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(handle));
-        (by_the_account && !id.is_empty() && id != attempt.submission.target_post_id).then(|| Proof { url: Some(post_url(handle, &id)) })
+        (by_the_account && !id.is_empty() && id != attempt.submission.target_post_id).then(|| post_url(handle, &id))
     }
 
-    fn seen(&self, attempt: &Attempt, own: Option<&str>, used_ids: &[String]) -> Option<Proof> {
+    fn seen(&self, attempt: &Attempt, own: &str, used_ids: &[String]) -> Option<String> {
         let s = &attempt.submission;
         let path = self.path.trim_end_matches('/');
         let tab = if s.answers_a_post() { REPLIES_TAB } else { "" };
-        let on_own_page = own.is_some_and(|own| path.eq_ignore_ascii_case(&format!("/{own}{tab}")));
+        let on_own_page = path.eq_ignore_ascii_case(&format!("/{own}{tab}"));
         let candidates: Vec<&Card> = if on_own_page {
             let is_own = |i: usize, c: &Card| c.is_directly_after(attempt) && !self.answers_a_different_post(i, attempt, own);
             self.cards.iter().enumerate().filter(|(i, c)| is_own(*i, c)).map(|(_, c)| c).collect()
@@ -194,30 +181,19 @@ impl Snapshot {
             vec![]
         };
         let card = candidates.into_iter().filter(|c| card_proves(attempt, own, c) && !used_ids.contains(&c.id)).min_by_key(|c| c.secs_from(attempt))?;
-        Some(Proof { url: own.map(|own| post_url(own, &card.id)) })
+        Some(post_url(own, &card.id))
     }
 
-    fn answers_a_different_post(&self, card: usize, attempt: &Attempt, own: Option<&str>) -> bool {
+    fn answers_a_different_post(&self, card: usize, attempt: &Attempt, own: &str) -> bool {
         let s = &attempt.submission;
         let Some(above) = card.checked_sub(1).map(|i| &self.cards[i]).filter(|_| s.answers_a_post()) else { return false };
-        above.id != s.target_post_id && !own.is_some_and(|own| own.eq_ignore_ascii_case(&above.handle))
-    }
-
-    fn says_sent(&self) -> Option<Proof> {
-        let first_line = self.toast_text.as_deref()?.trim().lines().next()?.trim().trim_end_matches('.').to_lowercase();
-        SENT_MESSAGES.contains(&first_line.as_str()).then_some(Proof { url: None })
+        above.id != s.target_post_id && !own.eq_ignore_ascii_case(&above.handle)
     }
 }
 
-fn card_proves(attempt: &Attempt, own: Option<&str>, card: &Card) -> bool {
+fn card_proves(attempt: &Attempt, own: &str, card: &Card) -> bool {
     let s = &attempt.submission;
-    if card.id == s.target_post_id || !same_on_page(&s.text, &card.text) {
-        return false;
-    }
-    match own {
-        Some(own) => card.handle.eq_ignore_ascii_case(own),
-        None => s.kind == TextKind::Reply && !card.handle.eq_ignore_ascii_case(&s.target_handle),
-    }
+    card.id != s.target_post_id && card.handle.eq_ignore_ascii_case(own) && same_on_page(&s.text, &card.text)
 }
 
 pub struct Lookout<'a> {
@@ -242,27 +218,18 @@ impl Lookout<'_> {
         self.snapshot().await.ok()?.me
     }
 
-    pub async fn proof_of(&self, attempt: &Attempt) -> Option<Proof> {
-        self.look_for(attempt, |page| page.proof_of(attempt)).await
-    }
-
-    pub async fn later_proof_of(&self, attempt: &Attempt) -> Option<Proof> {
-        self.look_for(attempt, |page| page.later_proof_of(attempt, &[])).await
-    }
-
-    async fn look_for(&self, attempt: &Attempt, proves: impl Fn(&Snapshot) -> Option<Proof>) -> Option<Proof> {
-        let first = self.watch(&proves, self.t.polls.clamp(1, 4)).await;
+    pub async fn link_of(&self, attempt: &Attempt) -> Option<String> {
+        let first = self.watch(attempt, self.t.polls.clamp(1, 4)).await;
         let Some(page) = attempt.pages_with_the_link().into_iter().next() else { return first };
-        if has_link(&first) || self.kill.is_engaged() {
+        if first.is_some() || self.kill.is_engaged() {
             return first;
         }
         if let Err(e) = self.d.navigate(&page).await {
-            log::warn!("could not reload {page} to confirm the post ({e}); rechecking the page that is already open");
+            log::warn!("could not reload {page} to find the link of the post ({e}); rechecking the page that is already open");
         } else {
             self.nap(self.t.settle_ms.saturating_mul(2)).await;
         }
-        let second = self.watch(&proves, self.t.polls).await;
-        if has_link(&second) { second } else { first.or(second) }
+        self.watch(attempt, self.t.polls).await
     }
 
     pub async fn links_on(&self, page: &str, attempts: &[Attempt], mut used_ids: Vec<String>) -> Vec<(Attempt, String)> {
@@ -278,7 +245,7 @@ impl Lookout<'_> {
                     if found.iter().any(|(a, _)| a.id == attempt.id) {
                         continue;
                     }
-                    if let Some(url) = page.later_proof_of(attempt, &used_ids).and_then(|p| p.url) {
+                    if let Some(url) = page.later_link_of(attempt, &used_ids) {
                         used_ids.extend(extract_status_id_from_url(&url));
                         found.push((attempt.clone(), url));
                     }
@@ -292,14 +259,12 @@ impl Lookout<'_> {
         found
     }
 
-    async fn watch(&self, proves: impl Fn(&Snapshot) -> Option<Proof>, polls: u32) -> Option<Proof> {
-        let mut without_link = None;
+    async fn watch(&self, attempt: &Attempt, polls: u32) -> Option<String> {
         let mut failed_reads = 0;
         for _ in 0..polls {
-            match self.snapshot().await.map(|page| proves(&page)) {
-                Ok(Some(proof)) if proof.url.is_some() => return Some(proof),
-                Ok(Some(proof)) => without_link = Some(proof),
+            match self.snapshot().await.map(|page| page.link_of(attempt)) {
                 Ok(None) => {}
+                Ok(link) => return link,
                 Err(_) => failed_reads += 1,
             }
             if self.kill.is_engaged() || failed_reads >= FAILED_READS_ALLOWED {
@@ -307,7 +272,7 @@ impl Lookout<'_> {
             }
             self.nap(self.t.poll_ms).await;
         }
-        without_link
+        None
     }
 }
 

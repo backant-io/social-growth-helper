@@ -121,16 +121,16 @@ describe("Write", () => {
     expect((field() as HTMLTextAreaElement).value).toBe("We shipped the pricing page.");
   });
 
-  it("empties the field when X confirms a post later", async () => {
-    let result: OgcDraft["status"] = "unconfirmed";
+  it("empties the field when a post that goes out is on X later", async () => {
+    let result: OgcDraft["status"] = "publishing";
     const stored = async () => api.allDrafts();
-    vi.spyOn(api, "publish").mockImplementation(async (id) => ({ ...(await stored()).find((d) => d.id === id)!, status: "unconfirmed" }));
+    vi.spyOn(api, "publish").mockImplementation(async (id) => ({ ...(await stored()).find((d) => d.id === id)!, status: "publishing" }));
     vi.spyOn(api, "drafts").mockImplementation(async () => (await stored()).map((d) => ({ ...d, status: result })));
     await open();
     await type(field(), "We shipped the pricing page.");
     await press("button", "Post");
     await press("button", "Post", find("dialog", "Post this to X?"));
-    expect(text()).toContain("Not confirmed yet");
+    expect(text()).toContain("Checking…");
     expect(find("button", "Post").matches(":disabled")).toBe(true);
     result = "published";
     await clearElementsOnly();
@@ -317,17 +317,6 @@ describe("queue and drafts", () => {
     await clearScreen();
     await open();
     expect([...document.querySelectorAll("textarea")].map((area) => area.value)).toEqual(["one", "two"]);
-  });
-
-  it("asks about the same text that is not confirmed in an other place, and does not offer Post", async () => {
-    const draft = await api.createBlank(null, "my own post");
-    await api.queueAdd(draft.id, null);
-    const [item] = await api.queueList();
-    vi.spyOn(api, "queueList").mockResolvedValue([{ ...item, draft: { ...item.draft, unknown_result: { draft_id: "d9", what: "your reply to @bob", look_url: "https://x.com/me", text_known: true, can_deny: true } } }]);
-    await open("queue");
-    for (const part of ["The same text in your reply to @bob is not confirmed yet.", "Look on X", "It is on X"]) expect(text()).toContain(part);
-    expect(text()).not.toContain("post again");
-    expect(find("button", "Post").matches(":disabled")).toBe(true);
   });
 
   it("gives an empty queue and an empty draft list one next step", async () => {

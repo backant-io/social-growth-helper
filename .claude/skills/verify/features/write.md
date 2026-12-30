@@ -40,7 +40,7 @@ Command: `node .gate/gate.mjs verify drive write`
 | `Clear`, then `Undo` three times | All 9 parts are there again |
 
 Evidence: `empty-field`, `text-too-long`, `split-into-a-thread`, `thread-with-media`, `confirmation-of-a-thread`, `hook-ideas`, `queue-with-a-time`, `drafts`, `confirmation-of-a-long-thread`, `after-a-restart`, `rust.txt`
-Not driven: the confirmation of a post, a thread that goes out, a result that is not known, a real AI model (`src/pages/write/*.test.tsx` covers the first three).
+Not driven: the confirmation of a post, a thread that goes out, a real AI model (`src/pages/write/*.test.tsx` covers the first two).
 
 ## Traps
 - The preview keeps drafts in memory only. A reload deletes them, but the typed text stays in the browser.
