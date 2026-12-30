@@ -1,10 +1,13 @@
-import { btn, btnGhost, list, LoadingBlock, muted } from "../../components/ui";
+import { useState } from "react";
+import { btn, btnGhost, field, list, LoadingBlock, muted } from "../../components/ui";
 import { postConfirmMediaLine } from "../../lib/creator";
+import { creatorApi } from "../../lib/creatorApi";
 import { parseLlmError } from "../../lib/errors";
 import type { Go } from "../../lib/place";
 import type { OgcDraft } from "../../lib/types";
 import { compose, useCompose, type Source } from "./compose";
 import type { Part } from "./parts";
+import type { WriteStart } from "./work";
 
 function SourceQuote({ source }: { source: Source }) {
   return (
@@ -12,6 +15,25 @@ function SourceQuote({ source }: { source: Source }) {
       {source.handle && <span className="font-medium">@{source.handle}: </span>}
       {source.text}
     </blockquote>
+  );
+}
+
+function MoreVersions({ start, drafts: [draft] }: { start: WriteStart; drafts: OgcDraft[] }) {
+  const [change, setChange] = useState("");
+  const make = draft ? () => creatorApi().again(draft.id, change) : start.make;
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void compose().begin({ ...start, make });
+      }}
+    >
+      <input className={field} aria-label="What should change?" placeholder="What should change? For example: shorter, about my last launch" value={change} onChange={(e) => setChange(e.target.value)} />
+      <button type="submit" className={btn}>
+        3 more
+      </button>
+    </form>
   );
 }
 
@@ -31,16 +53,9 @@ export function VersionsList({ go }: { go: Go }) {
     <section aria-label={label} className="space-y-3">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-base font-semibold">{label}</h2>
-        <div className="flex items-center">
-          {versions.kind === "ready" && (
-            <button type="button" className={btnGhost} onClick={() => void store.begin(versions.start)}>
-              3 more
-            </button>
-          )}
-          <button type="button" className={btnGhost} onClick={store.closeVersions}>
-            Close
-          </button>
-        </div>
+        <button type="button" className={btnGhost} onClick={store.closeVersions}>
+          Close
+        </button>
       </div>
       {start?.source && <SourceQuote source={start.source} />}
       {versions.kind === "writing" && <LoadingBlock label="Writing 3 versions" />}
@@ -81,6 +96,7 @@ export function VersionsList({ go }: { go: Go }) {
           ))}
         </ul>
       )}
+      {versions.kind === "ready" && <MoreVersions start={versions.start} drafts={drafts} />}
     </section>
   );
 }

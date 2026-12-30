@@ -210,8 +210,10 @@ async function driveWrite(app) {
   assert.equal(await text.inputValue(), "", "The field is not empty after Queue");
 
   await button(page, "Hook ideas").click();
+  await page.getByRole("textbox", { name: "What should change?" }).fill("Shorter, about my last launch");
+  await button(page, "3 more").click();
   await button(page, "Use version 1").click();
-  assert.match(await text.inputValue(), /^Unpopular opinion/);
+  assert.match(await text.inputValue(), /^Shorter, about my last launch/);
   await save("hook-ideas");
   await button(page, "Save").click();
   await page.getByRole("status").filter({ hasText: "Saved in Drafts." }).waitFor();
@@ -267,7 +269,7 @@ async function driveWrite(app) {
 
   await tab(page, "Drafts (2)").click();
   await save("drafts");
-  await page.getByRole("listitem").filter({ hasText: "Unpopular opinion" }).getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("listitem").filter({ hasText: "Shorter, about" }).getByRole("button", { name: "Delete" }).click();
   await button(page.getByRole("dialog", { name: "Delete this draft?" }), "Delete").click();
   await tab(page, "Drafts (1)").waitFor();
   await page.getByRole("listitem").filter({ hasText: "Thread, 2 parts" }).getByRole("button", { name: "Continue" }).click();

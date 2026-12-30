@@ -41,6 +41,7 @@ export interface CreatorApi {
   matchFormats(topic: string): Promise<FormatMatch[]>;
   generate(formatId: string, topic: string): Promise<Generated>;
   variation(candidateId: string): Promise<Generated>;
+  again(draftId: string, change: string): Promise<Generated>;
   /** Template-first helpers: fills editable drafts only. Does not publish. */
   assist(formatId: string, kind: AssistKind, topic: string, draftText?: string | null): Promise<Generated>;
   createBlank(formatId: string | null, text: string): Promise<OgcDraft>;
@@ -94,6 +95,7 @@ const tauriCreator: CreatorApi = {
   matchFormats: (topic) => call("creator_match_formats", { topic }),
   generate: (formatId, topic) => call("creator_generate", { formatId, topic }),
   variation: (candidateId) => call("creator_variation", { candidateId }),
+  again: (draftId, change) => call("creator_again", { draftId, change }),
   assist: (formatId, kind, topic, draftText = null) => call("creator_assist", { formatId, kind, topic, draftText }),
   createBlank: (formatId, text) => call("creator_create_blank", { formatId, text }),
   drafts: (ids) => call("creator_drafts", { ids }),

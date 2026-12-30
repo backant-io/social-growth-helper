@@ -55,6 +55,12 @@ pub async fn creator_generate(state: State<'_, AppState>, format_id: String, top
     super::generate_variants(&state.db, &state.profile_id, state.llm.as_ref(), &format_id, &topic).await
 }
 
+#[tauri::command]
+pub async fn creator_again(state: State<'_, AppState>, draft_id: String, change: String) -> AppResult<Generated> {
+    let _job = state.jobs.register("Writing more versions");
+    super::generate_again(&state.db, &state.profile_id, state.llm.as_ref(), &draft_id, &change).await
+}
+
 /// "Create a variation": three drafts that follow a viral post's format with a new angle and wording.
 #[tauri::command]
 pub async fn creator_variation(state: State<'_, AppState>, candidate_id: String) -> AppResult<Generated> {

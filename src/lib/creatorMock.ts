@@ -351,6 +351,14 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
       drafts = [...created, ...drafts];
       return { batch_id: batch, drafts: created };
     },
+    again: async (draftId, change) => {
+      const { viral_format_id, topic_seed } = find(draftId);
+      const batch = id("batch");
+      const texts = [1, 2, 3].map((n) => `${change.trim() || "A new angle"} (version ${n} about ${topic_seed})`);
+      const created = texts.map((t) => ({ ...draft(t, "variant", viral_format_id, batch, topic_seed), similarity: 0.1 }));
+      drafts = [...created, ...drafts];
+      return { batch_id: batch, drafts: created };
+    },
     createBlank: async (formatId, text) => {
       const d = draft(text, "draft", formatId, null, "");
       drafts = [d, ...drafts];

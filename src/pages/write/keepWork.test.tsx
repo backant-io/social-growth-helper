@@ -43,6 +43,17 @@ beforeEach(async () => {
   await show(<WritePage tab="write" go={() => undefined} />);
 });
 
+it("sends the change that the user wants with the version on the page, also with Try again", async () => {
+  await press("button", "Use Contrarian take with a reason");
+  const again = vi.spyOn(api, "again").mockRejectedValueOnce(new Error("the AI is not there"));
+  const [shown] = api.allDrafts();
+  await type(find("textbox", "What should change?") as HTMLInputElement, "shorter, about my last launch");
+  await press("button", "3 more");
+  await press("button", "Try again");
+  expect(again.mock.calls).toEqual([[shown.id, "shorter, about my last launch"], [shown.id, "shorter, about my last launch"]]);
+  expect(find("region", "Contrarian take with a reason").textContent).toContain("shorter, about my last launch (version 1");
+});
+
 describe("a version of the AI that the user took", () => {
   it.each([
     ["Queue", queued],
@@ -90,11 +101,11 @@ describe("the text of the user", () => {
     await type(area(), "my own long text");
     await press("button", "Improve my text");
     await press("button", "Use version 1");
-    const works = api.assist;
-    api.assist = () => Promise.reject(new Error("the AI is not there"));
+    const works = api.again;
+    api.again = () => Promise.reject(new Error("the AI is not there"));
     await press("button", "3 more");
     expect(usesInList()).toEqual(["my own long text"]);
-    api.assist = works;
+    api.again = works;
     await press("button", "Try again");
     await press("button", "Use", find("region", "Better versions"));
     expect(area().value).toBe("my own long text");
