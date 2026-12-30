@@ -9,6 +9,7 @@ use std::time::Duration;
 const MAX_TURNS: usize = 10;
 const MAX_SCROLL: f64 = 1200.0;
 const CAPTURE_TRIES: usize = 3;
+const SELECT_ALL: &str = "document.execCommand('selectAll')";
 const LONG_TEXT: &str = "A long text scrolls, so a part of it can be out of view. This is correct: do not check the text.";
 pub const MODEL_NEEDED: &str = "X needs an AI model that can see: Settings > AI models > Buttons on X. Nothing was posted";
 
@@ -116,7 +117,10 @@ impl Writer<'_> {
                     return Ok(PostButton { x, y });
                 }
                 ReplyMove::Wait => self.pause().await,
-                ReplyMove::Type => self.d.insert_text(self.text).await?,
+                ReplyMove::Type => {
+                    self.d.eval_json(SELECT_ALL).await?;
+                    self.d.insert_text(self.text).await?;
+                }
                 ReplyMove::ComposerReady => {}
                 ReplyMove::GiveUp(reason) => return Err(NotPosted::because(reason)),
             }
@@ -299,6 +303,15 @@ mod tests {
         }
         assert!(driver.calls().iter().filter(|c| *c == "screenshot").count() >= 2);
         assert!(provider.requests.lock().unwrap().iter().all(|r| r.images.iter().all(|img| !img.is_empty())));
+    }
+
+    #[tokio::test]
+    async fn a_second_typing_replaces_the_text_so_a_post_never_has_it_twice() {
+        let driver = MockDriver::new().with_screenshot(png(100, 100));
+        let provider = ScriptedProvider::new(vec![r#"{"action":"composer_ready"}"#, r#"{"action":"type"}"#, r#"{"action":"submit","x":17,"y":5}"#]);
+        assert!(reply(&provider, &driver).await.is_ok());
+        let typing: Vec<String> = driver.calls().into_iter().filter(|c| c == "insert hello" || c.contains(SELECT_ALL)).collect();
+        assert_eq!(typing, ["insert hello", &format!("eval {SELECT_ALL}"), "insert hello"]);
     }
 
     #[tokio::test]
