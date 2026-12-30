@@ -31,7 +31,7 @@ function ask(kind: AssistKind, label: string, topic: string, text: string | null
     source: null,
     asThread: kind === "thread_outline",
     place,
-    make: async () => creatorApi().assist(await bestFormatId(topic), kind, topic, text),
+    make: async (wish) => creatorApi().assist(await bestFormatId(topic), kind, topic, text, wish),
   });
 }
 
@@ -44,7 +44,7 @@ export function writeFromTemplate(format: Pick<FormatRecord, "id" | "name">, top
     label: format.name,
     source: null,
     asThread: false,
-    make: () => creatorApi().generate(format.id, topic),
+    make: (wish) => creatorApi().generate(format.id, topic, wish),
   });
 }
 
@@ -53,7 +53,7 @@ export function writeFromResearch(run: ResearchRun, index: number): void {
     label: run.formats[index].name,
     source: null,
     asThread: false,
-    make: async () => creatorApi().generate((await researchApi().template(run.id, index)).id, run.terms.join(", ")),
+    make: async (wish) => creatorApi().generate((await researchApi().template(run.id, index)).id, run.terms.join(", "), wish),
   });
 }
 
@@ -62,6 +62,6 @@ export const writeFromPost: StartFromPost = (source, candidate, topic = "") => {
     label: source.handle ? `From @${source.handle}` : "From your post",
     source,
     asThread: false,
-    make: async () => creatorApi().variation(await candidate(), topic),
+    make: async (wish) => creatorApi().variation(await candidate(), topic, wish),
   });
 };

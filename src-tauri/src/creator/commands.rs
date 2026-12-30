@@ -50,22 +50,16 @@ pub fn creator_match_formats(state: State<'_, AppState>, topic: String) -> AppRe
 }
 
 #[tauri::command]
-pub async fn creator_generate(state: State<'_, AppState>, format_id: String, topic: String) -> AppResult<Generated> {
+pub async fn creator_generate(state: State<'_, AppState>, format_id: String, topic: String, change: String) -> AppResult<Generated> {
     let _job = state.jobs.register("Writing post variants");
-    super::generate_variants(&state.db, &state.profile_id, state.llm.as_ref(), &format_id, &topic).await
-}
-
-#[tauri::command]
-pub async fn creator_again(state: State<'_, AppState>, draft_id: String, change: String) -> AppResult<Generated> {
-    let _job = state.jobs.register("Writing more versions");
-    super::generate_again(&state.db, &state.profile_id, state.llm.as_ref(), &draft_id, &change).await
+    super::generate_variants(&state.db, &state.profile_id, state.llm.as_ref(), &format_id, &topic, &change).await
 }
 
 /// "Create a variation": three drafts that follow a viral post's format with a new angle and wording.
 #[tauri::command]
-pub async fn creator_variation(state: State<'_, AppState>, candidate_id: String, topic: String) -> AppResult<Generated> {
+pub async fn creator_variation(state: State<'_, AppState>, candidate_id: String, topic: String, change: String) -> AppResult<Generated> {
     let _job = state.jobs.register("Writing variations");
-    super::generate_variation(&state.db, &state.profile_id, state.llm.as_ref(), &candidate_id, &topic).await
+    super::generate_variation(&state.db, &state.profile_id, state.llm.as_ref(), &candidate_id, &topic, &change).await
 }
 
 /// Template-first Content AI helpers (hooks, thread outline, rewrite). Fills editable drafts only;
@@ -77,6 +71,7 @@ pub async fn creator_assist(
     kind: AssistKind,
     topic: String,
     draft_text: Option<String>,
+    change: String,
 ) -> AppResult<Generated> {
     let _job = state.jobs.register(kind.label());
     super::generate_assist(
@@ -87,6 +82,7 @@ pub async fn creator_assist(
         kind,
         &topic,
         draft_text.as_deref(),
+        &change,
     )
     .await
 }

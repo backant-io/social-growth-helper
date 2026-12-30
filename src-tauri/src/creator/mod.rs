@@ -144,9 +144,10 @@ pub async fn generate_variants(
     llm: &dyn StructuredLlm,
     format_id: &str,
     topic: &str,
+    change: &str,
 ) -> AppResult<Generated> {
     let topic = shortened(topic);
-    generate_with_label(db, profile_id, llm, format_id, &topic, &topic, "").await
+    generate_with_label(db, profile_id, llm, format_id, &topic, &topic, change).await
 }
 
 /// Template-first Content AI assist: same storage path as `generate_variants`, labeled drafts only.
@@ -159,6 +160,7 @@ pub async fn generate_assist(
     kind: AssistKind,
     topic: &str,
     draft_text: Option<&str>,
+    change: &str,
 ) -> AppResult<Generated> {
     if kind == AssistKind::Rewrite && draft_text.map(str::trim).unwrap_or("").is_empty() {
         return Err(AppError::Validation("add some draft text before asking for an edit assist".into()));
@@ -172,7 +174,7 @@ pub async fn generate_assist(
         }
     };
     let brief = assist_brief(kind, &topic, draft_text);
-    generate_with_label(db, profile_id, llm, format_id, &brief, kind.label(), "").await
+    generate_with_label(db, profile_id, llm, format_id, &brief, kind.label(), change).await
 }
 
 /// The brief for "Create a variation": same hook and structure as the source post, new angle and wording.
@@ -192,6 +194,7 @@ pub async fn generate_variation(
     llm: &dyn StructuredLlm,
     candidate_id: &str,
     topic: &str,
+    change: &str,
 ) -> AppResult<Generated> {
     let candidate = {
         let conn = db.lock().unwrap();
@@ -202,14 +205,7 @@ pub async fn generate_variation(
         None => crate::formats::pipeline::process_candidate(db, profile_id, llm, candidate_id).await?.format.id,
     };
     let label = format!("Variation of @{}", candidate.author_handle);
-    generate_with_label(db, profile_id, llm, &format_id, &variation_brief(&candidate.text, topic), &label, "").await
-}
-
-pub async fn generate_again(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, draft_id: &str, change: &str) -> AppResult<Generated> {
-    let draft = drafts::get(&db.lock().unwrap(), profile_id, draft_id)?.ok_or_else(|| AppError::Validation("that version is no longer there".into()))?;
-    let format_id = draft.viral_format_id.unwrap_or_default();
-    let topic = format!("{}: the same subject, kind of text and length as the earlier versions", draft.topic_seed);
-    generate_with_label(db, profile_id, llm, &format_id, &topic, &draft.topic_seed, change).await
+    generate_with_label(db, profile_id, llm, &format_id, &variation_brief(&candidate.text, topic), &label, change).await
 }
 
 async fn generate_with_label(
@@ -223,6 +219,7 @@ async fn generate_with_label(
 ) -> AppResult<Generated> {
     let topic = topic.trim();
     let topic = if topic.is_empty() { default_topic(&db.lock().unwrap(), profile_id) } else { topic.to_string() };
+    let topic = format!("{topic}\n{}", change.trim());
     let label = if label.trim().is_empty() { "From a template" } else { label.trim() };
     let (format, style, cfg, next_try) = {
         let conn = db.lock().unwrap();
@@ -230,9 +227,8 @@ async fn generate_with_label(
         if format.status != "active" {
             return Err(AppError::Validation("this format is archived; restore it to use it".into()));
         }
-        let known = if change.trim().is_empty() { compose::EARLIER_VERSIONS } else { compose::VARIANT_COUNT };
-        let earlier = drafts::earlier_versions(&conn, profile_id, format_id, label, known)?;
-        (format, compose::load_style(&conn, profile_id)?, get_settings(&conn)?, compose::next_try(&earlier, change))
+        let earlier = drafts::earlier_versions(&conn, profile_id, format_id, label, compose::EARLIER_VERSIONS)?;
+        (format, compose::load_style(&conn, profile_id)?, get_settings(&conn)?, compose::next_try(&earlier))
     };
     let variants = compose::generate(llm, &format, &topic, &style, cfg.max_chars, &next_try)
         .await
@@ -308,7 +304,7 @@ mod tests {
         let fid = seed_format(&conn, &pid);
         let m = Mutex::new(conn);
         let llm = ScriptedLlm::with(vec![Ok(REPLY)]);
-        let g = generate_variants(&m, &pid, &llm, &fid, "why founders need sleep").await.unwrap();
+        let g = generate_variants(&m, &pid, &llm, &fid, "why founders need sleep", "").await.unwrap();
         assert_eq!(g.drafts.len(), 3);
         assert!(g.drafts.iter().all(|d| d.status == "variant" && d.batch_id.as_deref() == Some(g.batch_id.as_str())));
         assert!(g.drafts[0].similarity.unwrap() > 0.8, "a copy of the example scores high");
@@ -341,7 +337,7 @@ mod tests {
         let m = Mutex::new(conn);
         let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(REPLY), Ok(REPLY)]);
 
-        let hooks = generate_assist(&m, &pid, &llm, &fid, AssistKind::Hooks, "shipping weekly", None).await.unwrap();
+        let hooks = generate_assist(&m, &pid, &llm, &fid, AssistKind::Hooks, "shipping weekly", None, "").await.unwrap();
         assert_eq!(hooks.drafts.len(), 3);
         assert!(hooks.drafts.iter().all(|d| {
             d.status == "variant"
@@ -351,7 +347,7 @@ mod tests {
                 && d.topic_seed == "Hook ideas"
         }));
 
-        let outline = generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, "pricing", None).await.unwrap();
+        let outline = generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, "pricing", None, "").await.unwrap();
         assert!(outline.drafts.iter().all(|d| d.status == "variant" && d.topic_seed == "Thread outline"));
 
         let rewrite = generate_assist(
@@ -362,11 +358,12 @@ mod tests {
             AssistKind::Rewrite,
             "",
             Some("Unpopular opinion: hustle culture is wrong."),
+            "",
         )
         .await
         .unwrap();
         assert!(rewrite.drafts.iter().all(|d| d.status == "variant" && d.topic_seed == "Edit assist"));
-        assert!(generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some("  ")).await.is_err());
+        assert!(generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some("  "), "").await.is_err());
 
         let reqs = llm.requests.lock().unwrap();
         assert!(reqs[0].user.contains("ONLY the hook"));
@@ -389,11 +386,11 @@ mod tests {
         let long = format!("{} the last word", "a lesson from our own work ".repeat(80));
         let llm = ScriptedLlm::with(vec![Ok(REPLY); 5]);
         for kind in [AssistKind::Hooks, AssistKind::ThreadOutline] {
-            generate_assist(&m, &pid, &llm, &fid, kind, &long, None).await.unwrap();
+            generate_assist(&m, &pid, &llm, &fid, kind, &long, None, "").await.unwrap();
         }
-        generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some(&long)).await.unwrap();
-        generate_variants(&m, &pid, &llm, &fid, &long).await.unwrap();
-        generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, &"x".repeat(200_000), None).await.unwrap();
+        generate_assist(&m, &pid, &llm, &fid, AssistKind::Rewrite, "", Some(&long), "").await.unwrap();
+        generate_variants(&m, &pid, &llm, &fid, &long, "").await.unwrap();
+        generate_assist(&m, &pid, &llm, &fid, AssistKind::ThreadOutline, &"x".repeat(200_000), None, "").await.unwrap();
         let requests = llm.requests.lock().unwrap();
         assert!(requests[..4].iter().all(|r| r.user.contains("the last word")));
         assert!(requests[4].user.chars().count() < 30_000);
@@ -427,9 +424,9 @@ mod tests {
         repo::set_candidate_status(&conn, &pid, &cand.id, "extracted", Some(&fid), None).unwrap();
         let m = Mutex::new(conn);
         let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(REPLY)]);
-        let g = generate_variants(&m, &pid, &llm, &fid, "  ").await.unwrap();
+        let g = generate_variants(&m, &pid, &llm, &fid, "  ", "").await.unwrap();
         assert_eq!(g.drafts.len(), 3);
-        let v = generate_variation(&m, &pid, &llm, &cand.id, "our release notes").await.unwrap();
+        let v = generate_variation(&m, &pid, &llm, &cand.id, "our release notes", "").await.unwrap();
         assert_eq!(v.drafts[0].topic_seed, "Variation of @alice");
         let reqs = llm.requests.lock().unwrap();
         assert!(reqs[0].user.contains("something useful I learned"));
@@ -437,24 +434,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_try_knows_the_earlier_versions_and_the_change_that_the_user_wants() {
+    async fn a_new_try_has_the_same_topic_the_wish_of_the_user_and_only_the_first_lines_of_earlier_versions() {
         let (conn, pid, _d) = db();
         let fid = seed_format(&conn, &pid);
         let m = Mutex::new(conn);
-        let next = r#"{"variants":[{"text":"Second try one."},{"text":"Second try two."},{"text":"Second try three."}]}"#;
-        let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(next), Ok(REPLY), Ok(REPLY)]);
-        generate_variants(&m, &pid, &llm, &fid, "sleep").await.unwrap();
-        let second = generate_variants(&m, &pid, &llm, &fid, "sleep").await.unwrap();
-        edit_draft(&m.lock().unwrap(), &pid, &second.drafts[0].id, "my private edit").unwrap();
-        generate_again(&m, &pid, &llm, &second.drafts[0].id, " Shorter, about my last launch ").await.unwrap();
-        generate_variants(&m, &pid, &llm, &fid, "a different topic").await.unwrap();
+        let first = r#"{"variants":[{"text":"Go on, steal it.\n\nGrab [your-link]"},{"text":"Two."},{"text":"Three."}]}"#;
+        let llm = ScriptedLlm::with(vec![Ok(first), Ok(REPLY), Ok(REPLY)]);
+        let g = generate_variants(&m, &pid, &llm, &fid, "our agent office", "").await.unwrap();
+        edit_draft(&m.lock().unwrap(), &pid, &g.drafts[0].id, "my private edit").unwrap();
+        generate_variants(&m, &pid, &llm, &fid, "our agent office", " shorter ").await.unwrap();
+        generate_variants(&m, &pid, &llm, &fid, "a different topic", "").await.unwrap();
         let asked = |n: usize| llm.requests.lock().unwrap()[n].user.clone();
-        assert!(!asked(0).contains("<earlier>"));
-        assert!(asked(1).contains("Sleep is a growth strategy for founders.") && asked(1).contains("another angle"));
-        assert!(asked(2).contains("Second try one.") && asked(2).contains("asks for this change: Shorter, about my last launch"));
-        assert!(!asked(2).contains("Sleep is a growth strategy"), "the change is about the versions that the user sees");
-        assert!(!asked(2).contains("my private edit"), "the AI gets only its own text");
-        assert!(!asked(3).contains("<earlier>"));
+        assert!(!asked(0).contains("<earlier>") && !asked(2).contains("<earlier>"));
+        assert!(asked(1).contains("<topic>\nour agent office\nshorter\n</topic>") && asked(1).contains("- Go on, steal it."));
+        assert!(!asked(1).contains("your-link") && !asked(1).contains("my private edit"));
     }
 
     #[tokio::test]
@@ -462,7 +455,7 @@ mod tests {
         let (conn, pid, _d) = db();
         let fid = seed_format(&conn, &pid);
         let m = Mutex::new(conn);
-        let err = generate_variants(&m, &pid, &UnconfiguredLlm, &fid, "topic").await.unwrap_err();
+        let err = generate_variants(&m, &pid, &UnconfiguredLlm, &fid, "topic", "").await.unwrap_err();
         assert!(err.to_string().contains("No model is chosen"));
         let n: i64 = m.lock().unwrap().query_row("SELECT COUNT(*) FROM ogc_drafts", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
@@ -475,9 +468,9 @@ mod tests {
         repo::set_format_status(&conn, &pid, &fid, "archived").unwrap();
         let m = Mutex::new(conn);
         let llm = ScriptedLlm::with(vec![]);
-        assert!(generate_variants(&m, &pid, &llm, &fid, "  ").await.is_err());
-        assert!(generate_variants(&m, &pid, &llm, "nope", "topic").await.is_err());
-        assert!(generate_variants(&m, &pid, &llm, &fid, "topic").await.unwrap_err().to_string().contains("archived"));
+        assert!(generate_variants(&m, &pid, &llm, &fid, "  ", "").await.is_err());
+        assert!(generate_variants(&m, &pid, &llm, "nope", "topic", "").await.is_err());
+        assert!(generate_variants(&m, &pid, &llm, &fid, "topic", "").await.unwrap_err().to_string().contains("archived"));
     }
 
     #[test]

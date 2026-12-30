@@ -288,7 +288,7 @@ export function createCompose(api: () => CreatorApi, storage: Pick<Storage, "get
       const mine = ++turn;
       change({ versions: { kind: "writing", start, mine: ownTexts() }, done: null, error: null });
       try {
-        const { drafts } = await start.make();
+        const { drafts } = await start.make(start.wish ?? "");
         if (mine === turn) set({ versions: { kind: "ready", start, drafts, mine: ownTexts() } });
         else await discardLoose(api(), drafts);
       } catch (e) {

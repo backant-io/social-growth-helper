@@ -39,11 +39,10 @@ export interface CreatorApi {
   settings(): Promise<CreatorSettings>;
   saveSettings(s: CreatorSettings): Promise<CreatorSettings>;
   matchFormats(topic: string): Promise<FormatMatch[]>;
-  generate(formatId: string, topic: string): Promise<Generated>;
-  variation(candidateId: string, topic: string): Promise<Generated>;
-  again(draftId: string, change: string): Promise<Generated>;
+  generate(formatId: string, topic: string, change: string): Promise<Generated>;
+  variation(candidateId: string, topic: string, change: string): Promise<Generated>;
   /** Template-first helpers: fills editable drafts only. Does not publish. */
-  assist(formatId: string, kind: AssistKind, topic: string, draftText?: string | null): Promise<Generated>;
+  assist(formatId: string, kind: AssistKind, topic: string, draftText: string | null, change: string): Promise<Generated>;
   createBlank(formatId: string | null, text: string): Promise<OgcDraft>;
   drafts(ids: string[]): Promise<OgcDraft[]>;
   edit(id: string, text: string): Promise<OgcDraft>;
@@ -93,10 +92,9 @@ const tauriCreator: CreatorApi = {
   settings: () => call("creator_get_settings"),
   saveSettings: (settings) => call("creator_save_settings", { settings }),
   matchFormats: (topic) => call("creator_match_formats", { topic }),
-  generate: (formatId, topic) => call("creator_generate", { formatId, topic }),
-  variation: (candidateId, topic) => call("creator_variation", { candidateId, topic }),
-  again: (draftId, change) => call("creator_again", { draftId, change }),
-  assist: (formatId, kind, topic, draftText = null) => call("creator_assist", { formatId, kind, topic, draftText }),
+  generate: (formatId, topic, change) => call("creator_generate", { formatId, topic, change }),
+  variation: (candidateId, topic, change) => call("creator_variation", { candidateId, topic, change }),
+  assist: (formatId, kind, topic, draftText, change) => call("creator_assist", { formatId, kind, topic, draftText, change }),
   createBlank: (formatId, text) => call("creator_create_blank", { formatId, text }),
   drafts: (ids) => call("creator_drafts", { ids }),
   edit: (id, text) => call("creator_edit", { id, text }),

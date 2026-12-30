@@ -11,7 +11,8 @@ export interface WriteStart {
   source: Source | null;
   asThread: boolean;
   place?: number;
-  make: () => Promise<Generated>;
+  wish?: string;
+  make: (wish: string) => Promise<Generated>;
 }
 
 interface OpenVersions {

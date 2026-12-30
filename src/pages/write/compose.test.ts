@@ -40,7 +40,7 @@ it("does not keep the drafts of an AI answer that comes after the user closed th
   const isAsked = new Promise<void>((resolve) => (answer = resolve));
   const make = async () => {
     await isAsked;
-    return api.assist("f", "hooks", "pricing");
+    return api.assist("f", "hooks", "pricing", null, "");
   };
   const begun = store.begin({ label: "Hook ideas", source: null, asThread: false, make });
   store.closeVersions();

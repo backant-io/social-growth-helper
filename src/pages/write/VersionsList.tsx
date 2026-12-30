@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { btn, btnGhost, field, list, LoadingBlock, muted } from "../../components/ui";
 import { postConfirmMediaLine } from "../../lib/creator";
-import { creatorApi } from "../../lib/creatorApi";
 import { parseLlmError } from "../../lib/errors";
 import type { Go } from "../../lib/place";
 import type { OgcDraft } from "../../lib/types";
@@ -18,18 +17,17 @@ function SourceQuote({ source }: { source: Source }) {
   );
 }
 
-function MoreVersions({ start, drafts: [draft] }: { start: WriteStart; drafts: OgcDraft[] }) {
-  const [change, setChange] = useState("");
-  const make = draft ? () => creatorApi().again(draft.id, change) : start.make;
+function MoreVersions({ start }: { start: WriteStart }) {
+  const [wish, setWish] = useState(start.wish ?? "");
   return (
     <form
       className="flex items-center gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        void compose().begin({ ...start, make });
+        void compose().begin({ ...start, wish });
       }}
     >
-      <input className={field} aria-label="What should change?" placeholder="What should change? For example: shorter, about my last launch" value={change} onChange={(e) => setChange(e.target.value)} />
+      <input className={field} aria-label="What should change?" placeholder="What should change? For example: shorter, about my last launch" value={wish} onChange={(e) => setWish(e.target.value)} />
       <button type="submit" className={btn}>
         3 more
       </button>
@@ -96,7 +94,7 @@ export function VersionsList({ go }: { go: Go }) {
           ))}
         </ul>
       )}
-      {versions.kind === "ready" && <MoreVersions start={versions.start} drafts={drafts} />}
+      {versions.kind === "ready" && <MoreVersions start={versions.start} />}
     </section>
   );
 }

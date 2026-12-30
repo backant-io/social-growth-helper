@@ -213,7 +213,7 @@ async function driveWrite(app) {
   await page.getByRole("textbox", { name: "What should change?" }).fill("Shorter, about my last launch");
   await button(page, "3 more").click();
   await button(page, "Use version 1").click();
-  assert.match(await text.inputValue(), /^Shorter, about my last launch/);
+  assert.match(await text.inputValue(), /^Unpopular opinion: .*Shorter, about my last launch/);
   await save("hook-ideas");
   await button(page, "Save").click();
   await page.getByRole("status").filter({ hasText: "Saved in Drafts." }).waitFor();

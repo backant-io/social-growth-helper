@@ -54,16 +54,14 @@ with exactly three variants that differ in angle or tone. No hashtags unless the
 
 pub const EARLIER_VERSIONS: usize = 9;
 
-pub fn next_try(earlier: &[String], change: &str) -> String {
-    if earlier.is_empty() {
-        return String::new();
-    }
-    let texts: Vec<String> = earlier.iter().map(|text| fence(text, "earlier")).collect();
-    let order = match change.trim() {
-        "" => "The author has seen these versions. Write different ones, with another angle and another example.".to_string(),
-        change => format!("The author read these versions and asks for this change: {change}\nWrite new versions that follow it."),
+pub fn next_try(earlier: &[String]) -> String {
+    let openings: Vec<String> = earlier.iter().filter_map(|text| text.lines().next()).map(|line| format!("\n- {}", fence(line, "earlier"))).collect();
+    let seen = if openings.is_empty() {
+        String::new()
+    } else {
+        format!("\nThe author has already seen versions with these first lines. Write different ones about the topic:\n<earlier>{}\n</earlier>", openings.concat())
     };
-    format!("\n<earlier>\n{}\n</earlier>\n{order}", texts.join("\n---\n"))
+    format!("{seen}\nWrite finished texts.")
 }
 
 fn fence(text: &str, tag: &str) -> String {

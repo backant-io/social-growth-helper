@@ -301,8 +301,8 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
     settings: async () => settings,
     saveSettings: async (s) => (settings = s),
     matchFormats: async () => formats.filter((f) => f.status === "active").map((f) => ({ format_id: f.id, score: 0.5 })),
-    generate: async (formatId, topic) => {
-      const subject = topic.trim() || "shipping small things often";
+    generate: async (formatId, topic, change) => {
+      const subject = [topic.trim() || "shipping small things often", change.trim()].filter(Boolean).join(", ");
       topic = subject;
       const batch = id("batch");
       const texts = [
@@ -314,8 +314,8 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
       drafts = [...created, ...drafts];
       return { batch_id: batch, drafts: created };
     },
-    assist: async (formatId, kind, topic, draftText = null) => {
-      const subject = topic.trim() || "shipping small things often";
+    assist: async (formatId, kind, topic, draftText, change) => {
+      const subject = [topic.trim() || "shipping small things often", change.trim()].filter(Boolean).join(", ");
       if (kind === "rewrite" && !(draftText ?? "").trim()) throw new Error("add some draft text before asking for an edit assist");
       const batch = id("batch");
       const label = kind === "hooks" ? "Hook ideas" : kind === "thread_outline" ? "Thread outline" : "Edit assist";
@@ -348,14 +348,6 @@ export function createMockCreator(send: Send = sendWithoutBrowser): MockCreator 
         "Here is what building in public really gave me: a reason to finish things, not an audience.",
       ];
       const created = texts.map((t) => ({ ...draft(t, "variant", f, batch, label), similarity: 0.31 }));
-      drafts = [...created, ...drafts];
-      return { batch_id: batch, drafts: created };
-    },
-    again: async (draftId, change) => {
-      const { viral_format_id, topic_seed } = find(draftId);
-      const batch = id("batch");
-      const texts = [1, 2, 3].map((n) => `${change.trim() || "A new angle"} (version ${n} about ${topic_seed})`);
-      const created = texts.map((t) => ({ ...draft(t, "variant", viral_format_id, batch, topic_seed), similarity: 0.1 }));
       drafts = [...created, ...drafts];
       return { batch_id: batch, drafts: created };
     },
