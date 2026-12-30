@@ -176,10 +176,11 @@ pub async fn generate_assist(
 }
 
 /// The brief for "Create a variation": same hook and structure as the source post, new angle and wording.
-pub fn variation_brief(source_text: &str) -> String {
+pub fn variation_brief(source_text: &str, topic: &str) -> String {
     let source: String = source_text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
+    let about = if topic.trim().is_empty() { String::new() } else { format!(" The new post is about: {}.", topic.trim()) };
     format!(
-        "Write a variation of the post below. Keep its hook style and structure, but change the angle, the example and the wording so it is clearly a new post and not a paraphrase.\nPost to vary: {source}"
+        "Write a variation of the post below. Keep its hook style and structure, but change the angle, the example and the wording so it is clearly a new post and not a paraphrase.{about}\nPost to vary: {source}"
     )
 }
 
@@ -190,6 +191,7 @@ pub async fn generate_variation(
     profile_id: &str,
     llm: &dyn StructuredLlm,
     candidate_id: &str,
+    topic: &str,
 ) -> AppResult<Generated> {
     let candidate = {
         let conn = db.lock().unwrap();
@@ -200,7 +202,7 @@ pub async fn generate_variation(
         None => crate::formats::pipeline::process_candidate(db, profile_id, llm, candidate_id).await?.format.id,
     };
     let label = format!("Variation of @{}", candidate.author_handle);
-    generate_with_label(db, profile_id, llm, &format_id, &variation_brief(&candidate.text), &label, "").await
+    generate_with_label(db, profile_id, llm, &format_id, &variation_brief(&candidate.text, topic), &label, "").await
 }
 
 pub async fn generate_again(db: &Mutex<Connection>, profile_id: &str, llm: &dyn StructuredLlm, draft_id: &str, change: &str) -> AppResult<Generated> {
@@ -427,11 +429,11 @@ mod tests {
         let llm = ScriptedLlm::with(vec![Ok(REPLY), Ok(REPLY)]);
         let g = generate_variants(&m, &pid, &llm, &fid, "  ").await.unwrap();
         assert_eq!(g.drafts.len(), 3);
-        let v = generate_variation(&m, &pid, &llm, &cand.id).await.unwrap();
+        let v = generate_variation(&m, &pid, &llm, &cand.id, "our release notes").await.unwrap();
         assert_eq!(v.drafts[0].topic_seed, "Variation of @alice");
         let reqs = llm.requests.lock().unwrap();
         assert!(reqs[0].user.contains("something useful I learned"));
-        assert!(reqs[1].user.contains("Post to vary: Unpopular opinion: standups are waste."));
+        assert!(reqs[1].user.contains("about: our release notes.\nPost to vary: Unpopular opinion: standups are waste."));
     }
 
     #[tokio::test]
@@ -448,7 +450,7 @@ mod tests {
         generate_variants(&m, &pid, &llm, &fid, "a different topic").await.unwrap();
         let asked = |n: usize| llm.requests.lock().unwrap()[n].user.clone();
         assert!(!asked(0).contains("<earlier>"));
-        assert!(asked(1).contains("Sleep is a growth strategy for founders.") && asked(1).contains("clearly different"));
+        assert!(asked(1).contains("Sleep is a growth strategy for founders.") && asked(1).contains("another angle"));
         assert!(asked(2).contains("Second try one.") && asked(2).contains("asks for this change: Shorter, about my last launch"));
         assert!(!asked(2).contains("Sleep is a growth strategy"), "the change is about the versions that the user sees");
         assert!(!asked(2).contains("my private edit"), "the AI gets only its own text");

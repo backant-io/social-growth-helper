@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { ReadFailure } from "../../components/ReadFailure";
-import { btn, btnGhost, danger, EmptyBlock, list, LoadingBlock, muted, subTitle } from "../../components/ui";
+import { btn, btnGhost, danger, EmptyBlock, field, list, LoadingBlock, muted, subTitle } from "../../components/ui";
 import { percent, templateBody } from "../../lib/creator";
 import { creatorApi } from "../../lib/creatorApi";
 import { errorText } from "../../lib/errors";
@@ -51,6 +51,7 @@ export function StartFrom({ go }: { go: Go }) {
   const [isAll, setAll] = useState(false);
   const [editing, setEditing] = useState<FormatRecord | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [topic, setTopic] = useState("");
   const { parts, versions } = useCompose();
   const loadFormats = useCallback(() => creatorApi().formats("working", isAll), [isAll]);
   const formats = useLoaded(loadFormats);
@@ -67,11 +68,11 @@ export function StartFrom({ go }: { go: Go }) {
       .then(formats.reload)
       .catch((e) => setError(errorText(e)));
   const useTemplate = (format: FormatRecord) => {
-    writeFromTemplate(format, parts[0].text.trim());
+    writeFromTemplate(format, topic.trim() || parts[0].text.trim());
     scrollToTop();
   };
   const usePost = (post: PickedPost) => {
-    writeFromPost(post.source, post.candidate);
+    writeFromPost(post.source, post.candidate, topic);
     scrollToTop();
   };
 
@@ -83,6 +84,7 @@ export function StartFrom({ go }: { go: Go }) {
       <h2 id="start-from" className="text-lg font-semibold">
         Start from
       </h2>
+      <input className={field} aria-label="Topic" placeholder="Topic, for example: why we moved our dashboard to one local file" value={topic} onChange={(e) => setTopic(e.target.value)} />
       {readError && <ReadFailure what="the templates and the picked posts" error={readError} reload={() => Promise.all([formats.reload(), posts.reload()])} />}
       {error && (
         <p role="alert" className={`text-sm ${danger}`}>

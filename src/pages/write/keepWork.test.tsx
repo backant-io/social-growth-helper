@@ -54,6 +54,15 @@ it("sends the change that the user wants with the version on the page, also with
   expect(find("region", "Contrarian take with a reason").textContent).toContain("shorter, about my last launch (version 1");
 });
 
+it("writes about the topic that the user gives, from a template and from a picked post", async () => {
+  const [generate, variation] = [vi.spyOn(api, "generate"), vi.spyOn(api, "variation")];
+  await type(find("textbox", "Topic") as HTMLInputElement, "our local dashboard");
+  await press("button", "Use Contrarian take with a reason");
+  await press("button", /^Use the post of/);
+  expect(generate.mock.calls[0][1]).toBe("our local dashboard");
+  expect(variation.mock.calls[0][1]).toBe("our local dashboard");
+});
+
 describe("a version of the AI that the user took", () => {
   it.each([
     ["Queue", queued],

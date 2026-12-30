@@ -60,7 +60,7 @@ pub fn next_try(earlier: &[String], change: &str) -> String {
     }
     let texts: Vec<String> = earlier.iter().map(|text| fence(text, "earlier")).collect();
     let order = match change.trim() {
-        "" => "These versions exist already. Write new ones that are clearly different: a new angle, a new example and a new opening. Do not start with the same words as an earlier version, also when the skeleton has these words.".to_string(),
+        "" => "The author has seen these versions. Write different ones, with another angle and another example.".to_string(),
         change => format!("The author read these versions and asks for this change: {change}\nWrite new versions that follow it."),
     };
     format!("\n<earlier>\n{}\n</earlier>\n{order}", texts.join("\n---\n"))

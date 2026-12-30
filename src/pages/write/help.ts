@@ -57,11 +57,11 @@ export function writeFromResearch(run: ResearchRun, index: number): void {
   });
 }
 
-export const writeFromPost: StartFromPost = (source, candidate) => {
+export const writeFromPost: StartFromPost = (source, candidate, topic = "") => {
   void compose().begin({
     label: source.handle ? `From @${source.handle}` : "From your post",
     source,
     asThread: false,
-    make: async () => creatorApi().variation(await candidate()),
+    make: async () => creatorApi().variation(await candidate(), topic),
   });
 };

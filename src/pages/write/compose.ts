@@ -12,7 +12,7 @@ export type { Source } from "./work";
 
 const STORE = "write.compose";
 
-export type StartFromPost = (source: Source, candidate: () => Promise<string>) => void;
+export type StartFromPost = (source: Source, candidate: () => Promise<string>, topic?: string) => void;
 
 export type Job = "posting" | "saving" | "queueing" | "attaching" | "opening";
 export type Done = { kind: "posted"; url: string | null; count: number } | { kind: "queued" } | { kind: "saved" } | { kind: "stopped"; reason: string | null; left: string[] };
