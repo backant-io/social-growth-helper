@@ -1,16 +1,13 @@
 //! Central LLM Router (LLM-01, LLM-08, LLM-11, LLM-12, LLM-13, LLM-14, LLM-17, LLM-21).
 
+use super::accounts::build_provider_for_account;
 use super::catalog;
 use super::fallback::{self, ModelProblem, RestingModels};
-use super::providers::{
-    anthropic_api::AnthropicApiProvider, claude_cli::ClaudeCliProvider, grok_web::GrokWebTabProvider,
-    xai_api::XaiApiProvider, xai_oauth::XaiOAuthProvider,
-};
 use super::repo::{self, ProviderAccount, TaskModelRoute, UsageEntry};
 use super::schema::{extract_json_value, validate_json_schema};
 use super::{
     JsonSchemaSpec, LlmError, LlmErrorKind, LlmMessage, LlmProvider, LlmRawResponse, LlmRequest, LlmResponse,
-    ProviderHealth, ProviderStatus, ProviderType, TaskType,
+    ProviderHealth, ProviderStatus, TaskType,
 };
 use crate::browser::service::BrowserService;
 use crate::error::AppResult;
@@ -18,7 +15,6 @@ use crate::secrets::SecretsService;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -64,36 +60,6 @@ impl LlmRouter {
         self.providers.lock().unwrap().get(account_id).cloned()
     }
 
-    pub fn build_provider_for_account(
-        acct: &ProviderAccount,
-        secrets: Arc<SecretsService>,
-        browser: Arc<BrowserService>,
-    ) -> Arc<dyn LlmProvider> {
-        match acct.provider_type {
-            ProviderType::ClaudeCli => Arc::new(ClaudeCliProvider::new(
-                acct.id.clone(),
-                acct.config.cli_binary_path.as_deref().map(PathBuf::from),
-            )),
-            ProviderType::AnthropicApi => Arc::new(AnthropicApiProvider::new(
-                acct.id.clone(),
-                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
-                secrets,
-            )),
-            ProviderType::XaiOAuth => Arc::new(XaiOAuthProvider::new(
-                acct.id.clone(),
-                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
-                acct.config.endpoint_override.clone(),
-                secrets,
-            )),
-            ProviderType::XaiApi => Arc::new(XaiApiProvider::new(
-                acct.id.clone(),
-                acct.keychain_ref.clone().unwrap_or_else(|| format!("provider:{}", acct.id)),
-                secrets,
-            )),
-            ProviderType::GrokWeb => Arc::new(GrokWebTabProvider::new(acct.id.clone(), browser)),
-        }
-    }
-
     /// Rebuilds the in-memory provider registry from SQLite `provider_accounts`.
     pub fn sync_from_db(
         &self,
@@ -106,7 +72,7 @@ impl LlmRouter {
         let mut map = self.providers.lock().unwrap();
         map.clear();
         for acct in accounts {
-            let p = Self::build_provider_for_account(&acct, secrets.clone(), browser.clone());
+            let p = build_provider_for_account(&acct, secrets.clone(), browser.clone());
             map.insert(acct.id, p);
         }
         self.resting.wake_all();
@@ -244,20 +210,29 @@ impl LlmRouter {
             )
         })?;
 
-        let sees_images = provider.capabilities().vision && catalog::infer_capabilities(acct.provider_type, &req.model_id).vision;
-        let without_images = if req.has_images() && !sees_images {
-            Some(req.without_optional_images().ok_or_else(|| {
+        let without_images = || {
+            req.without_optional_images().ok_or_else(|| {
                 LlmError::new(
                     LlmErrorKind::UnsupportedCapability,
                     format!("{} ({}) does not support vision inputs required by this request.", acct.label, req.model_id),
                 )
-            })?)
-        } else {
-            None
+            })
         };
-        let req = without_images.as_ref().unwrap_or(req);
-
-        let res = self.call_with_schema_retry(provider.as_ref(), req).await;
+        let sees_images = provider.capabilities().vision && catalog::sees_pictures(&acct, &req.model_id);
+        let res = if req.has_images() && !sees_images {
+            self.call_with_schema_retry(provider.as_ref(), &without_images()?).await
+        } else {
+            match self.call_with_schema_retry(provider.as_ref(), req).await {
+                Err(e) if e.kind == LlmErrorKind::UnsupportedCapability && req.has_images() => {
+                    remember_text_only_model(&db.lock().unwrap(), &acct, &req.model_id);
+                    match without_images() {
+                        Ok(text_only) => self.call_with_schema_retry(provider.as_ref(), &text_only).await,
+                        Err(needs_the_picture) => Err(needs_the_picture),
+                    }
+                }
+                res => res,
+            }
+        };
         match &res {
             Ok((raw, _)) => {
                 let conn = db.lock().unwrap();
@@ -419,6 +394,17 @@ fn set_status(conn: &Connection, acct: &ProviderAccount, status: &str, error: Op
     }
     if let Err(e) = repo::update_provider_status(conn, &acct.id, status, None, error) {
         log::warn!("could not store the status of {}: {e}", acct.label);
+    }
+}
+
+fn remember_text_only_model(conn: &Connection, acct: &ProviderAccount, model_id: &str) {
+    let stored = repo::change_config(conn, &acct.id, |config| {
+        if !config.text_only_models.iter().any(|m| m == model_id) {
+            config.text_only_models.push(model_id.to_string());
+        }
+    });
+    if let Err(e) = stored {
+        log::warn!("could not store that {model_id} of {} sees no pictures: {e}", acct.label);
     }
 }
 

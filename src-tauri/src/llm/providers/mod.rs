@@ -3,5 +3,6 @@ pub mod claude_cli;
 mod cli_prompt;
 pub mod grok_web;
 pub mod mock;
+pub mod openai_compat;
 pub mod xai_api;
 pub mod xai_oauth;

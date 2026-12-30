@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::llm::repo::{list_provider_accounts, upsert_provider_account, ProviderAccountConfig};
+use crate::llm::ProviderType;
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -78,10 +79,13 @@ pub fn forget_what_the_app_opens(conn: &Connection) -> AppResult<Vec<String>> {
     let mut again = vec![];
     for mut account in list_provider_accounts(conn)? {
         let config = std::mem::take(&mut account.config);
+        if account.provider_type == ProviderType::OpenAiCompatible {
+            again.push(format!("Enter the address of {} again in Settings, AI models. If the server needs a key, enter the key also.", account.label));
+        }
         if config.cli_binary_path.is_some() {
             again.push(format!("Select the program of {} again in Settings, AI models.", account.label));
         }
-        account.config = ProviderAccountConfig { custom_models: config.custom_models, endpoint_override: None, cli_binary_path: None };
+        account.config = ProviderAccountConfig { endpoint_override: None, cli_binary_path: None, ..config };
         account.keychain_ref = None;
         account.status = "needs_key".into();
         account.last_verified_at = None;

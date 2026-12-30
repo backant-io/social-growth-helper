@@ -20,7 +20,7 @@ async function openRow(name: string) {
   await act(async () => row(name).querySelector("button")?.click());
 }
 
-function answerWith(command: "llmSaveApiKeyProvider" | "llmConnectClaudeCli" | "llmConnectGrokWeb", over: Pick<ProviderAccountView, "id" | "provider_type" | "status" | "last_error">) {
+function answerWith(command: "llmSaveApiKeyProvider" | "llmConnectClaudeCli" | "llmConnectGrokWeb" | "llmConnectOpenaiCompatible", over: Pick<ProviderAccountView, "id" | "provider_type" | "status" | "last_error">) {
   const account: ProviderAccountView = { label: over.id, billing_lane: "api", last_verified_at: null, has_secret: true, config: { custom_models: [], endpoint_override: null, cli_binary_path: null }, models: [], personal_use_notice: null, ...over };
   vi.spyOn(api, command).mockResolvedValue(account);
   vi.spyOn(api, "llmListProviders").mockResolvedValue([account]);
@@ -55,6 +55,51 @@ describe("a connection that does not work", () => {
     await act(async () => buttons.at(-1)?.click());
     expect(alerts()).toEqual([account.last_error]);
     expect(text()).not.toContain("Connected.");
+  });
+});
+
+describe("the own server of the user", () => {
+  const ADDRESS = "http://192.168.1.20:8080/v1";
+  const field = (name: string) => find("textbox", name) as HTMLInputElement;
+
+  async function connectServer(models = "") {
+    await openRow("Custom server");
+    await type(field("Server URL"), ADDRESS);
+    await type(field("Model IDs"), models);
+    await press("button", "Connect", row("Any OpenAI-compatible server"));
+  }
+
+  it.each([
+    ["does not answer", "offline", `No server answers at ${ADDRESS}. Start the server, or correct the address.`],
+    ["has a wrong address", "disconnected", `There is no OpenAI-compatible API at ${ADDRESS}. Correct the address. It usually ends with /v1.`],
+    ["has no models", "disconnected", `The server at ${ADDRESS} shows no models. Load a model on the server, or type the model IDs.`],
+    ["refuses the key", "expired", `The server at ${ADDRESS} did not accept the API key (HTTP 401). Enter the correct key.`],
+  ] as const)("says one time that it %s, is not green, and keeps what the user typed", async (_, status, last_error) => {
+    answerWith("llmConnectOpenaiCompatible", { id: "openai_compatible", provider_type: "openai_compatible", status, last_error });
+    const assign = vi.spyOn(api, "llmSaveTaskRoute");
+    await show(<Panel />);
+    await connectServer("qwen4");
+    expect(alerts()).toEqual([last_error]);
+    expect(text()).not.toMatch(/Ready|Connected/);
+    expect(document.querySelector(".bg-emerald-600, [role=status]")).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+    await clearElementsOnly();
+    await show(<Panel />);
+    await openRow("Custom server");
+    expect([field("Server URL").value, field("Model IDs").value]).toEqual([ADDRESS, "qwen4"]);
+  });
+
+  it("does the work after it connects, with the model that the user typed", async () => {
+    await show(<Panel />);
+    await connectServer(" qwen4 , ");
+    expect(alerts()).toEqual([]);
+    expect(text()).toContain("Ready. qwen4 is now used for 7 tasks.");
+    expect((await api.llmListTaskRoutes()).every(({ model_id }) => model_id === "qwen4")).toBe(true);
+    expect(text()).toContain("Fetch live models");
+    await openRow("Custom server");
+    expect([field("Server URL").value, field("Model IDs").value]).toEqual([ADDRESS, ""]);
+    await type(field("Server URL"), "");
+    expect(field("Server URL").value).toBe("");
   });
 });
 

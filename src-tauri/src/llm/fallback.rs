@@ -1,6 +1,6 @@
 use super::repo::{ProviderAccount, TaskModelRoute};
 use super::router::RouteOverride;
-use super::{catalog, BillingLane, LlmError, LlmErrorKind, ProviderType, TaskType};
+use super::{catalog, LlmError, LlmErrorKind, ProviderType, TaskType};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -28,24 +28,25 @@ impl ModelChoice {
 }
 
 fn needs_the_user_first(status: &str) -> bool {
-    matches!(status, "disconnected" | "needs_login" | "expired")
+    matches!(status, "disconnected" | "needs_login" | "needs_key" | "expired")
 }
 
 fn default_model(account: &ProviderAccount, task: TaskType, except: Option<&str>) -> Option<String> {
-    catalog::default_models(account.provider_type)
+    catalog::models_of(account, &[])
         .into_iter()
         .find(|m| Some(m.id.as_str()) != except && (m.capabilities.vision || !task.requires_vision()))
         .map(|m| m.id)
 }
 
 fn unattended_choices(primary: &ModelChoice, accounts: &[ProviderAccount], task: TaskType, temperature: Option<f32>) -> Vec<ModelChoice> {
-    let is_paid_already = accounts.iter().any(|a| a.id == primary.account_id && a.billing_lane == BillingLane::Api);
+    let is_paid_already = accounts.iter().any(|a| a.id == primary.account_id && a.costs_per_request());
+    let may_change_to = |a: &ProviderAccount| !a.costs_per_request() || (is_paid_already && a.provider_type != ProviderType::OpenAiCompatible);
     let mut usable: Vec<&ProviderAccount> = accounts
         .iter()
-        .filter(|a| a.provider_type != ProviderType::GrokWeb && (a.id == primary.account_id || !needs_the_user_first(&a.status)))
-        .filter(|a| is_paid_already || a.billing_lane == BillingLane::Subscription)
+        .filter(|a| a.provider_type != ProviderType::GrokWeb)
+        .filter(|a| a.id == primary.account_id || (!needs_the_user_first(&a.status) && may_change_to(a)))
         .collect();
-    usable.sort_by_key(|a| (a.id != primary.account_id, a.billing_lane == BillingLane::Api));
+    usable.sort_by_key(|a| (a.id != primary.account_id, a.costs_per_request()));
     usable
         .into_iter()
         .filter_map(|a| {
@@ -164,7 +165,8 @@ pub struct ModelProblem {
 impl ModelProblem {
     pub fn new(account_id: &str, label: &str, kind: LlmErrorKind) -> Self {
         let (message, fix) = match kind {
-            LlmErrorKind::AuthExpired | LlmErrorKind::NotLoggedIn | LlmErrorKind::InvalidConfig => (format!("{label} needs a new sign-in or API key."), ModelFix::OpenModels),
+            LlmErrorKind::AuthExpired | LlmErrorKind::NotLoggedIn => (format!("{label} needs a new sign-in or API key."), ModelFix::OpenModels),
+            LlmErrorKind::InvalidConfig => (format!("{label} must be set up again."), ModelFix::OpenModels),
             LlmErrorKind::RateLimited => (format!("{label} is at its usage limit."), ModelFix::OpenModels),
             LlmErrorKind::RequestRejected => (format!("{label} does not accept the requests of the app."), ModelFix::OpenModels),
             LlmErrorKind::BrowserNotRunning => (format!("{label} needs the X window, and it is closed."), ModelFix::OpenModels),

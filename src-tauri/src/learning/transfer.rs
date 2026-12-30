@@ -351,7 +351,7 @@ pub fn import_from(conn: &Connection, profile_id: &str, work_dir: &Path, backup_
     let _ = conn.execute_batch("DETACH DATABASE imp");
     let _ = conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=ON");
     let (tables, again) = outcome?;
-    let accounts_needing_keys = tables.get("provider_accounts").copied().unwrap_or(0);
+    let accounts_needing_keys = conn.query_row("SELECT count(*) FROM provider_accounts WHERE provider_type <> 'openai_compatible'", [], |r| r.get(0))?;
     let mut warnings = warnings(manifest.format_version, again, accounts_needing_keys);
 
     for r in old_refs {

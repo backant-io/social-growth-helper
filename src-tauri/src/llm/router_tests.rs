@@ -2,7 +2,7 @@ use super::*;
 use crate::llm::fallback::ModelFix;
 use crate::llm::providers::mock::MockLlmProvider;
 use crate::llm::repo::{ProviderAccountConfig, TaskModelRoutePatch};
-use crate::llm::{BillingLane, LlmContentPart, LlmRole, ProviderCapabilities};
+use crate::llm::{BillingLane, LlmContentPart, LlmRole, ProviderCapabilities, ProviderType};
 use crate::storage::open;
 use serde_json::json;
 use tempfile::tempdir;

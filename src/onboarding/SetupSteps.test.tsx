@@ -97,6 +97,18 @@ describe("Connect an AI", () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
+  it("offers an own server in the same form as the other providers, and is complete with it", async () => {
+    await showStep("providers");
+    const server = [...document.querySelectorAll("li")].find((item) => item.textContent?.startsWith("Custom server"));
+    expect(server?.textContent).toContain("Any OpenAI-compatible API: local models or your own gateway");
+    await press("button", /^Custom server/, server);
+    await type(find("textbox", "Server URL"), "http://127.0.0.1:18080/v1");
+    expect(blackButtons()).toEqual(["Connect"]);
+    await press("button", "Connect");
+    expect(text()).toContain("Connected. A model is set for each task.");
+    expect(blackButtons()).toEqual(["Next"]);
+  });
+
   it("says so when the accounts cannot be read, and reads them again", async () => {
     const read = vi.spyOn(api, "llmListProviders").mockRejectedValueOnce(new Error("storage error: database is locked"));
     await showStep("providers");

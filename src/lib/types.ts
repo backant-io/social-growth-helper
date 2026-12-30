@@ -136,7 +136,7 @@ export const TASK_METAS: TaskMeta[] = [
   { id: "dashboard_builder", label: "Charts", description: "Builds a chart from your question.", requiresVision: false },
 ];
 
-export type ProviderType = "claude_cli" | "xai_oauth" | "xai_api" | "anthropic_api" | "grok_web";
+export type ProviderType = "claude_cli" | "xai_oauth" | "xai_api" | "anthropic_api" | "grok_web" | "openai_compatible";
 export type BillingLane = "subscription" | "api";
 export type ProviderHealth = "connected" | "needs_login" | "expired" | "offline" | "error" | "disconnected";
 

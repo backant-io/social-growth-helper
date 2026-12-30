@@ -1,7 +1,11 @@
+import { act, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api";
 import type { ClaudeCliDetection } from "../lib/providerSignIn";
-import { ClaudeCliStatus, XaiSignInStatus } from "./ModelsPanel";
+import type { ProviderAccountView, TaskModelRoute } from "../lib/types";
+import { ClaudeCliStatus, ModelsPanel, XaiSignInStatus } from "./ModelsPanel";
 
 const DETECTED: ClaudeCliDetection = {
   state: "installed_ready",
@@ -40,5 +44,65 @@ describe("xAI sign-in", () => {
     [{ state: "denied" }, "Sign-in denied. Start again."],
   ] as const)("shows the result %o", (outcome, text) => {
     expect(renderToStaticMarkup(<XaiSignInStatus outcome={outcome} />)).toContain(text);
+  });
+});
+
+describe("SuperGrok model discovery", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("loads OAuth models on approval and refreshes on picker open without changing saved choices", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const el = document.createElement("div");
+    const root = createRoot(el);
+    const click = async (text: string) => {
+      const button = [...el.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
+      if (!button) throw new Error(`Missing button: ${text}`);
+      await act(async () => button.click());
+    };
+    const picker = (label: string) => {
+      const select = el.querySelector<HTMLSelectElement>(`select[aria-label^="${label}"]`);
+      if (!select) throw new Error(`Missing picker: ${label}`);
+      return select;
+    };
+    function Panel() {
+      const [providers, setProviders] = useState<ProviderAccountView[]>([]);
+      const [routes, setRoutes] = useState<TaskModelRoute[]>([]);
+      const load = async () => {
+        setProviders(await api.llmListProviders());
+        setRoutes(await api.llmListTaskRoutes());
+      };
+      return <ModelsPanel providers={providers} routes={routes} offline={false} onChanged={load} />;
+    }
+    const refresh = vi.spyOn(api, "llmRefreshProviderModels");
+    await act(async () => root.render(<Panel />));
+    await click("SuperGrok");
+    await click("Start sign-in");
+    expect(refresh).not.toHaveBeenCalled();
+    await click("I approved it");
+    expect(refresh.mock.calls).toEqual([["xai_oauth"]]);
+    expect(el.textContent).toContain("Fetch live models");
+    expect(el.textContent).toContain("grok-live");
+    const saved = await api.llmListTaskRoutes();
+    const selected = picker("Default model").value;
+    await api.llmAddCustomModel("xai_oauth", "grok-new");
+    await act(async () => {
+      picker("Default model").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(refresh.mock.calls).toEqual([["xai_oauth"], ["xai_oauth"]]);
+    expect(picker("Default model").textContent).toContain("grok-new");
+    expect(picker("Default model").value).toBe(selected);
+    refresh.mockRejectedValueOnce(new Error("Offline"));
+    await act(async () => {
+      picker("Default model").dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    });
+    expect(refresh.mock.calls).toEqual([["xai_oauth"], ["xai_oauth"], ["xai_oauth"]]);
+    expect(picker("Default model").textContent).toContain("grok-live");
+    expect(picker("Default model").textContent).toContain("grok-new");
+    expect(await api.llmListTaskRoutes()).toEqual(saved);
+    await act(async () => root.unmount());
   });
 });

@@ -1,5 +1,6 @@
 //! Model catalogue per provider, live API refresh, and custom model ID support (LLM-16).
 
+use super::repo::ProviderAccount;
 use super::{ProviderCapabilities, ProviderType};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -85,6 +86,7 @@ pub fn default_models(provider_type: ProviderType) -> Vec<ModelInfo> {
                 custom: false,
             },
         ],
+        ProviderType::OpenAiCompatible => vec![],
     }
 }
 
@@ -125,6 +127,28 @@ pub fn merge_catalog(
     out
 }
 
+pub fn models_of(account: &ProviderAccount, live_ids: &[String]) -> Vec<ModelInfo> {
+    let config = &account.config;
+    let known_ids = if live_ids.is_empty() { &config.server_models } else { live_ids };
+    let mut models = merge_catalog(account.provider_type, known_ids, &config.custom_models);
+    for model in &mut models {
+        model.capabilities = capabilities_of(account, &model.id, model.capabilities);
+    }
+    if account.provider_type == ProviderType::OpenAiCompatible {
+        models.sort_by_key(|m| !config.custom_models.contains(&m.id));
+    }
+    models
+}
+
+pub fn sees_pictures(account: &ProviderAccount, model_id: &str) -> bool {
+    capabilities_of(account, model_id, infer_capabilities(account.provider_type, model_id)).vision
+}
+
+fn capabilities_of(account: &ProviderAccount, model_id: &str, known: ProviderCapabilities) -> ProviderCapabilities {
+    let is_text_only = account.config.text_only_models.iter().any(|id| id == model_id);
+    ProviderCapabilities { vision: known.vision && !is_text_only, ..known }
+}
+
 pub fn infer_capabilities(provider_type: ProviderType, model_id: &str) -> ProviderCapabilities {
     let lower = model_id.to_lowercase();
     match provider_type {
@@ -152,6 +176,12 @@ pub fn infer_capabilities(provider_type: ProviderType, model_id: &str) -> Provid
             streaming: false,
             thinking: true,
         },
+        ProviderType::OpenAiCompatible => ProviderCapabilities {
+            vision: true,
+            json_schema: true,
+            streaming: false,
+            thinking: false,
+        },
     }
 }
 
@@ -174,8 +204,16 @@ mod tests {
     }
 
     #[test]
+    fn keeps_builtin_and_custom_supergrok_models_when_the_live_list_is_empty() {
+        let models = merge_catalog(ProviderType::XaiOAuth, &[], &["grok-custom-test".into()]);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"grok-4.6"));
+        assert!(ids.contains(&"grok-custom-test"));
+    }
+
+    #[test]
     fn serializes_with_the_field_names_the_ui_reads() {
-        for pt in [ProviderType::ClaudeCli, ProviderType::AnthropicApi, ProviderType::XaiApi, ProviderType::XaiOAuth, ProviderType::GrokWeb] {
+        for pt in [ProviderType::ClaudeCli, ProviderType::AnthropicApi, ProviderType::XaiApi, ProviderType::XaiOAuth, ProviderType::GrokWeb, ProviderType::OpenAiCompatible] {
             for m in merge_catalog(pt, &["remote-model".into()], &["custom-model".into()]) {
                 let v = serde_json::to_value(&m).unwrap();
                 let name = v["display_name"].as_str().unwrap_or_default();

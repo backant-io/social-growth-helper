@@ -1,7 +1,7 @@
 //! Plugs the Phase 2 [`LlmRouter`] into the Phase 3 [`CompletionProvider`] seam: scoring, drafting and the
 //! vision fallback all run through the user's task routes, rate guards and fallbacks (LLM-15, LLM-20).
 
-use super::catalog::merge_catalog;
+use super::catalog::models_of;
 use super::fallback::ModelProblem;
 use super::prompts::{get_active_prompt, resolve_prompt};
 use super::repo::{get_task_route, list_provider_accounts};
@@ -52,7 +52,7 @@ pub fn model_options(conn: &Connection) -> Vec<ModelOption> {
     accounts
         .iter()
         .flat_map(|a| {
-            merge_catalog(a.provider_type, &[], &a.config.custom_models)
+            models_of(a, &[])
                 .into_iter()
                 .map(move |m| ModelOption { value: format!("{}::{}", a.id, m.id), label: format!("{} - {}", a.label, m.label) })
         })
@@ -69,13 +69,13 @@ pub fn resolve_hint(conn: &Connection, hint: &str) -> Option<RouteOverride> {
     }
     let h = hint.to_lowercase();
     for a in &accounts {
-        let models = merge_catalog(a.provider_type, &[], &a.config.custom_models);
+        let models = models_of(a, &[]);
         if let Some(m) = models.iter().find(|m| m.id.to_lowercase() == h) {
             return Some(make(&a.id, &m.id));
         }
     }
     for a in &accounts {
-        let models = merge_catalog(a.provider_type, &[], &a.config.custom_models);
+        let models = models_of(a, &[]);
         let by_label = a.label.to_lowercase().contains(&h) || a.provider_type.as_str().contains(&h);
         if let Some(m) = models.iter().find(|m| by_label || m.id.to_lowercase().contains(&h)) {
             return Some(make(&a.id, &m.id));

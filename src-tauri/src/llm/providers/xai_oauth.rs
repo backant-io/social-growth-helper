@@ -306,6 +306,11 @@ impl XaiOAuthProvider {
         Ok(tokens)
     }
 
+    pub async fn fetch_model_ids(&self) -> Result<Vec<String>, LlmError> {
+        let tokens = self.valid_tokens().await?;
+        super::xai_api::fetch_xai_models(&self.client, self.effective_base(&tokens), &tokens.access_token).await
+    }
+
     fn effective_base<'a>(&'a self, tokens: &'a StoredOAuthTokens) -> &'a str {
         self.endpoint_override
             .as_deref()
@@ -384,7 +389,7 @@ pub fn parse_openai_chat_response(body: &Value, latency_ms: u64) -> Result<LlmRa
     if text.is_empty() && body.get("error").is_some() {
         return Err(LlmError::new(
             LlmErrorKind::ProviderDown,
-            format!("xAI error: {}", body["error"]),
+            format!("The AI service reported an error: {}", body["error"]),
         ));
     }
     let usage = LlmUsage {

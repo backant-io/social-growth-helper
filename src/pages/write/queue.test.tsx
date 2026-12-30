@@ -118,6 +118,7 @@ describe("the time of a post in the queue", () => {
   });
 
   it("is the best time when the user selects this button after a different time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 1, 1, 8) });
     await open();
     await press("button", "Set a time");
     await type(time(), scheduleToLocalInput(nine.toISOString()));

@@ -6,7 +6,7 @@ import { btn, btnGhost, btnPrimary, danger, input, muted } from "../components/u
 import { api } from "../lib/api";
 import { parseLlmError } from "../lib/errors";
 import { modelLabel } from "../lib/modelCatalog";
-import { autoAssignDefaults, commonRoute, connectedProviders, recommendRoutes, recommendedModel, refreshLiveModels, routesForAll } from "../lib/modelDefaults";
+import { autoAssignDefaults, commonRoute, connectedProviders, hasLiveCatalog, recommendRoutes, recommendedModel, refreshLiveModels, routesForAll } from "../lib/modelDefaults";
 import type { ClaudeCliDetection, DevicePollOutcome, XaiDeviceChallenge } from "../lib/providerSignIn";
 import type { ProviderAccountView, ProviderHealth, ProviderType, TaskModelRoute, TaskType } from "../lib/types";
 import { TASK_METAS } from "../lib/types";
@@ -38,6 +38,7 @@ const PRIMARY: ProviderDef[] = [
   { type: "claude_cli", name: "Claude Code", tagline: "Your local claude login, no key needed", lane: "Subscription" },
   { type: "xai_api", name: "xAI", tagline: "Grok through an API key", lane: "API key" },
   { type: "xai_oauth", name: "SuperGrok", tagline: "Sign in with your SuperGrok account", lane: "Subscription" },
+  { type: "openai_compatible", name: "Custom server", tagline: "Any OpenAI-compatible API: local models or your own gateway", lane: "Custom" },
 ];
 const EXPERIMENTAL: ProviderDef = { type: "grok_web", name: "Grok in your X window", tagline: "Experimental, text only, slower", lane: "Subscription" };
 
@@ -86,6 +87,36 @@ function KeyForm({ label, placeholder, stored, disabled, onSave }: { label: stri
         onClick={() => void onSave(key)}
       >
         Connect
+      </button>
+    </div>
+  );
+}
+
+interface ServerInput {
+  address: string;
+  models: string;
+}
+
+const typedServer = unsaved<ServerInput>();
+
+function ServerForm({ acct, disabled, onConnect }: { acct: ProviderAccountView | undefined; disabled: boolean; onConnect: (work: () => Promise<ProviderAccountView>) => Promise<void> }) {
+  const typed = useUnsaved(typedServer);
+  const [key, setKey] = useState("");
+  const shown = typed ?? { address: acct?.config.endpoint_override ?? "", models: "" };
+  const edit = (part: Partial<ServerInput>) => typedServer.write({ ...shown, ...part });
+  const save = async () => {
+    const models = shown.models.split(",").map((id) => id.trim()).filter(Boolean);
+    const account = await api.llmConnectOpenaiCompatible(null, shown.address.trim(), key.trim() || null, models);
+    if (account.status === "connected") typedServer.settle(typed);
+    return account;
+  };
+  return (
+    <div className="flex flex-wrap gap-2">
+      <input aria-label="Server URL" className={`${input} min-w-[14rem] flex-1`} placeholder="http://127.0.0.1:18080/v1" value={shown.address} onChange={(e) => edit({ address: e.target.value })} />
+      <input type="password" aria-label="API key (optional)" className={`${input} min-w-[12rem] flex-1`} placeholder={acct?.has_secret ? "Key saved. Paste a new one to replace it." : "Optional API key"} value={key} onChange={(e) => setKey(e.target.value)} />
+      <input aria-label="Model IDs" className={`${input} min-w-[12rem] flex-1`} placeholder="Optional model IDs" value={shown.models} onChange={(e) => edit({ models: e.target.value })} />
+      <button type="button" className={btnPrimary} disabled={disabled || !shown.address.trim()} onClick={() => void onConnect(save)}>
+        {acct ? "Save" : "Connect"}
       </button>
     </div>
   );
@@ -274,6 +305,14 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
             {signIn && <XaiSignInStatus outcome={signIn} />}
           </>
         )}
+        {def.type === "openai_compatible" && (
+          <>
+            <p className={`text-xs ${muted}`}>
+              Any OpenAI-compatible server: Ollama, vLLM, llama.cpp, LM Studio, or your own gateway. Local servers need no API key. Put a comma between model IDs. Vision support depends on the server model.
+            </p>
+            <ServerForm acct={acct} disabled={offline || isBusy} onConnect={(work) => connect(def.type, work)} />
+          </>
+        )}
         {def.type === "grok_web" && (
           <>
             <p className={`text-xs ${muted}`}>Drives x.com/i/grok inside your X window. Fragile; prefer an API key or sign-in.</p>
@@ -310,7 +349,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
     });
 
   const isAtTop = outcome !== null && outcome.place !== "defaults" && outcome.place !== open;
-  const hasKeyProvider = providers.some((p) => (p.provider_type === "anthropic_api" || p.provider_type === "xai_api") && p.status === "connected");
+  const hasLiveModels = providers.some(hasLiveCatalog);
 
   return (
     <div className="flex flex-col gap-8">
@@ -345,7 +384,7 @@ export function ModelsPanel({ providers, routes, offline, onChanged, compact }: 
               <p className={`text-sm ${muted}`}>Used for every task unless you pick another below. Sensible defaults are already chosen.</p>
             </div>
             <div className="flex gap-2">
-              {hasKeyProvider && (
+              {hasLiveModels && (
                 <button type="button" className={btn} disabled={offline || isBusy} onClick={() => run("defaults", async () => {
                   const res = await refreshLiveModels(providers);
                   const n = Object.values(res.fetched).reduce((a, b) => a + b, 0);
@@ -487,7 +526,7 @@ function AdvancedRoutes({ routes, providers, onChanged }: { routes: TaskModelRou
   return (
     <details className="mt-4">
       <summary className="cursor-pointer text-xs text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-50">Advanced: fallbacks, reasoning, temperature, call limits</summary>
-      <p className={`mt-2 text-xs ${muted}`}>When a model fails, the next connected model does the work. A subscription changes to an API key, which costs money for each request, only if you set it as the fallback here.</p>
+      <p className={`mt-2 text-xs ${muted}`}>When a model fails, the next connected model does the work. A subscription or a server in your own network never changes to an API key or to a server on the internet, which can cost money for each request, unless you set it as the fallback here.</p>
       <ul className="mt-2 space-y-4">
         {ADVANCED.map((task) => {
           const stored = routes.find(({ task_type }) => task_type === task.id);
