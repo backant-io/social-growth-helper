@@ -87,7 +87,6 @@ fn candidate(metrics: Metrics, age_minutes: i64, author_followers: Option<i64>, 
         text,
         has_context: false,
         is_reply: false,
-        reply_authors: &[],
     });
     let post = ScrapedPost { id: Some("1".into()), handle: Some("ada".into()), text: text.into(), ..Default::default() };
     let velocity = metrics.likes as f64 / age_minutes.max(1) as f64;

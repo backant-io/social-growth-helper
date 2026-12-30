@@ -65,7 +65,6 @@ fn all_filtered(read: i64, f: &FilterCounts) -> EmptyReason {
         (f.language, "they are not in your languages", NextStep::OpenPreferences),
         (f.avoided, "you avoid their authors", NextStep::OpenPreferences),
         (f.reply_restricted, "their authors limit who can reply", NextStep::StartAgain),
-        (f.no_views, "X did not show their view counts", NextStep::StartAgain),
         (f.promoted, "they are ads", NextStep::StartAgain),
         (f.own, "they are your own posts", NextStep::StartAgain),
         (f.sensitive, "X marks them as sensitive", NextStep::StartAgain),

@@ -171,11 +171,6 @@ pub fn upsert_observed(
     Ok(id)
 }
 
-pub fn complete_post_text(conn: &Connection, observed_id: &str, text: &str) -> AppResult<()> {
-    conn.execute("UPDATE observed_posts SET text = ?2 WHERE id = ?1", params![observed_id, text])?;
-    Ok(())
-}
-
 pub fn has_evaluation(conn: &Connection, profile_id: &str, platform_post_id: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM scout_evaluations e JOIN observed_posts o ON o.id = e.observed_post_id

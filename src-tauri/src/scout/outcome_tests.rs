@@ -59,7 +59,6 @@ async fn run(limit: f64, max_posts: i64, completion: Arc<dyn CompletionProvider>
             idle_poll_ms: 2,
             pause_ms: (0, 0),
             relaunch: None,
-            reply_reads: 1,
             activity_pause: ActivityPause::ManualOnly,
         };
         run_session(&scout, &id, &params).await
@@ -115,35 +114,6 @@ async fn failed_drafts_do_not_repeat_for_each_queued_post() {
     assert_eq!(r.summary.why, None);
 }
 
-#[tokio::test]
-async fn posts_whose_views_x_hides_are_counted_and_explained() {
-    let r = run(0.0, 3, Arc::new(UnconfiguredProvider), |js| {
-        if js.contains("posts.push") {
-            page((0..3).map(|i| { let mut p = post(i); p["metrics_label"] = json!("1 like"); p }).collect())
-        } else {
-            json!({ "views": null })
-        }
-    })
-    .await;
-    assert_eq!((r.summary.scored, r.summary.filtered.no_views), (0, 3));
-    assert_eq!(stored_why(&r).unwrap().message, "Scout skipped 3 of 3 posts because X did not show their view counts.");
-}
-
-#[tokio::test]
-async fn a_status_page_without_a_space_after_the_number_gives_the_views() {
-    let r = run(0.0, 2, Arc::new(UnconfiguredProvider), |js| {
-        if js.contains("posts.push") {
-            page((0..2).map(|i| { let mut p = post(i); p["metrics_label"] = json!("1 like"); p }).collect())
-        } else if js.contains("statusViews") {
-            json!({ "views": "45.6KViews" })
-        } else {
-            json!(null)
-        }
-    })
-    .await;
-    assert_eq!((r.summary.scored, r.summary.filtered.no_views), (2, 0));
-}
-
 fn aged(i: usize, hours: i64) -> Value {
     let mut p = post(i);
     p["time"] = json!(crate::util::format_unix(crate::util::now_epoch_secs() - hours * 3600));
@@ -193,16 +163,14 @@ async fn german_posts_are_scored_and_not_lost() {
     let r = run(0.0, 2, Arc::new(UnconfiguredProvider), |js| {
         if js.contains("posts.push") {
             page((0..2).map(|i| { let mut p = post(i); p["metrics_label"] = json!("12 Antworten, 3 Reposts, 1,2 Tsd. „Gefällt mir“-Angaben, 4 Lesezeichen"); p }).collect())
-        } else if js.contains("statusViews") {
-            json!({ "views": "45.678 Mal angezeigt" })
         } else {
             json!(null)
         }
     })
     .await;
-    assert_eq!((r.summary.scored, r.summary.filtered.no_views), (2, 0));
+    assert_eq!(r.summary.scored, 2);
     let queue = repo::queue(&r.db.lock().unwrap(), &r.profile, 0.0, crate::util::now_epoch_secs(), 10).unwrap();
-    assert_eq!((queue[0].metrics.replies, queue[0].metrics.likes, queue[0].metrics.views), (12, 1_200, 45_678));
+    assert_eq!((queue[0].metrics.replies, queue[0].metrics.likes, queue[0].metrics.views), (12, 1_200, 0));
 }
 
 struct RecordingModel {
@@ -227,25 +195,24 @@ impl CompletionProvider for RecordingModel {
 }
 
 #[tokio::test]
-async fn a_cut_off_post_is_read_in_full_before_the_draft() {
+async fn scout_only_scrolls_and_never_opens_a_post() {
     let model = Arc::new(RecordingModel { drafts: Mutex::default() });
     let r = run(50.0, 1, model.clone(), |js| {
         if js.contains("posts.push") {
             let mut p = post(0);
-            p["text"] = json!(LONG_POST.chars().take(80).collect::<String>());
+            p["text"] = json!(LONG_POST);
             p["truncated"] = json!(true);
+            p["metrics_label"] = json!("900 likes, 80 replies");
             page(vec![p])
-        } else if js.contains("tweetText:") {
-            json!({ "tweetText": LONG_POST })
         } else {
             json!(null)
         }
     })
     .await;
-    assert!(r.mock.calls().iter().any(|c| c.contains("/user0/status/1000")));
-    assert!(model.drafts.lock().unwrap()[0].user.contains("how do you migrate the schema"));
+    let opened: Vec<String> = r.mock.calls().into_iter().filter(|c| c.starts_with("navigate")).collect();
+    assert_eq!(opened, ["navigate https://x.com/home"]);
     let queue = repo::queue(&r.db.lock().unwrap(), &r.profile, 50.0, crate::util::now_epoch_secs(), 10).unwrap();
-    assert_eq!(queue[0].post.text, LONG_POST);
+    assert_eq!((queue[0].metrics.likes, queue[0].metrics.views), (900, 0));
     assert_eq!(queue[0].draft_text.as_deref(), Some("Ship the migration with the app and run it at start."));
 }
 

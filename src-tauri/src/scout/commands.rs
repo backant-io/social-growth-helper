@@ -94,8 +94,6 @@ pub async fn scout_start(app: AppHandle, params: SessionParams) -> AppResult<Str
             idle_poll_ms: 1000,
             pause_ms: (1800, 3600),
             relaunch: Some(&relauncher),
-            // Status pages open as background tabs, which only stay out of sight in the headless Scout browser.
-            reply_reads: if background { super::replies::REPLY_READS_PER_SESSION } else { 0 },
             activity_pause: if background { ActivityPause::ManualOnly } else { ActivityPause::PageInput },
         };
         run_session(&env, &sid, &params).await;

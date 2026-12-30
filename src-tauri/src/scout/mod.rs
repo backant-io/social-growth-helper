@@ -12,14 +12,12 @@ pub mod filter;
 pub mod model;
 pub mod outlier;
 pub mod recover;
-pub mod replies;
 pub mod repo;
 pub mod score;
 mod scoring;
 pub mod search;
 pub mod session;
 mod targets;
-mod views;
 pub mod stale_cdp;
 pub mod transient;
 

@@ -18,8 +18,6 @@ pub struct OutlierSignals<'a> {
     pub text: &'a str,
     pub has_context: bool,
     pub is_reply: bool,
-    /// Handles of the replies read on the post's status page, in page order; empty when it was not opened.
-    pub reply_authors: &'a [String],
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -56,7 +54,6 @@ pub const HASHTAG_STUFFING_PENALTY: f64 = 5.0;
 pub const HASHTAG_STUFFING_MIN: usize = 3;
 pub const SMALL_ORIGINAL_BONUS: f64 = 5.0;
 pub const SMALL_ORIGINAL_MAX_FOLLOWERS: i64 = 10_000;
-pub const REPLY_CONCENTRATION_PENALTY: f64 = 5.0;
 
 /// Same engagement-ask phrases as Research (`research/mod.rs` `BAIT`) and Compose (`composeQuality.ts`).
 const BAIT: &[&str] = &[
@@ -96,20 +93,6 @@ pub fn is_hashtag_stuffing(text: &str) -> bool {
 pub fn has_url(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("http://") || lower.contains("https://") || lower.split_whitespace().any(|w| w.contains('.') && ["t.co/", ".com/", ".io/", ".dev/"].iter().any(|d| w.contains(d)))
-}
-
-/// A pod proxy: the top 3 handles wrote more than half of 10 or more replies.
-pub fn replies_are_concentrated(authors: &[String]) -> bool {
-    if authors.len() < 10 {
-        return false;
-    }
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for a in authors {
-        *counts.entry(a.to_ascii_lowercase()).or_default() += 1;
-    }
-    let mut top: Vec<usize> = counts.into_values().collect();
-    top.sort_unstable_by(|a, b| b.cmp(a));
-    top.iter().take(3).sum::<usize>() * 2 > authors.len()
 }
 
 /// Reply weight in `weighted_engagement`.
@@ -264,9 +247,6 @@ pub fn evaluate_outlier(sig: &OutlierSignals<'_>) -> OutlierReport {
     if !sig.is_reply && !sig.is_repost && sig.author_followers.is_some_and(|f| f > 0 && f <= SMALL_ORIGINAL_MAX_FOLLOWERS) {
         raw += SMALL_ORIGINAL_BONUS;
     }
-    if replies_are_concentrated(sig.reply_authors) {
-        raw -= REPLY_CONCENTRATION_PENALTY;
-    }
 
     let outlier_score = (raw.clamp(0.0, 100.0) * 10.0).round() / 10.0;
 
@@ -362,7 +342,6 @@ mod tests {
             text: "How do you decide when to split a monolith?",
             has_context: false,
             is_reply: false,
-            reply_authors: &[],
         });
         let big = evaluate_outlier(&OutlierSignals {
             metrics: &Metrics { likes: 400, reposts: 20, replies: 190, bookmarks: 15, views: 95_000 },
@@ -374,7 +353,6 @@ mod tests {
             text: "Shipped a small update today.",
             has_context: false,
             is_reply: false,
-            reply_authors: &[],
         });
 
         assert!(small.outlier_score > big.outlier_score + 20.0, "small={} big={}", small.outlier_score, big.outlier_score);
@@ -397,7 +375,6 @@ mod tests {
             text: "Why local-first tools feel twice as fast?",
             has_context: false,
             is_reply: false,
-            reply_authors: &[],
         });
         assert!(rep.outlier_score >= 68.0, "score={}", rep.outlier_score);
         assert!(rep.breakout_flags.contains(&"high_view_efficiency".to_string()));
@@ -418,14 +395,13 @@ mod tests {
             text: "Drop a comment and I'll DM you my checklist!",
             has_context: false,
             is_reply: false,
-            reply_authors: &[],
         });
         assert!(spam.outlier_score < 45.0, "spam score={}", spam.outlier_score);
     }
 
     const MID: Metrics = Metrics { likes: 120, reposts: 12, replies: 10, bookmarks: 10, views: 6_000 };
 
-    fn mid(text: &str, followers: Option<i64>, is_reply: bool, is_repost: bool, reply_authors: &[String]) -> OutlierReport {
+    fn mid(text: &str, followers: Option<i64>, is_reply: bool, is_repost: bool) -> OutlierReport {
         evaluate_outlier(&OutlierSignals {
             metrics: &MID,
             age_minutes: 60,
@@ -436,7 +412,6 @@ mod tests {
             text,
             has_context: false,
             is_reply,
-            reply_authors,
         })
     }
 
@@ -446,7 +421,7 @@ mod tests {
 
     #[test]
     fn engagement_bait_costs_exactly_fifteen_points() {
-        let plain = mid("Shipped the new parser today", Some(50_000), false, false, &[]);
+        let plain = mid("Shipped the new parser today", Some(50_000), false, false);
         assert!(plain.outlier_score > 20.0 && plain.outlier_score < 80.0, "baseline stays unclamped: {}", plain.outlier_score);
         for bait in [
             "Shipped the new parser today. Reply with your stack",
@@ -468,7 +443,7 @@ mod tests {
             "Shipped the new parser today and I'll send the gist",
             "Shipped the new parser today and I'll dm the link",
         ] {
-            let r = mid(bait, Some(50_000), false, false, &[]);
+            let r = mid(bait, Some(50_000), false, false);
             assert!(r.bait, "{bait}");
             assert!(!r.hashtag_stuffing, "{bait}");
             assert_eq!(delta(&plain, &r), BAIT_PENALTY, "{bait}");
@@ -480,10 +455,10 @@ mod tests {
 
     #[test]
     fn three_or_more_hashtags_cost_exactly_five_points() {
-        let plain = mid("Shipped the new parser today", Some(50_000), false, false, &[]);
-        let one = mid("Shipped the new parser today #rust", Some(50_000), false, false, &[]);
-        let two = mid("Shipped the new parser today #rust #tauri", Some(50_000), false, false, &[]);
-        let three = mid("Shipped the new parser today #rust #tauri #localfirst", Some(50_000), false, false, &[]);
+        let plain = mid("Shipped the new parser today", Some(50_000), false, false);
+        let one = mid("Shipped the new parser today #rust", Some(50_000), false, false);
+        let two = mid("Shipped the new parser today #rust #tauri", Some(50_000), false, false);
+        let three = mid("Shipped the new parser today #rust #tauri #localfirst", Some(50_000), false, false);
         assert!(!one.hashtag_stuffing && !two.hashtag_stuffing);
         assert_eq!(delta(&plain, &one), 0.0);
         assert_eq!(delta(&plain, &two), 0.0);
@@ -497,14 +472,14 @@ mod tests {
     #[test]
     fn small_account_originals_get_five_points_and_replies_or_reposts_do_not() {
         let text = "Shipped the new parser today";
-        let big = mid(text, Some(10_001), false, false, &[]);
-        let small = mid(text, Some(10_000), false, false, &[]);
-        let small_reply = mid(text, Some(10_000), true, false, &[]);
-        let unknown = mid(text, None, false, false, &[]);
+        let big = mid(text, Some(10_001), false, false);
+        let small = mid(text, Some(10_000), false, false);
+        let small_reply = mid(text, Some(10_000), true, false);
+        let unknown = mid(text, None, false, false);
         // Follower count changes the reach terms too, so compare against the same follower count without the bonus.
         assert_eq!(delta(&small, &small_reply), SMALL_ORIGINAL_BONUS);
-        let small_repost = mid(text, Some(10_000), false, true, &[]);
-        let big_repost = mid(text, Some(10_001), false, true, &[]);
+        let small_repost = mid(text, Some(10_000), false, true);
+        let big_repost = mid(text, Some(10_001), false, true);
         assert_eq!(delta(&small, &small_repost), SMALL_ORIGINAL_BONUS + 6.0, "repost loses the bonus and takes its own -6");
         assert!(delta(&small, &big) >= SMALL_ORIGINAL_BONUS, "small={} big={}", small.outlier_score, big.outlier_score);
         assert!((delta(&small_repost, &big_repost)).abs() < SMALL_ORIGINAL_BONUS);
@@ -512,24 +487,9 @@ mod tests {
     }
 
     #[test]
-    fn concentrated_replies_cost_five_points_only_with_ten_or_more() {
-        let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let pod = h(&["a", "b", "c", "a", "b", "c", "x", "y", "z", "a"]);
-        let spread = h(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "a"]);
-        let few = h(&["a", "a", "a", "a"]);
-        assert!(replies_are_concentrated(&pod));
-        assert!(!replies_are_concentrated(&spread));
-        assert!(!replies_are_concentrated(&few), "fewer than 10 replies is not evidence");
-        let text = "Shipped the new parser today";
-        let base = mid(text, Some(50_000), false, false, &[]);
-        assert_eq!(delta(&base, &mid(text, Some(50_000), false, false, &pod)), REPLY_CONCENTRATION_PENALTY);
-        assert_eq!(delta(&base, &mid(text, Some(50_000), false, false, &spread)), 0.0);
-    }
-
-    #[test]
     fn links_are_marked_but_never_penalized() {
-        let plain = mid("Shipped the new parser today", Some(50_000), false, false, &[]);
-        let link = mid("Shipped the new parser today https://t.co/abc", Some(50_000), false, false, &[]);
+        let plain = mid("Shipped the new parser today", Some(50_000), false, false);
+        let link = mid("Shipped the new parser today https://t.co/abc", Some(50_000), false, false);
         assert!(link.has_url && !plain.has_url);
         assert_eq!(link.outlier_score, plain.outlier_score);
     }

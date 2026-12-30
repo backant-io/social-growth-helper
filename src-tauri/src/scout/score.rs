@@ -224,7 +224,6 @@ mod tests {
             text: &post.text,
             has_context: false,
             is_reply: false,
-            reply_authors: &[],
         });
         Candidate {
             post,
@@ -327,7 +326,6 @@ mod tests {
             text,
             has_context: false,
             is_reply: false,
-            reply_authors: &[],
         });
         let velocity = super::super::model::velocity(&metrics, age_minutes * 60);
         Candidate { post, metrics, age_minutes, velocity, author_followers: followers, outlier, image: None }

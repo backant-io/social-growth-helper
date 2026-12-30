@@ -1,19 +1,15 @@
-use super::repo::complete_post_text;
 use super::scoring::ModelUse;
 use super::session::ScoutEnv;
-use super::views::read_status_page;
 use crate::completion::TaskSlot;
 use crate::drafts::edit::DEFAULT_MAX_CHARS;
 use crate::drafts::generate::{self as draft_gen, GenRequest, Instruction, StyleContext};
 use crate::drafts::repo::{self as draft_repo, DraftView};
 use crate::error::AppResult;
-use crate::selectors;
 
 pub(super) struct QueuedPost {
     pub evaluation_id: String,
     pub angle: String,
     pub reasoning: String,
-    pub is_cut_off: bool,
     pub image: Option<String>,
 }
 
@@ -30,35 +26,15 @@ fn open_empty_draft(env: &ScoutEnv<'_>, evaluation_id: &str) -> AppResult<Option
     Ok((view.edited_text.trim().is_empty() && view.variants.is_empty()).then_some(view))
 }
 
-fn prepare(env: &ScoutEnv<'_>, mut view: DraftView, full_text: Option<String>) -> AppResult<Prepared> {
+fn prepare(env: &ScoutEnv<'_>, view: DraftView) -> AppResult<Prepared> {
     let db = env.db.lock().unwrap();
-    if let Some(text) = full_text {
-        complete_post_text(&db, &view.post.observed_id, &text)?;
-        view.post.text = text;
-    }
     let style = draft_repo::load_style_for_generation(&db, env.profile_id, &view.post.text)?;
     let context = draft_repo::post_context(&db, &view.post.observed_id)?;
     Ok(Prepared { view, style, context })
 }
 
-async fn read_full_text(env: &ScoutEnv<'_>, session_id: &str, view: &DraftView) -> Option<String> {
-    let id = &view.post.platform_post_id;
-    match read_status_page(env.browser, &view.post.handle, id, selectors::post_page_js(id)).await {
-        Ok(page) => {
-            let shown = view.post.text.chars().count();
-            page["tweetText"].as_str().map(str::trim).filter(|t| t.chars().count() > shown).map(str::to_string)
-        }
-        Err(e) => {
-            log::info!("scout {session_id}: the full text of {id} was not read: {e}");
-            None
-        }
-    }
-}
-
 async fn draft_one(env: &ScoutEnv<'_>, session_id: &str, post: &QueuedPost, view: DraftView) -> Option<AppResult<()>> {
-    let can_open_pages = env.reply_reads > 0;
-    let full_text = if post.is_cut_off && can_open_pages { env.cancellable(read_full_text(env, session_id, &view)).await? } else { None };
-    let Prepared { view, style, context } = match prepare(env, view, full_text) {
+    let Prepared { view, style, context } = match prepare(env, view) {
         Ok(prepared) => prepared,
         Err(e) => return Some(Err(e)),
     };
