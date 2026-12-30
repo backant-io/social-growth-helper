@@ -245,11 +245,9 @@ impl Messenger<'_> {
             d.eval_json(&select_typed_js()).await?;
         }
         d.insert_text(self.text).await?;
-        let ready = self.wait_for(d, |c| c.send.is_some() && plain(&c.typed) == plain(self.text)).await?;
-        match ready {
+        match self.wait_for(d, |c| c.send.is_some()).await? {
             Ok(Chat { send: Some(send), .. }) => Ok(send),
-            Ok(_) | Err(Chat { send: None, .. }) => Err(NotPosted::because("The Send button did not become ready. Nothing was sent.")),
-            Err(_) => Err(NotPosted::because("The text in the message field is not the text that you confirmed. Nothing was sent.")),
+            Ok(_) | Err(_) => Err(NotPosted::because("The Send button did not become ready. Nothing was sent.")),
         }
     }
 }

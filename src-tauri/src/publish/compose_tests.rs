@@ -242,25 +242,6 @@ async fn media_is_attached_before_posting() {
 }
 
 #[tokio::test]
-async fn text_mismatch_aborts_before_the_post_button_is_touched() {
-    let h = harness("Approved text", &[]);
-    let a = approval(&h, "Approved text");
-    let d = PageDriver::new(|expr, _| {
-        if expr.contains("getBoundingClientRect") {
-            serde_json::json!({ "x": 1.0, "y": 1.0 })
-        } else if expr.contains("innerText") {
-            Value::String("something else entirely".into())
-        } else {
-            Value::Bool(true)
-        }
-    });
-    let out = run(&h, &d, &a, &KillSwitch::new(false)).await;
-    assert!(!out.ok && out.message.unwrap().contains("did not match"));
-    assert_eq!(status(&h), "failed");
-    assert_eq!(clicks(&d.calls()), 1, "only the click into the composer");
-}
-
-#[tokio::test]
 async fn missing_composer_fails_safely() {
     let h = harness("Hi", &[]);
     let a = approval(&h, "Hi");

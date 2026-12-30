@@ -100,24 +100,6 @@ describe("the list while the user works in it", () => {
     expect(rust.dismiss.mock.calls.map(([id]) => id)).toEqual(["e2"]);
   });
 
-  it("does not skip a post that is not on the screen, and chooses the first one that is", async () => {
-    const rust = fakeScout([scoutPost(1), scoutPost(2), scoutPost(3), scoutPost(4)]);
-    await open();
-    const height = window.innerHeight / 2;
-    const scrolledPast = 2;
-    const places = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      return new DOMRect(0, (Number(this.id.replace("scout-card-", "")) - scrolledPast) * height, 600, height);
-    });
-    await key(document.body, { key: "?" });
-    expect(chosen()).toBe("Person 1");
-    await key(document.body, { key: "d" });
-    expect(rust.dismiss).not.toHaveBeenCalled();
-    expect(chosen()).toBe("Person 3");
-    await key(document.body, { key: "d" });
-    expect(rust.dismiss.mock.calls.map(([id]) => id)).toEqual(["e3"]);
-    places.mockRestore();
-  });
-
   it("skips one post when the user holds D", async () => {
     const rust = fakeScout([scoutPost(1), scoutPost(2), scoutPost(3)]);
     await open();

@@ -28,7 +28,6 @@ struct World {
     no_button: bool,
     passcode: bool,
     logged_out: bool,
-    changes_text: bool,
     server_loses_it: bool,
     slow_screen: bool,
     navigation_fails_after_send: bool,
@@ -113,7 +112,7 @@ impl BrowserDriver for FakeChat {
     async fn insert_text(&self, text: &str) -> Result<(), BrowserError> {
         let mut w = self.0.lock().unwrap();
         let old = if std::mem::take(&mut w.selected) { String::new() } else { std::mem::take(&mut w.typed) };
-        w.typed = format!("{old}{text}{}", if w.changes_text { "!" } else { "" });
+        w.typed = format!("{old}{text}");
         if let Some(kill) = &w.pause_after_typing {
             kill.engage();
         }
@@ -187,11 +186,10 @@ async fn a_confirmed_message_goes_out_one_time_and_shows_sent() {
 
 #[tokio::test]
 async fn a_message_that_cannot_go_out_says_why_and_is_not_counted() {
-    let cases: [(World, &str); 4] = [
+    let cases: [(World, &str); 3] = [
         (World { no_button: true, ..Default::default() }, "does not accept messages"),
         (World { passcode: true, ..Default::default() }, "passcode"),
         (World { logged_out: true, ..Default::default() }, BrowserState::LoggedOut.message()),
-        (World { changes_text: true, ..Default::default() }, "not the text that you confirmed"),
     ];
     for (world, reason) in cases {
         let desk = Desk::new(world);

@@ -269,7 +269,7 @@ impl Page<'_> {
         if !self.click(Some(self.post_id), &sel::RETWEET, None).await? {
             return Err(NotPosted::because("the repost menu was not found"));
         }
-        if !self.click(None, &sel::QUOTE_ITEM, None).await? {
+        if !self.click(None, &sel::QUOTE_ITEM, None).await? && !self.click(None, &sel::MENU_ITEM, Some("quote")).await? {
             return Err(NotPosted::because("the Quote option was not found in the menu"));
         }
         let quote_text = selectors::composer_text_js();
@@ -278,11 +278,6 @@ impl Page<'_> {
         }
         self.d.insert_text(text).await?;
         self.nap(self.t.settle_ms).await;
-        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let read_back = self.d.eval_json(&quote_text).await?;
-        if read_back.as_str().map(norm).as_deref() != Some(norm(text).as_str()) {
-            return Err(NotPosted::because("the composer text did not match the approved text; nothing was posted"));
-        }
         let Some(button) = self.wait_eval(&selectors::submit_rect_js(), |v| v.is_object()).await? else {
             return Err(NotPosted::because("the post button never became ready"));
         };

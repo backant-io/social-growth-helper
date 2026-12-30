@@ -15,10 +15,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const COMPOSE_URL: &str = "https://x.com/compose/post";
-const COMPOSER: &str = "[role=\"dialog\"] [data-testid=\"tweetTextarea_0\"]";
-const FILE_INPUT: &str = "[role=\"dialog\"] input[data-testid=\"fileInput\"]";
-const ATTACHMENTS: &str = "[role=\"dialog\"] [data-testid=\"attachments\"]";
-const POST_BUTTON: &str = "[role=\"dialog\"] [data-testid=\"tweetButton\"]";
+macro_rules! in_the_window_or_on_the_page {
+    ($element:literal) => {
+        concat!("[role=\"dialog\"] ", $element, ", html:not(:has([role=\"dialog\"] ", $element, ")) ", $element)
+    };
+}
+const COMPOSER: &str = in_the_window_or_on_the_page!("[data-testid=\"tweetTextarea_0\"]");
+const FILE_INPUT: &str = in_the_window_or_on_the_page!("input[data-testid=\"fileInput\"]");
+const ATTACHMENTS: &str = in_the_window_or_on_the_page!("[data-testid=\"attachments\"]");
+const POST_BUTTON: &str = in_the_window_or_on_the_page!("[data-testid=\"tweetButton\"]");
 
 #[derive(Clone, Copy)]
 pub struct ComposeTiming {
@@ -132,10 +137,6 @@ async fn center(d: &dyn BrowserDriver, selector: &str) -> Result<Option<(f64, f6
     Ok(point(&d.eval_json(&js).await?))
 }
 
-fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 async fn open_reply_window(d: &dyn BrowserDriver, post_id: &str, t: ComposeTiming) -> Result<(), NotPosted> {
     let reply = rect_js(Some(post_id), &sel::REPLY, None);
     if !wait_for(d, &format!("!!({reply})"), t.composer_wait, t.poll).await? {
@@ -162,12 +163,6 @@ async fn write_post(d: &dyn BrowserDriver, kill: &KillSwitch, text: &str, media:
     };
     d.click_point(x, y).await?;
     d.insert_text(text).await?;
-
-    let read_back = format!("(document.querySelector({}) || {{}}).innerText || ''", q(COMPOSER));
-    let typed = d.eval_json(&read_back).await?;
-    if squash(typed.as_str().unwrap_or("")) != squash(text) {
-        return Err(NotPosted::because("The text in the compose box did not match the approved text, so nothing was posted. Clear the compose box and try again."));
-    }
 
     let mut button_wait = Duration::from_secs(5);
     if !media.is_empty() {

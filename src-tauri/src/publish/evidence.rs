@@ -1,5 +1,4 @@
 use super::actions::Timing;
-use super::shown::SHOWN_TEXT_JS;
 use crate::browser::{BrowserDriver, BrowserError};
 use crate::control::KillSwitch;
 use crate::creator::drafts::extract_status_id_from_url;
@@ -9,6 +8,17 @@ use crate::selectors::{list, prelude, sel};
 use serde::Deserialize;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+
+const SHOWN_TEXT_JS: &str = r#"
+const shownText = (node) => {
+  if (node.nodeType === Node.TEXT_NODE) return node.data;
+  if (node.nodeName === 'IMG') return /\p{Emoji}/u.test(node.alt) ? node.alt : '';
+  if (node.nodeName === 'BR') return '\n';
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  const text = node.querySelector('img') ? [...node.childNodes].map(shownText).join('') : node.innerText || '';
+  return getComputedStyle(node).display.startsWith('inline') ? text : `\n${text}\n`;
+};
+"#;
 
 const FAILED_READS_ALLOWED: u32 = 3;
 const CLOCK_DIFFERENCE_SECS: i64 = 3600;
