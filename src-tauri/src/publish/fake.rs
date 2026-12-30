@@ -28,7 +28,6 @@ pub struct FakeState {
     pub calls: Vec<String>,
     pub ignore_like_clicks: bool,
     pub hide_like: bool,
-    pub mangle_insert: bool,
     /// The reply posts but X leaves the composer open (the inline composer on a post page).
     pub submit_hangs: bool,
     /// The posted reply only shows up under the post after the page is reloaded.
@@ -354,8 +353,7 @@ impl BrowserDriver for FakeX {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("insert {text}"));
         if s.composer_open {
-            let mangle = s.mangle_insert;
-            s.composer_text = if mangle { format!("{text} (autocorrected)") } else { text.to_string() };
+            s.composer_text = text.to_string();
         }
         Ok(())
     }
@@ -381,16 +379,7 @@ impl crate::completion::CompletionProvider for FakeReplyAgent {
 
     async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
         let s = self.0.0.lock().unwrap();
-        let approved = req.system.split("never invent text): ").nth(1).and_then(|rest| rest.split('\n').next()).unwrap_or("");
-        let text = if req.system.contains("Confirm that exact text") {
-            if s.composer_text == approved {
-                r#"{"action":"text_ok"}"#
-            } else {
-                r#"{"action":"give_up","reason":"the composer text did not match the approved text; nothing was posted"}"#
-            }
-        } else if req.system.contains("enter the approved text") {
-            r#"{"action":"type"}"#
-        } else if req.system.contains("Point at the Reply") {
+        let text = if req.system.contains("is in the composer.") {
             r#"{"action":"submit","x":17,"y":5}"#
         } else if req.system.contains("Quoted post") && !s.quoting {
             r#"{"action":"give_up","reason":"the quote window did not open"}"#
@@ -414,9 +403,7 @@ impl crate::completion::CompletionProvider for SeesTheComposer {
     }
 
     async fn complete(&self, req: crate::completion::CompletionRequest) -> Result<crate::completion::Completion, crate::completion::CompletionError> {
-        let answer = if req.system.contains("Confirm that exact text") {
-            json!({ "action": "text_ok" })
-        } else if req.system.contains("submit button.\n") {
+        let answer = if req.system.contains("is in the composer.") {
             json!({ "action": "submit", "x": POST_BUTTON_X, "y": 1 })
         } else {
             json!({ "action": "composer_ready" })

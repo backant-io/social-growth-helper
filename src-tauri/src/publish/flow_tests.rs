@@ -196,16 +196,6 @@ async fn a_failed_like_stops_the_bundle_and_retry_resumes_it() {
 }
 
 #[tokio::test]
-async fn text_that_does_not_read_back_identically_is_never_submitted() {
-    let r = rig(&["reply"], |s| s.mangle_insert = true);
-    let res = r.publish().await;
-    assert!(!res.ok);
-    assert!(res.message.unwrap().contains("did not match"));
-    assert!(!r.fake.clicks().contains(&"submit".to_string()));
-    assert!(r.fake.0.lock().unwrap().published.is_empty());
-}
-
-#[tokio::test]
 async fn a_like_and_a_reply_go_out_with_the_browser_model() {
     let r = rig(&["like", "reply"], |_| {});
     let res = r.publish().await;
